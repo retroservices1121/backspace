@@ -83,6 +83,8 @@ export interface WithdrawAttemptStore {
   sendDispatchBudget(authId: string, id: string, claim: string, dispatchWindow: number): Promise<number | null>;
   /** The user's active (non-terminal) attempt, if any. */
   findActive(authId: string): Promise<WithdrawAttemptRecord | null>;
+  /** Candidate Gate event IDs already recorded on other attempts for this user. */
+  findOtherAttemptEventIds(authId: string, id: string, eventIds: string[]): Promise<string[]>;
   /**
    * Insert a new active attempt. Must fail atomically with
    * `withdraw_pending` (409) when the user already has an active attempt.
@@ -314,7 +316,7 @@ async function settle(deps: WithdrawFlowDeps, record: WithdrawAttemptRecord, eve
 
 /**
  * Bring the active attempt up to date with Gate: settle a known event id
- * by status, link a submitted attempt to a matching history row, and close
+ * by status, link a submitted attempt to a unique unclaimed history row, and close
  * attempts that were never sent to Gate once they expire.
  */
 async function reconcile(deps: WithdrawFlowDeps): Promise<Reconciled> {
@@ -326,11 +328,23 @@ async function reconcile(deps: WithdrawFlowDeps): Promise<Reconciled> {
   if (!record) return { record: null, pending, discardable: false };
   const now = await deps.store.readClock();
 
+  let ambiguousMatch = false;
   if (!record.eventId && record.submittedAt !== null) {
-    const match = history.find((row) => matchesAttemptRow(row, record!));
-    if (match) {
-      record = await settle(deps, record, idString(match.event_id)!, typeof match.status === 'number' ? match.status : null);
-      if (!record) return { record: null, pending, discardable: false };
+    const candidates = history.filter((row) => matchesAttemptRow(row, record!));
+    if (candidates.length) {
+      // The active slot prevents other attempts from acquiring an event ID
+      // while this attempt is active. settle also checks that the slot and
+      // event ID have not changed while we read the candidate assignments.
+      const claimed = new Set(await deps.store.findOtherAttemptEventIds(
+        deps.authId, record.id, candidates.map((row) => idString(row.event_id)!),
+      ));
+      const matches = candidates.filter((row) => !claimed.has(idString(row.event_id)!));
+      ambiguousMatch = matches.length > 1;
+      const match = matches.length === 1 ? matches[0] : undefined;
+      if (match) {
+        record = await settle(deps, record, idString(match.event_id)!, typeof match.status === 'number' ? match.status : null);
+        if (!record) return { record: null, pending, discardable: false };
+      }
     }
   }
 
@@ -376,7 +390,7 @@ async function reconcile(deps: WithdrawFlowDeps): Promise<Reconciled> {
   const lastSent = lastSendStart(record)!;
   const settledAt = record.bindingExpiresAt === null ? lastSent : Math.max(record.bindingExpiresAt, lastSent);
   const quiet = record.state === 'unconfirmed' && settledAt + WITHDRAW_SEND_SETTLE_MS <= historyStartedAt;
-  return { record, pending, discardable: quiet && !pending };
+  return { record, pending, discardable: quiet && !pending && !ambiguousMatch };
 }
 
 function activity(reconciled: Reconciled, now: number): WithdrawActivity {

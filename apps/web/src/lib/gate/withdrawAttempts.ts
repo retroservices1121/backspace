@@ -157,6 +157,13 @@ export const gateWithdrawAttemptStore: WithdrawAttemptStore = {
     const row = await prisma.gateWithdrawalAttempt.findFirst({ where: { activeUserId: await userId(authId) } });
     return row ? record(row) : null;
   },
+  async findOtherAttemptEventIds(authId, attemptId, eventIds) {
+    const rows = await prisma.gateWithdrawalAttempt.findMany({
+      where: { userId: await userId(authId), id: { not: attemptId }, eventId: { in: eventIds } },
+      select: { eventId: true },
+    });
+    return rows.flatMap(({ eventId }) => eventId === null ? [] : [eventId]);
+  },
   async create(authId, attempt) {
     const id = await userId(authId);
     try {
