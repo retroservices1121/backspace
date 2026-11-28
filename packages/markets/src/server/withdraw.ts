@@ -217,10 +217,14 @@ function idString(value: unknown): string | null {
   return null;
 }
 
-function historyTime(row: GateWithdrawHistoryRow): number | null {
+// A timestamp at the start of a second may have been rounded down by Gate.
+function latestPossibleHistoryTime(row: GateWithdrawHistoryRow): number | null {
   for (const raw of [row.created_at, row.create_time, row.timestamp]) {
     const n = typeof raw === 'number' ? raw : typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : NaN;
-    if (Number.isSafeInteger(n) && n > 0) return n < 1e12 ? n * 1000 : n;
+    if (Number.isSafeInteger(n) && n > 0) {
+      const ms = n < 1e12 ? n * 1000 : n;
+      return ms % 1000 === 0 ? ms + 999 : ms;
+    }
   }
   return null;
 }
@@ -263,13 +267,12 @@ export async function readWithdrawHistory(platform: WithdrawPlatform): Promise<G
 }
 
 /**
- * A history candidate must match the terms and have a reported creation time
- * at or after the first submit. Rounding the submit time down would admit
- * earlier withdrawals reported in the same second.
+ * Matching terms and a plausible creation time can block discard while the
+ * submit outcome is unknown. Settlement requires an attempt-bound event ID.
  */
 export function matchesAttemptRow(row: GateWithdrawHistoryRow, record: WithdrawAttemptRecord): boolean {
   if (record.submittedAt === null || !idString(row.event_id)) return false;
-  const time = historyTime(row);
+  const time = latestPossibleHistoryTime(row);
   if (time === null || time < record.submittedAt) return false;
   const amount = typeof row.amount === 'string' ? row.amount : typeof row.token_amount === 'string' ? row.token_amount : null;
   if (!amount || !/^\d+(\.\d+)?$/.test(amount) || compareAmounts(amount, record.terms.amount) !== 0) return false;
@@ -298,20 +301,20 @@ function view(record: WithdrawAttemptRecord, now: number, discardable: boolean):
 
 type Reconciled = { record: WithdrawAttemptRecord | null; pending: GatePendingWithdrawal | null; discardable: boolean };
 
-async function settle(deps: WithdrawFlowDeps, record: WithdrawAttemptRecord, eventId: string, status: number | null): Promise<WithdrawAttemptRecord | null> {
+async function settle(deps: WithdrawFlowDeps, record: WithdrawAttemptRecord, status: number): Promise<WithdrawAttemptRecord | null> {
   const state: WithdrawAttemptState | null = status === 20 ? 'succeeded' : status === 30 ? 'failed' : null;
   const from: WithdrawAttemptState[] = [record.state];
   const updated = await deps.store.transition(deps.authId, record.id, from, {
-    eventId, gateStatus: status, ...(state ? { state } : record.state === 'unconfirmed' ? { state: 'submitted' as const } : {}),
-  }, record.eventId ? undefined : { noEvent: true });
+    gateStatus: status, ...(state ? { state } : record.state === 'unconfirmed' ? { state: 'submitted' as const } : {}),
+  });
   if (!updated) return deps.store.findActive(deps.authId);
   return isTerminalWithdrawState(updated.state) ? null : updated;
 }
 
 /**
  * Bring the active attempt up to date with Gate: settle a known event id
- * by status, link a submitted attempt to a unique unclaimed history row, and close
- * attempts that were never sent to Gate once they expire.
+ * by status, check history for withdrawals that block discard, and close
+ * expired attempts that were never sent.
  */
 async function reconcile(deps: WithdrawFlowDeps): Promise<Reconciled> {
   const historyStartedAt = await deps.store.readClock();
@@ -322,23 +325,13 @@ async function reconcile(deps: WithdrawFlowDeps): Promise<Reconciled> {
   if (!record) return { record: null, pending, discardable: false };
   const now = await deps.store.readClock();
 
-  let ambiguousMatch = false;
+  let hasUnclaimedCandidate = false;
   if (!record.eventId && record.submittedAt !== null) {
-    const candidates = history.filter((row) => matchesAttemptRow(row, record!));
-    if (candidates.length) {
-      // The active slot prevents other attempts from acquiring an event ID
-      // while this attempt is active. settle also checks that the slot and
-      // event ID have not changed while we read the candidate assignments.
-      const claimed = new Set(await deps.store.findOtherAttemptEventIds(
-        deps.authId, record.id, candidates.map((row) => idString(row.event_id)!),
-      ));
-      const matches = candidates.filter((row) => !claimed.has(idString(row.event_id)!));
-      ambiguousMatch = matches.length > 1;
-      const match = matches.length === 1 ? matches[0] : undefined;
-      if (match) {
-        record = await settle(deps, record, idString(match.event_id)!, typeof match.status === 'number' ? match.status : null);
-        if (!record) return { record: null, pending, discardable: false };
-      }
+    const attempt = record;
+    const candidateIds = history.filter((row) => matchesAttemptRow(row, attempt)).map((row) => idString(row.event_id)!);
+    if (candidateIds.length) {
+      const claimed = new Set(await deps.store.findOtherAttemptEventIds(deps.authId, attempt.id, candidateIds));
+      hasUnclaimedCandidate = candidateIds.some((id) => !claimed.has(id));
     }
   }
 
@@ -347,7 +340,7 @@ async function reconcile(deps: WithdrawFlowDeps): Promise<Reconciled> {
     const result = await deps.platform<{ status?: unknown }>('withdraw/status', { query: [['event_id', eventId]] });
     const status = result && typeof result.status === 'number' ? result.status : null;
     if (status !== null && (status !== record.gateStatus || status === 20 || status === 30)) {
-      record = await settle(deps, record, eventId, status);
+      record = await settle(deps, record, status);
       if (!record) return { record: null, pending, discardable: false };
     }
     if (!pending) pending = { event_id: eventId, status: record.gateStatus === null ? 0 : record.gateStatus };
@@ -380,11 +373,12 @@ async function reconcile(deps: WithdrawFlowDeps): Promise<Reconciled> {
 
   // Unconfirmed without a known event: discardable only once the signed
   // payload can no longer be replayed, every claimed send (first or replay)
-  // has settled before the history request, and Gate shows nothing in flight.
+  // has settled before the history request, and Gate shows no pending or
+  // plausible unclaimed withdrawal.
   const lastSent = lastSendStart(record)!;
   const settledAt = record.bindingExpiresAt === null ? lastSent : Math.max(record.bindingExpiresAt, lastSent);
   const quiet = record.state === 'unconfirmed' && settledAt + WITHDRAW_SEND_SETTLE_MS <= historyStartedAt;
-  return { record, pending, discardable: quiet && !pending && !ambiguousMatch };
+  return { record, pending, discardable: quiet && !pending && !hasUnclaimedCandidate };
 }
 
 function activity(reconciled: Reconciled, now: number): WithdrawActivity {
@@ -604,13 +598,14 @@ export async function submitBoundWithdrawal(deps: WithdrawFlowDeps, input: Withd
       }
     } else {
       // Indeterminate, or a replay refused after an earlier send's outcome
-      // was lost: keep the attempt replayable and match it from history.
+      // was lost: keep the attempt replayable so a later response can identify it.
       await deps.store.transition(deps.authId, record.id, [sentFrom], { state: 'unconfirmed' }, { noEvent: true });
     }
     throw mapGateError(error);
   }
   const eventId = idString(result && result.event_id);
-  if (result && result.success === true && eventId) {
+  if (result && result.success === true && eventId
+    && (await deps.store.findOtherAttemptEventIds(deps.authId, record.id, [eventId])).length === 0) {
     const stored = await deps.store.transition(
       deps.authId, record.id, ['submitted', 'unconfirmed'], { state: 'submitted', eventId, gateStatus: 10 }, { noEvent: true },
     );
@@ -622,7 +617,7 @@ export async function submitBoundWithdrawal(deps: WithdrawFlowDeps, input: Withd
     }
     return { attemptId: record.id, success: true, event_id: eventId, state: 'submitted' };
   }
-  // Accepted without an event id, or an unreadable answer: keep for replay and history matching.
+  // Without a usable event ID, keep the attempt unconfirmed for replay.
   await deps.store.transition(deps.authId, record.id, [sentFrom], { state: 'unconfirmed' }, { noEvent: true });
   return { attemptId: record.id, success: false, state: 'unconfirmed' };
 }

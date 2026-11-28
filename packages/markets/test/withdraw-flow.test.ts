@@ -432,7 +432,7 @@ test('a definitive Gate rejection closes the attempt so a new review can start',
   assert.equal((await startWithdrawPreview(h.deps(), terms())).attemptId, 'attempt-2');
 });
 
-test('a lost or eventless submit keeps the attempt, replays the same payload, and is matched from history', async () => {
+test('a lost or eventless submit keeps the attempt, replays the same payload, until a replay returns its event ID', async () => {
   const h = harness();
   const { submit } = await previewAndSign(h);
   h.gate.submit = () => { throw new GateBrokerError(502, null, 'Gate unavailable'); };
@@ -457,6 +457,10 @@ test('a lost or eventless submit keeps the attempt, replays the same payload, an
   // Gate's history later shows the withdrawal (no event id was ever returned).
   h.gate.history = [{ event_id: 'event-9', status: 20, amount: '10.000000', asset: 'USDT', network: 'base', created_at: Math.floor((T0 + 1000) / 1000) }];
   h.gate.statuses['event-9'] = 20;
+  assert.equal((await withdrawActivity(h.deps())).attempt?.eventId, null);
+  assert.equal(h.gate.count('withdraw/status'), 0);
+  h.gate.submit = () => ({ success: true, event_id: 'event-9' });
+  assert.equal((await submitBoundWithdrawal(h.deps(), submit)).event_id, 'event-9');
   assert.deepEqual(await withdrawActivity(h.deps()), { attempt: null, pending: null });
   assert.equal(h.store.rows[0]?.eventId, 'event-9');
   assert.equal(h.store.rows[0]?.state, 'succeeded');
@@ -518,7 +522,7 @@ test('history captured before the settlement deadline cannot authorize discard',
   await assert.rejects(discardWithdrawAttempt(h.deps(), submit), code('withdraw_not_discardable'));
   const active = await h.store.findActive('user-a');
   assert.equal(active?.id, submit.attemptId);
-  assert.equal(active?.eventId, 'event-late');
+  assert.equal(active?.eventId, null);
   await assert.rejects(startWithdrawPreview(h.deps(), terms()), code('withdraw_pending'));
 });
 
@@ -561,6 +565,8 @@ test('an older completed withdrawal of the same amount never settles the current
 
   h.gate.history = [{ ...row, event_id: 'this-one', created_at: submittedAt / 1000 }];
   h.gate.statuses['this-one'] = 20;
+  h.gate.submit = () => ({ success: true, event_id: 'this-one' });
+  assert.equal((await submitBoundWithdrawal(h.deps(), submit)).event_id, 'this-one');
   assert.deepEqual(await withdrawActivity(h.deps()), { attempt: null, pending: null });
   assert.equal(h.store.rows[0]?.eventId, 'this-one');
 });
@@ -586,7 +592,7 @@ test('a replay refused with a 4xx after an indeterminate first send stays unconf
   // History later shows the first send landed.
   h.gate.history = [{ event_id: 'event-7', status: 10, amount: '10', asset: 'USDT', network: 'base', created_at: Math.floor(T0 / 1000) }];
   h.gate.statuses['event-7'] = 10;
-  assert.equal((await withdrawActivity(h.deps())).attempt?.eventId, 'event-7');
+  assert.equal((await withdrawActivity(h.deps())).attempt?.eventId, null);
 });
 
 test('a rejection never fails an attempt that already has a Gate event id', async () => {
@@ -709,7 +715,7 @@ test('discard never closes an attempt that gained a Gate event id after it was c
   assert.equal((await withdrawActivity(deps())).attempt?.discardable, true);
 
   await assert.rejects(discardWithdrawAttempt(deps(), { attemptId: 'attempt-1' }), code('withdraw_pending'));
-  // Still active; the reconcile after the refused discard links it to the event.
+  // The attempt remains active with the event ID stored by the concurrent response.
   const record = await store.findActive('user-a');
   assert.equal(record?.state, 'submitted');
   assert.equal(record?.eventId, 'event-late');
@@ -979,6 +985,40 @@ test('a claimed replay keeps discard blocked until its send settles, and its lat
   await assert.rejects(startWithdrawPreview(h.deps(), terms('3')), code('withdraw_pending'));
 });
 
+test('a completed withdrawal reported at the start of the submit second blocks discard until identified', async () => {
+  const h = harness();
+  const { bound, submit } = await previewAndSign(h);
+  h.advance(500);
+  h.gate.submit = () => { throw new Error('socket hang up'); };
+  await assert.rejects(submitBoundWithdrawal(h.deps(), submit), code('gate_unavailable'));
+  assert.equal(h.store.rows[0]?.submittedAt, T0 + 500);
+
+  let answer: (value: unknown) => void = () => undefined;
+  h.gate.submit = () => new Promise((resolve) => { answer = resolve; });
+  const replay = submitBoundWithdrawal(h.deps(), submit);
+  while (h.gate.count('withdraw/submit') < 2) await new Promise((resolve) => setImmediate(resolve));
+
+  h.advance(bound.expiresAt + WITHDRAW_SEND_SETTLE_MS - h.at());
+  for (const created_at of [T0 / 1000, T0]) {
+    h.gate.history = [{
+      event_id: 'event-floored', status: 20, amount: '10', asset: 'USDT', network: 'base', created_at,
+    }];
+    const view = await withdrawActivity(h.deps());
+    assert.equal(view.attempt?.state, 'unconfirmed');
+    assert.equal(view.attempt?.eventId, null);
+    assert.equal(view.attempt?.discardable, false);
+    await assert.rejects(discardWithdrawAttempt(h.deps(), submit), code('withdraw_not_discardable'));
+    await assert.rejects(startWithdrawPreview(h.deps(), terms()), code('withdraw_pending'));
+  }
+
+  h.gate.statuses['event-floored'] = 20;
+  answer({ success: true, event_id: 'event-floored' });
+  assert.equal((await replay).event_id, 'event-floored');
+  assert.deepEqual(await withdrawActivity(h.deps()), { attempt: null, pending: null });
+  assert.equal(h.store.rows[0]?.state, 'succeeded');
+  assert.equal((await startWithdrawPreview(h.deps(), terms())).attemptId, 'attempt-2');
+});
+
 test('the discard compare-and-set refuses while the latest claimed send is within its settle window', async () => {
   // Another server claimed a send (recording lastSendAt) after this discard checked the attempt.
   class LateSendStore extends MemoryAttempts {
@@ -1010,26 +1050,27 @@ test('the discard compare-and-set refuses while the latest claimed send is withi
   assert.deepEqual(await discardWithdrawAttempt(deps(), { attemptId: 'attempt-1' }), { attempt: null, pending: null });
 });
 
-test('a completed withdrawal visible before preview cannot settle a new submit with a lost response', async () => {
+test('an equal-timestamp completed withdrawal visible before preview cannot settle a lost submit', async () => {
   const h = harness();
   h.gate.history = [{
     event_id: 'older-unclaimed', status: 20, amount: '10', asset: 'USDT', network: 'base', created_at: T0 / 1000,
   }];
   const { submit } = await previewAndSign(h);
-  h.advance(2_000);
   h.gate.submit = () => { throw new Error('socket hang up'); };
   await assert.rejects(submitBoundWithdrawal(h.deps(), submit), code('gate_unavailable'));
-  assert.equal(h.store.rows[0]?.submittedAt, T0 + 2_000);
+  assert.equal(h.store.rows[0]?.submittedAt, T0);
+  h.advance(WITHDRAW_SIGN_TTL_MS + WITHDRAW_SEND_SETTLE_MS);
 
   const activity = await withdrawActivity(h.deps());
   assert.equal(activity.attempt?.attemptId, submit.attemptId);
   assert.equal(activity.attempt?.state, 'unconfirmed');
+  assert.equal(activity.attempt?.discardable, false);
   assert.equal(h.store.rows[0]?.eventId, null);
   assert.equal(h.store.rows[0]?.state, 'unconfirmed');
   await assert.rejects(startWithdrawPreview(h.deps(), terms()), code('withdraw_pending'));
 });
 
-test('a lost submit keeps the active slot until history uniquely identifies its event', async () => {
+test('unclaimed history candidates block discard even when only one remains', async () => {
   const h = harness();
   const first = await previewAndSign(h);
   await submitBoundWithdrawal(h.deps(), first.submit);
@@ -1050,6 +1091,13 @@ test('a lost submit keeps the active slot until history uniquely identifies its 
   assert.equal(activity.attempt?.eventId, null);
   await assert.rejects(startWithdrawPreview(h.deps(), terms()), code('withdraw_pending'));
 
+  // A replay response cannot bind an event ID already stored on the first attempt.
+  h.gate.submit = () => ({ success: true, event_id: 'event-1' });
+  assert.deepEqual(await submitBoundWithdrawal(h.deps(), second.submit), {
+    attemptId: second.submit.attemptId, success: false, state: 'unconfirmed',
+  });
+  assert.equal(h.store.rows[1]?.eventId, null);
+
   const secondRow = { ...firstRow, event_id: 'event-2', created_at: h.at() };
   h.gate.history = [firstRow, { ...secondRow, event_id: 'other-event', status: 30 }, secondRow];
   h.advance(WITHDRAW_SIGN_TTL_MS + WITHDRAW_SEND_SETTLE_MS);
@@ -1061,10 +1109,13 @@ test('a lost submit keeps the active slot until history uniquely identifies its 
   await assert.rejects(startWithdrawPreview(h.deps(), terms()), code('withdraw_pending'));
 
   h.gate.history = [firstRow, secondRow];
-  assert.equal((await withdrawActivity(h.deps())).attempt, null);
-  assert.equal(h.store.rows[1]?.state, 'succeeded');
-  assert.equal(h.store.rows[1]?.eventId, 'event-2');
-  await startWithdrawPreview(h.deps(), terms());
+  const singleCandidate = await withdrawActivity(h.deps());
+  assert.equal(singleCandidate.attempt?.eventId, null);
+  assert.equal(singleCandidate.attempt?.discardable, false);
+  await assert.rejects(discardWithdrawAttempt(h.deps(), second.submit), code('withdraw_not_discardable'));
+
+  h.gate.history = [firstRow];
+  assert.equal((await withdrawActivity(h.deps())).attempt?.discardable, true);
 });
 
 test('a same-amount, same-time history row missing asset or network never settles an eventless attempt', async () => {
