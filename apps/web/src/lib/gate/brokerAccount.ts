@@ -1,7 +1,7 @@
 import {
   type BrokerRequestOptions, type GateAccountProduct, type GateAccountRecord, type GateAccountStore,
   accountRequest, GateAccountError, GateBrokerClient, gateNotConfigured, isBrokerConfigured,
-  isGateAccountError, normalizeEvmAddress, resolveRegisteredWallet,
+  isGateAccountError, normalizeEvmAddress, REGISTRATION_IN_FLIGHT_SECONDS, resolveRegisteredWallet,
 } from '@backspace/markets/server';
 import prisma from '@src/api2/prisma';
 
@@ -23,6 +23,8 @@ function bindingConflict() {
   return new GateAccountError(409, 'gate_wallet_conflict', 'A different trading wallet is already linked.');
 }
 
+const USER_LOCK_TRANSACTION_TIMEOUT_MS = 5_000;
+
 type Tx = Parameters<Parameters<typeof prisma.$transaction>[0]>[0];
 
 /**
@@ -36,7 +38,7 @@ async function withUserLock<T>(authId: string, action: (tx: Tx, userId: bigint) 
       const rows = await tx.$queryRaw<Array<{ id: bigint }>>`SELECT id FROM "User" WHERE "authId" = ${authId} FOR NO KEY UPDATE`;
       if (!rows[0]) throw new GateAccountError(404, 'user_not_found', 'Finish setting up your Backspace account first.');
       return action(tx, rows[0].id);
-    }, { timeout: 5_000 });
+    }, { timeout: USER_LOCK_TRANSACTION_TIMEOUT_MS });
   } catch (error) {
     if ((error as { code?: string }).code === 'P2002') throw bindingConflict();
     throw error;
@@ -62,25 +64,26 @@ function accountStore(db: typeof prisma): GateAccountStore {
       return row?.user.authId ?? null;
     },
     // Committed before users/register is sent.
-    async reserve(authId, chain, address, lease, now) {
+    async reserve(authId, chain, address, token, now) {
       return withUserLock(authId, async (tx, userId) => {
         const where = { userId_chain: { userId, chain } };
         const existing = await tx.gateAccount.findUnique({ where });
-        if (!existing) {
-          await tx.gateAccount.create({ data: { userId, chain, address, registerToken: lease.token, registerPendingUntil: lease.until } });
-          return { inherited: false };
-        }
-        if (existing.address !== address) {
+        if (existing && existing.address !== address) {
           // Never overwrite another reservation here: Gate may already have registered it.
           // The caller reconciles with Gate and releases a confirmed-unregistered wallet first.
           throw bindingConflict();
         }
-        const open = Boolean(existing.registerPendingUntil && existing.registerPendingUntil > now);
+        const at = now();
+        const pending = existing?.registerPendingUntil?.getTime() ?? 0;
+        const open = pending > at;
         // Another request still owns an open lease: it may be in flight, so never replace its token.
-        if (open && existing.registerToken) return null;
-        const until = open && existing.registerPendingUntil! > lease.until ? existing.registerPendingUntil! : lease.until;
-        await tx.gateAccount.update({ where, data: { registerToken: lease.token, registerPendingUntil: until } });
-        return { inherited: open };
+        if (open && existing?.registerToken) return null;
+        // Allow the full lease window even if the write and commit use the remaining transaction time.
+        const until = new Date(Math.max(pending, at + REGISTRATION_IN_FLIGHT_SECONDS * 1000 + USER_LOCK_TRANSACTION_TIMEOUT_MS));
+        const data = { registerToken: token, registerPendingUntil: until };
+        if (existing) await tx.gateAccount.update({ where, data });
+        else await tx.gateAccount.create({ data: { userId, chain, address, ...data } });
+        return { inherited: open, until };
       });
     },
     async finishRegister(authId, chain, address, token, settled) {

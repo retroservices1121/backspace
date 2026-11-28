@@ -8,6 +8,7 @@
 // an injected fetch.
 
 import assert from 'node:assert/strict';
+import { performance } from 'node:perf_hooks';
 import { test } from 'node:test';
 
 import {
@@ -25,7 +26,7 @@ import {
   verifyPersonalSign,
   type GateAccountRecord,
   type GateAccountStore,
-  type GateRegisterLease,
+  type GateReserveResult,
   type GateReleaseGuard,
   REGISTRATION_IN_FLIGHT_SECONDS,
   BROKER_REQUEST_TIMEOUT_MS,
@@ -97,23 +98,25 @@ class MemoryStore implements GateAccountStore {
 
   tokens = new Map<string, string>();
 
-  async reserve(authId: string, chain: 'evm', address: string, lease: GateRegisterLease = { token: 'test', until: new Date(0) }, now: Date = new Date(0)) {
+  async reserve(authId: string, chain: 'evm', address: string, token = 'test', now = () => 0) {
     const owner = [...this.rows].find(([, row]) => row.address === address)?.[0];
     const existing = this.rows.get(authId);
     if ((owner && owner !== authId) || (existing && existing.address !== address)) {
       throw new GateAccountError(409, 'gate_wallet_conflict', 'Wallet conflict');
     }
-    const open = Boolean(existing?.registerPendingUntil && existing.registerPendingUntil > now);
+    const at = now();
+    const pending = existing?.registerPendingUntil?.getTime() ?? 0;
+    const open = pending > at;
     if (open && this.tokens.has(authId)) {
       this.log.push(`busy ${address}`);
       return null;
     }
-    const until = open && existing!.registerPendingUntil! > lease.until ? existing!.registerPendingUntil! : lease.until;
+    const until = new Date(Math.max(pending, at + REGISTRATION_IN_FLIGHT_SECONDS * 1000));
     const base = existing || { ...registeredRow(address), chain, gateUserId: null, brokerUid: null, registeredAt: null, resolvedAt: null, active: false };
     this.rows.set(authId, { ...base, registerPendingUntil: until });
-    this.tokens.set(authId, lease.token);
+    this.tokens.set(authId, token);
     this.log.push(`reserve ${address}`);
-    return { inherited: open };
+    return { inherited: open, until };
   }
 
   async finishRegister(authId: string, _chain: 'evm', address: string, token: string, settled = true) {
@@ -438,7 +441,7 @@ test('ambiguous registration failure preserves the reservation and a new verifie
 
 test('a concurrent binding conflict stops registration before the Gate request', async () => {
   class ConflictingStore extends MemoryStore {
-    async reserve(): Promise<{ inherited: boolean } | null> {
+    async reserve(): Promise<GateReserveResult | null> {
       throw new GateAccountError(409, 'gate_wallet_conflict', 'A different trading wallet is already linked.');
     }
   }
@@ -604,7 +607,7 @@ test('a wallet switch is refused while a register may still be in flight, even i
 test('release re-checks the in-flight marker atomically', async () => {
   const store = new MemoryStore();
   const until = new Date((TS + 60) * 1000);
-  await store.reserve('a', 'evm', ADDRESS_0, { token: 't1', until });
+  await store.reserve('a', 'evm', ADDRESS_0, 't1', () => TS * 1000);
   const held = { generation: { registerToken: 't1', registerPendingUntil: until } };
   assert.equal(await store.release('a', 'evm', ADDRESS_0, new Date(TS * 1000), held), false);
   await store.finishRegister('a', 'evm', ADDRESS_0, 'other-token');
@@ -617,14 +620,14 @@ test('release re-checks the in-flight marker atomically', async () => {
 test('a wallet-switch release fails once a later request took a new token or renewed the window', async () => {
   const store = new MemoryStore();
   const firstUntil = new Date((TS + 60) * 1000);
-  await store.reserve('a', 'evm', ADDRESS_0, { token: 't1', until: firstUntil }, new Date(TS * 1000));
+  await store.reserve('a', 'evm', ADDRESS_0, 't1', () => TS * 1000);
   await store.finishRegister('a', 'evm', ADDRESS_0, 't1', false);
   // The switch reconciled this generation: no token, window lapsing at TS + 60.
   const reconciled = { generation: { registerToken: null, registerPendingUntil: firstUntil } };
   const afterExpiry = new Date((TS + 61) * 1000);
 
   // A later request took a new token (and a new window) before the delete.
-  await store.reserve('a', 'evm', ADDRESS_0, { token: 't2', until: new Date((TS + 121) * 1000) }, afterExpiry);
+  await store.reserve('a', 'evm', ADDRESS_0, 't2', () => afterExpiry.getTime());
   assert.equal(await store.release('a', 'evm', ADDRESS_0, new Date((TS + 200) * 1000), reconciled), false);
   // Even matching the new token, a stale pending-until does not match.
   assert.equal(await store.release('a', 'evm', ADDRESS_0, new Date((TS + 200) * 1000), {
@@ -758,11 +761,11 @@ test('a retry that inherits an unsettled register window does not release it on 
 
 test('an abandoned lease (owner crashed) can be taken over once it lapses', async () => {
   const store = new MemoryStore();
-  await store.reserve('a', 'evm', ADDRESS_0, { token: 'crashed', until: new Date((TS + 60) * 1000) }, new Date(TS * 1000));
-  assert.equal(await store.reserve('a', 'evm', ADDRESS_0, { token: 'next', until: new Date((TS + 90) * 1000) }, new Date((TS + 30) * 1000)), null);
+  await store.reserve('a', 'evm', ADDRESS_0, 'crashed', () => TS * 1000);
+  assert.equal(await store.reserve('a', 'evm', ADDRESS_0, 'next', () => (TS + 30) * 1000), null);
   assert.deepEqual(
-    await store.reserve('a', 'evm', ADDRESS_0, { token: 'next', until: new Date((TS + 121) * 1000) }, new Date((TS + 61) * 1000)),
-    { inherited: false },
+    await store.reserve('a', 'evm', ADDRESS_0, 'next', () => (TS + 61) * 1000),
+    { inherited: false, until: new Date((TS + 121) * 1000) },
   );
   assert.equal(store.tokens.get('a'), 'next');
 });
@@ -827,4 +830,106 @@ test('a Broker request that times out during a stalled clock sync never dispatch
   releaseSync();
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.deepEqual(calls, ['https://example.invalid/api/v4/prediction/time']);
+});
+
+test('a blocked event loop cannot let register dispatch before the overdue timeout callback', async () => {
+  const calls: string[] = [];
+  let syncAborted = false;
+  const client = new GateBrokerClient({
+    config: { apiKey: 'test-broker-key', apiSecret: 'test-broker-secret', baseUrl: 'https://example.invalid' },
+    now: () => TS,
+    syncClock: true,
+    requestTimeoutMs: 20,
+    fetch: async (url, init) => {
+      const path = new URL(url).pathname;
+      calls.push(path);
+      if (path.endsWith('/prediction/time')) {
+        init.signal?.addEventListener('abort', () => { syncAborted = true; });
+        const resumeAt = performance.now() + 30;
+        while (performance.now() < resumeAt) { /* Keep timers from running until clock sync resolves. */ }
+        return { ok: true, status: 200, text: async () => JSON.stringify({ server_time: TS }) };
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify(ok({ success: true }).body) };
+    },
+  });
+
+  await assert.rejects(client.platform('users/register', { method: 'POST' }), { status: 504 });
+  assert.deepEqual(calls, ['/api/v4/prediction/time']);
+  assert.equal(syncAborted, false);
+});
+
+test('registration gets a full lease when reservation work is slow before commit', async () => {
+  let clock = TS;
+  class SlowStore extends MemoryStore {
+    async reserve(...args: Parameters<MemoryStore['reserve']>) {
+      clock += REGISTRATION_IN_FLIGHT_SECONDS;
+      return super.reserve(...args);
+    }
+  }
+  const store = new SlowStore();
+  let untilAtRegister: number | undefined;
+  const { client, calls } = registrationGate(resolveOnly(ADDRESS_0), () => {
+    untilAtRegister = store.rows.get('a')?.registerPendingUntil?.getTime();
+    return ok({ user_id: 'u-1' });
+  });
+  await completeRegistration({ store, configured: () => true, client, now: () => clock }, 'a', {
+    address: ADDRESS_0, message: MESSAGE, signature: SIG_BY_0, timestamp: TS,
+  });
+  assert.equal(calls.filter(({ method }) => method === 'POST').length, 1);
+  assert.equal(untilAtRegister, (clock + REGISTRATION_IN_FLIGHT_SECONDS) * 1000);
+});
+
+test('register keeps the committed reservation when the remaining lease cannot fit register and resolve', async () => {
+  let clock = TS;
+  class StalledStore extends MemoryStore {
+    async reserve(...args: Parameters<MemoryStore['reserve']>) {
+      const committed = await super.reserve(...args);
+      clock += REGISTRATION_IN_FLIGHT_SECONDS - 2 * BROKER_REQUEST_TIMEOUT_MS / 1000;
+      return committed;
+    }
+  }
+  const store = new StalledStore();
+  const { client, calls } = gate({});
+  await assert.rejects(completeRegistration({ store, configured: () => true, client, now: () => clock }, 'a', {
+    address: ADDRESS_0, message: MESSAGE, signature: SIG_BY_0, timestamp: TS,
+  }), { code: 'gate_unavailable' });
+  assert.deepEqual(calls, []);
+  assert.equal(await store.ownerOfAddress('evm', ADDRESS_0), 'a');
+  assert.equal(store.rows.get('a')?.registerPendingUntil?.getTime(), (TS + REGISTRATION_IN_FLIGHT_SECONDS) * 1000);
+});
+
+test('an expired registration cannot dispatch after a concurrent wallet switch releases its reservation', async () => {
+  let clock = TS;
+  let notifyCommit!: () => void;
+  const committed = new Promise<void>((resolve) => { notifyCommit = resolve; });
+  let resume!: () => void;
+  const stalled = new Promise<void>((resolve) => { resume = resolve; });
+  class StalledStore extends MemoryStore {
+    async reserve(...args: Parameters<MemoryStore['reserve']>) {
+      const result = await super.reserve(...args);
+      notifyCommit();
+      await stalled;
+      return result;
+    }
+  }
+  const store = new StalledStore();
+  const original = gate({});
+  const deps = { store, configured: () => true, client: original.client, now: () => clock };
+  const first = completeRegistration(deps, 'a', {
+    address: ADDRESS_0, message: MESSAGE, signature: SIG_BY_0, timestamp: TS,
+  });
+  await committed;
+  try {
+    clock += REGISTRATION_IN_FLIGHT_SECONDS + 1;
+    const switching = gate({
+      'GET /api/v4/dexbuilder/users/resolve': () => ok(UNREGISTERED),
+      'GET /api/v4/dexbuilder/users/sign-message': () => ok({ message: MESSAGE, timestamp: clock }),
+    });
+    await registrationChallenge({ ...deps, client: switching.client }, 'a', ADDRESS_1);
+    assert.equal(await store.ownerOfAddress('evm', ADDRESS_0), null);
+  } finally {
+    resume();
+  }
+  await assert.rejects(first, { code: 'gate_unavailable' });
+  assert.deepEqual(original.calls, []);
 });

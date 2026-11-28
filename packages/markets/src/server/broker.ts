@@ -5,11 +5,12 @@
 // Never log the key, the secret, SIGN, Timestamp, Authorization headers, or
 // request bodies from here or from callers.
 //
-// This file is intentionally self-contained (its only import is Node
-// `crypto`) so the signing unit tests can load it directly with node:test.
+// This file only uses Node built-ins so the signing unit tests can load it
+// directly with node:test.
 // Keep it TypeScript 4.6 compatible: apps/web compiles it with 4.6.
 
 import { createHash, createHmac } from 'crypto';
+import { performance } from 'perf_hooks';
 
 export const DEFAULT_DEXBUILDER_API_URL = 'https://api.dexbuilder.com';
 
@@ -477,8 +478,9 @@ export class GateBrokerClient {
    * and the injected fetch ignores the abort signal.
    */
   async request<T>(path: string, options: BrokerRequestOptions = {}): Promise<T> {
+    const expiresAt = performance.now() + this.requestTimeoutMs;
     const controller = typeof AbortController === 'function' ? new AbortController() : null;
-    const state = { timedOut: false };
+    const state = { timedOut: false, expiresAt };
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
@@ -498,7 +500,7 @@ export class GateBrokerClient {
     path: string,
     options: BrokerRequestOptions,
     signal: AbortSignal | undefined,
-    state: { timedOut: boolean },
+    state: { timedOut: boolean; expiresAt: number },
   ): Promise<T> {
     if (this.shouldSyncClock && (this.clockSyncedAt === 0 || this.now() - this.clockSyncedAt > CLOCK_SYNC_TTL_SECONDS)) {
       // Skew correction is best effort; a failure leaves the local clock.
@@ -506,10 +508,11 @@ export class GateBrokerClient {
     }
     const prepared = this.prepare(path, options);
     const dispatch = options.dispatchDeadline;
-    if (dispatch && (dispatch.now || Date.now)() >= dispatch.at) throw new BrokerDispatchDeadlineError();
-    // The caller may already have been rejected with 504 while the clock sync
-    // ran. Never dispatch after that: a transport may ignore the abort signal.
-    if (state.timedOut || (signal && signal.aborted)) throw requestTimedOut();
+    const dispatchExpired = dispatch && (dispatch.now || Date.now)() >= dispatch.at;
+    // Clock sync can resume when the deadline has passed but the timer callback
+    // has yet to run. A transport may also ignore the abort signal.
+    if (state.timedOut || (signal && signal.aborted) || performance.now() >= state.expiresAt) throw requestTimedOut();
+    if (dispatchExpired) throw new BrokerDispatchDeadlineError();
     const res = await this.fetchImpl(prepared.url, {
       method: prepared.method,
       headers: prepared.headers,
