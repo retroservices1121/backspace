@@ -25,6 +25,8 @@ import {
   verifyPersonalSign,
   type GateAccountRecord,
   type GateAccountStore,
+  type GateRegisterLease,
+  REGISTRATION_IN_FLIGHT_SECONDS,
 } from '../src/server';
 
 const ADDRESS_0 = '0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266';
@@ -85,23 +87,49 @@ class MemoryStore implements GateAccountStore {
     return null;
   }
 
-  async reserve(authId: string, chain: 'evm', address: string) {
+  /** Committed store operations, in order (each models its own short transaction). */
+  log: string[] = [];
+
+  tokens = new Map<string, string>();
+
+  async reserve(authId: string, chain: 'evm', address: string, lease: GateRegisterLease = { token: 'test', until: new Date(0) }) {
     const owner = [...this.rows].find(([, row]) => row.address === address)?.[0];
     const existing = this.rows.get(authId);
     if ((owner && owner !== authId) || (existing && existing.address !== address)) {
       throw new GateAccountError(409, 'gate_wallet_conflict', 'Wallet conflict');
     }
-    if (!existing) {
-      this.rows.set(authId, { ...registeredRow(address), chain, gateUserId: null, brokerUid: null, registeredAt: null, resolvedAt: null, active: false });
+    const base = existing || { ...registeredRow(address), chain, gateUserId: null, brokerUid: null, registeredAt: null, resolvedAt: null, active: false };
+    this.rows.set(authId, { ...base, registerPendingUntil: lease.until });
+    this.tokens.set(authId, lease.token);
+    this.log.push(`reserve ${address}`);
+  }
+
+  async finishRegister(authId: string, _chain: 'evm', address: string, token: string) {
+    const existing = this.rows.get(authId);
+    if (existing?.address === address && this.tokens.get(authId) === token) {
+      this.rows.set(authId, { ...existing, registerPendingUntil: null });
+      this.tokens.delete(authId);
+      this.log.push(`finish ${address}`);
     }
   }
 
-  async release(authId: string, _chain: 'evm', address: string) {
+  async release(authId: string, _chain: 'evm', address: string, now: Date = new Date(8.64e15)) {
     const existing = this.rows.get(authId);
-    if (existing?.address === address && !existing.registeredAt) this.rows.delete(authId);
+    if (existing?.address !== address || existing.registeredAt) return false;
+    if (existing.registerPendingUntil && existing.registerPendingUntil > now) return false;
+    this.rows.delete(authId);
+    this.log.push(`release ${address}`);
+    return true;
   }
 
-  async save(authId: string, record: GateAccountRecord) { this.rows.set(authId, record); return record; }
+  async save(authId: string, record: GateAccountRecord) {
+    const { registerPendingUntil: _pending, ...data } = record;
+    const pending = this.rows.get(authId)?.registerPendingUntil ?? null;
+    const saved = { ...data, registerPendingUntil: pending };
+    this.rows.set(authId, saved);
+    this.log.push(`save ${record.address}`);
+    return saved;
+  }
 }
 
 type Call = { url: URL; method: string; headers: Record<string, string>; body?: string };
@@ -374,9 +402,13 @@ test('ambiguous registration failure preserves the reservation and a new verifie
   await assert.rejects(completeRegistration(deps, 'a', input), { code: 'gate_unavailable' });
   assert.equal(await store.ownerOfAddress('evm', ADDRESS_0), 'a');
   await assert.rejects(completeRegistration(deps, 'b', input), { code: 'gate_wallet_in_use' });
-  // Gate confirms ADDRESS_0 is not registered, so a verified new wallet may replace it.
+  // Gate confirms ADDRESS_0 is not registered, but the register may still be in flight.
   const retry = registrationGate(resolveOnly(ADDRESS_1));
-  await completeRegistration({ ...deps, client: retry.client }, 'a', { ...input, address: ADDRESS_1, signature: SIG_BY_1 });
+  const switchInput = { ...input, address: ADDRESS_1, signature: SIG_BY_1 };
+  await assert.rejects(completeRegistration({ ...deps, client: retry.client, now: () => TS + 5 }, 'a', switchInput), { code: 'gate_registration_in_progress' });
+  assert.equal(await store.ownerOfAddress('evm', ADDRESS_0), 'a');
+  // Once the in-flight window lapses, a verified new wallet may replace it.
+  await completeRegistration({ ...deps, client: retry.client, now: () => TS + REGISTRATION_IN_FLIGHT_SECONDS + 1 }, 'a', switchInput);
   assert.equal(await store.ownerOfAddress('evm', ADDRESS_0), null);
   assert.equal(await resolveRegisteredWallet(store, 'a'), ADDRESS_1);
   await assert.rejects(completeRegistration(deps, 'a', input), { code: 'gate_wallet_already_bound' });
@@ -466,4 +498,102 @@ test('the store refuses to overwrite a different incomplete reservation', async 
   await store.reserve('a', 'evm', ADDRESS_0);
   await assert.rejects(store.reserve('a', 'evm', ADDRESS_1), { code: 'gate_wallet_conflict' });
   assert.equal(await store.ownerOfAddress('evm', ADDRESS_0), 'a');
+});
+
+test('the reservation is committed before users/register, and a lost write after Gate accepts keeps the first wallet', async () => {
+  // The DB write after Gate accepted the register is lost (crash, timeout, failed commit).
+  class LostSaveStore extends MemoryStore {
+    failSave = true;
+
+    async save(authId: string, record: GateAccountRecord) {
+      if (this.failSave) throw new Error('connection reset');
+      return super.save(authId, record);
+    }
+  }
+  const store = new LostSaveStore();
+  let reservedAtRegister: GateAccountRecord | null = null;
+  const first = registrationGate(REGISTERED, () => {
+    reservedAtRegister = store.rows.get('a') || null;
+    return ok({ user_id: 'u-1', broker_uid: '42' });
+  });
+  const input = { address: ADDRESS_0, message: MESSAGE, signature: SIG_BY_0, timestamp: TS };
+  await assert.rejects(completeRegistration({ store, configured: () => true, client: first.client, now: () => TS }, 'a', input));
+  // Gate saw the register only after the reservation and its in-flight marker were committed.
+  assert.equal(reservedAtRegister!.address, ADDRESS_0);
+  assert.equal(reservedAtRegister!.registerPendingUntil?.getTime(), (TS + REGISTRATION_IN_FLIGHT_SECONDS) * 1000);
+  assert.deepEqual(store.log, ['reserve 0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266']);
+  // The reservation and marker survive the lost write.
+  assert.equal(await store.ownerOfAddress('evm', ADDRESS_0), 'a');
+  assert.ok(store.rows.get('a')?.registerPendingUntil);
+
+  // A different wallet cannot be challenged: Gate reports the first registered, so it is bound.
+  store.failSave = false;
+  const later = registrationGate(resolveOnly(ADDRESS_0));
+  const deps = { store, configured: () => true, client: later.client, now: () => TS + REGISTRATION_IN_FLIGHT_SECONDS + 30 };
+  await assert.rejects(registrationChallenge(deps, 'a', ADDRESS_1), { code: 'gate_wallet_already_bound' });
+  assert.ok(!later.calls.some((call) => call.url.pathname.endsWith('/users/sign-message')));
+  assert.equal(await resolveRegisteredWallet(store, 'a'), ADDRESS_0);
+});
+
+test('a wallet switch is refused while a register may still be in flight, even if resolve says unregistered', async () => {
+  const store = new MemoryStore();
+  let releaseRegister: (() => void) | null = null;
+  let registerStarted: () => void = () => undefined;
+  const started = new Promise<void>((resolve) => { registerStarted = resolve; });
+  const calls: string[] = [];
+  const client = () => new GateBrokerClient({
+    config: { apiKey: 'test-broker-key', apiSecret: 'test-broker-secret', baseUrl: 'https://example.invalid' },
+    now: () => TS,
+    fetch: async (url: string) => {
+      const path = new URL(url).pathname;
+      calls.push(path);
+      if (path.endsWith('/users/register')) {
+        registerStarted();
+        await new Promise<void>((resolve) => { releaseRegister = resolve; });
+        return { ok: false, status: 504, text: async () => '{}' };
+      }
+      if (path.endsWith('/users/resolve')) return { ok: true, status: 200, text: async () => JSON.stringify(ok(UNREGISTERED).body) };
+      if (path.endsWith('/users/sign-message')) return { ok: true, status: 200, text: async () => JSON.stringify(ok({ message: MESSAGE, timestamp: TS }).body) };
+      throw new Error(`unexpected ${path}`);
+    },
+  });
+  const deps = { store, configured: () => true, client, now: () => TS };
+  const inFlight = completeRegistration(deps, 'a', { address: ADDRESS_0, message: MESSAGE, signature: SIG_BY_0, timestamp: TS });
+  await started;
+
+  // Another device switches wallets while the first register has no answer yet.
+  await assert.rejects(registrationChallenge(deps, 'a', ADDRESS_1), { code: 'gate_registration_in_progress' });
+  await assert.rejects(completeRegistration(deps, 'a', { address: ADDRESS_1, message: MESSAGE, signature: SIG_BY_1, timestamp: TS }), { code: 'gate_registration_in_progress' });
+  assert.equal(await store.ownerOfAddress('evm', ADDRESS_0), 'a');
+  assert.equal(calls.filter((path) => path.endsWith('/users/register')).length, 1);
+  assert.ok(!calls.some((path) => path.endsWith('/users/sign-message')));
+
+  // The register's outcome stays unknown (504): the marker is kept until it lapses.
+  releaseRegister!();
+  await assert.rejects(inFlight, { code: 'gate_unavailable' });
+  await assert.rejects(registrationChallenge({ ...deps, now: () => TS + REGISTRATION_IN_FLIGHT_SECONDS - 1 }, 'a', ADDRESS_1), { code: 'gate_registration_in_progress' });
+  assert.equal(await store.ownerOfAddress('evm', ADDRESS_0), 'a');
+  // After it lapses with Gate confirming "not registered", the old reservation may be released.
+  await registrationChallenge({ ...deps, now: () => TS + REGISTRATION_IN_FLIGHT_SECONDS + 1 }, 'a', ADDRESS_1);
+  assert.equal(await store.ownerOfAddress('evm', ADDRESS_0), null);
+});
+
+test('release re-checks the in-flight marker atomically', async () => {
+  const store = new MemoryStore();
+  await store.reserve('a', 'evm', ADDRESS_0, { token: 't1', until: new Date((TS + 60) * 1000) });
+  assert.equal(await store.release('a', 'evm', ADDRESS_0, new Date(TS * 1000)), false);
+  await store.finishRegister('a', 'evm', ADDRESS_0, 'other-token');
+  assert.equal(await store.release('a', 'evm', ADDRESS_0, new Date(TS * 1000)), false);
+  await store.finishRegister('a', 'evm', ADDRESS_0, 't1');
+  assert.equal(await store.release('a', 'evm', ADDRESS_0, new Date(TS * 1000)), true);
+});
+
+test('a definitive rejection confirmed unregistered clears the marker and releases the reservation', async () => {
+  const store = new MemoryStore();
+  const { client } = registrationGate(UNREGISTERED, () => ({ status: 400, body: { label: 'INVALID_SIGNATURE' } }));
+  await assert.rejects(completeRegistration({ store, configured: () => true, client, now: () => TS }, 'a', {
+    address: ADDRESS_0, message: MESSAGE, signature: SIG_BY_0, timestamp: TS,
+  }));
+  assert.deepEqual(store.log, [`reserve ${ADDRESS_0}`, `finish ${ADDRESS_0}`, `release ${ADDRESS_0}`]);
+  assert.equal(await store.ownerOfAddress('evm', ADDRESS_0), null);
 });

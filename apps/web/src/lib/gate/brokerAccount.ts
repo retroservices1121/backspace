@@ -7,15 +7,37 @@ import prisma from '@src/api2/prisma';
 
 export { parseAccountProduct } from '@backspace/markets/server';
 
-function accountRecord({ chain, address, gateUserId, brokerUid, projectId, registeredAt, resolvedAt, active, signerProvider }: GateAccountRecord): GateAccountRecord {
-  return { chain, address, gateUserId, brokerUid, projectId, registeredAt, resolvedAt, active, signerProvider };
+function accountRecord({
+  chain, address, gateUserId, brokerUid, projectId, registeredAt, resolvedAt, active, signerProvider, registerPendingUntil,
+}: GateAccountRecord): GateAccountRecord {
+  return { chain, address, gateUserId, brokerUid, projectId, registeredAt, resolvedAt, active, signerProvider, registerPendingUntil };
 }
 
 function bindingConflict() {
   return new GateAccountError(409, 'gate_wallet_conflict', 'A different trading wallet is already linked.');
 }
 
-function accountStore(db: Pick<typeof prisma, 'gateAccount' | 'user'>): GateAccountStore {
+type Tx = Parameters<Parameters<typeof prisma.$transaction>[0]>[0];
+
+/**
+ * Short transaction holding this user's row lock, so reservation changes for
+ * one user are serialized across requests and server instances. Never call
+ * Gate (or anything slow) inside `action`: each step commits on its own.
+ */
+async function withUserLock<T>(authId: string, action: (tx: Tx, userId: bigint) => Promise<T>): Promise<T> {
+  try {
+    return await prisma.$transaction(async (tx) => {
+      const rows = await tx.$queryRaw<Array<{ id: bigint }>>`SELECT id FROM "User" WHERE "authId" = ${authId} FOR NO KEY UPDATE`;
+      if (!rows[0]) throw new GateAccountError(404, 'user_not_found', 'Finish setting up your Backspace account first.');
+      return action(tx, rows[0].id);
+    }, { timeout: 5_000 });
+  } catch (error) {
+    if ((error as { code?: string }).code === 'P2002') throw bindingConflict();
+    throw error;
+  }
+}
+
+function accountStore(db: typeof prisma): GateAccountStore {
   async function findUserId(authId: string) {
     const user = await db.user.findUnique({ where: { authId }, select: { id: true } });
     if (!user) throw new GateAccountError(404, 'user_not_found', 'Finish setting up your Backspace account first.');
@@ -33,27 +55,47 @@ function accountStore(db: Pick<typeof prisma, 'gateAccount' | 'user'>): GateAcco
       });
       return row?.user.authId ?? null;
     },
-    async reserve(authId, chain, address) {
-      const userId = await findUserId(authId);
-      const where = { userId_chain: { userId, chain } };
-      const existing = await db.gateAccount.findUnique({ where });
-      if (!existing) {
-        await db.gateAccount.create({ data: { userId, chain, address } });
-      } else if (existing.address !== address) {
-        // Never overwrite another reservation here: Gate may already have registered it.
-        // The caller reconciles with Gate and releases a confirmed-unregistered wallet first.
-        throw bindingConflict();
-      }
+    // Committed before users/register is sent.
+    async reserve(authId, chain, address, lease) {
+      await withUserLock(authId, async (tx, userId) => {
+        const where = { userId_chain: { userId, chain } };
+        const pending = { registerToken: lease.token, registerPendingUntil: lease.until };
+        const existing = await tx.gateAccount.findUnique({ where });
+        if (!existing) {
+          await tx.gateAccount.create({ data: { userId, chain, address, ...pending } });
+        } else if (existing.address !== address) {
+          // Never overwrite another reservation here: Gate may already have registered it.
+          // The caller reconciles with Gate and releases a confirmed-unregistered wallet first.
+          throw bindingConflict();
+        } else {
+          await tx.gateAccount.update({ where, data: pending });
+        }
+      });
     },
-    async release(authId, chain, address) {
+    async finishRegister(authId, chain, address, token) {
       const userId = await findUserId(authId);
-      await db.gateAccount.deleteMany({ where: { userId, chain, address, registeredAt: null } });
+      await db.gateAccount.updateMany({
+        where: { userId, chain, address, registerToken: token },
+        data: { registerToken: null, registerPendingUntil: null },
+      });
+    },
+    async release(authId, chain, address, now) {
+      return withUserLock(authId, async (tx, userId) => {
+        const released = await tx.gateAccount.deleteMany({
+          where: {
+            userId, chain, address, registeredAt: null,
+            OR: [{ registerPendingUntil: null }, { registerPendingUntil: { lte: now } }],
+          },
+        });
+        return released.count > 0;
+      });
     },
     async save(authId, record) {
       const userId = await findUserId(authId);
       const address = normalizeEvmAddress(record.address);
       if (!address) throw new GateAccountError(400, 'invalid_wallet_address', 'A valid EVM wallet address is required.');
-      const { registeredAt, ...data } = { ...record, address };
+      // The in-flight marker is only changed by reserve/finishRegister.
+      const { registeredAt, registerPendingUntil: _pending, ...data } = { ...record, address };
       const where = { userId, chain: record.chain, address };
       const completed = registeredAt && await db.gateAccount.updateMany({
         where: { ...where, registeredAt: null }, data: { ...data, registeredAt },
@@ -82,27 +124,6 @@ export const gateAccountDeps = {
     }
   },
 };
-
-// Serialize registration changes for a user across requests and server instances.
-export async function withGateRegistration<T>(authId: string, action: (store: GateAccountStore) => Promise<T>): Promise<T> {
-  try {
-    const result = await prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT id FROM "User" WHERE "authId" = ${authId} FOR NO KEY UPDATE`;
-      try {
-        return { value: await action(accountStore(tx)) };
-      } catch (error) {
-        if (!isGateAccountError(error)) throw error;
-        // Commit the reservation state even when Gate's response is indeterminate.
-        return { error };
-      }
-    }, { timeout: 30_000 });
-    if ('error' in result) throw result.error;
-    return result.value;
-  } catch (error) {
-    if ((error as { code?: string }).code === 'P2002') throw bindingConflict();
-    throw error;
-  }
-}
 
 export function resolveGateWallet(authId: string) {
   return resolveRegisteredWallet(store, authId);

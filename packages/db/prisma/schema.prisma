@@ -989,18 +989,22 @@ model Report {
 
 
 model GateAccount {
-  id             BigInt   @id @default(autoincrement())
-  userId         BigInt
-  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  chain          String
-  address        String
-  gateUserId     String?
-  brokerUid      String?
-  projectId      String?
-  registeredAt   DateTime?
-  resolvedAt     DateTime?
-  active         Boolean  @default(false)
-  signerProvider String   @default("cdp")
+  id                   BigInt    @id @default(autoincrement())
+  userId               BigInt
+  user                 User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  chain                String
+  address              String
+  gateUserId           String?
+  brokerUid            String?
+  projectId            String?
+  registeredAt         DateTime?
+  resolvedAt           DateTime?
+  active               Boolean   @default(false)
+  signerProvider       String    @default("cdp")
+  /// Set (with registerPendingUntil) before users/register is sent; cleared once Gate's outcome is known.
+  registerToken        String?
+  /// While in the future, a register may be in flight: the reservation must not be released or replaced.
+  registerPendingUntil DateTime?
 
   @@unique([chain, address])
   @@unique([userId, chain])
