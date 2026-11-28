@@ -1,0 +1,94 @@
+import { useRef, useState } from 'react';
+import { useQuery } from 'react-query';
+import {
+  type GateFundingOptions, type GateTradingAccount, type PreparedDeposit, type WithdrawConfirmation,
+  gateAttemptKey, registerGateWallet, reviewGateDeposit, sendGateDeposit, signGateWithdrawal, withdrawalDetails,
+} from '@backspace/markets';
+import { gateCdpProjectId, openGateCdpWallet, webGateApi } from '@src/lib/wallet/providers/cdpGate';
+
+const button = 'rounded-full bg-brand px-4 py-2 font-semibold text-white disabled:opacity-50';
+
+export default function FundingPanel({ authId }: { authId: string }) {
+  const account = useQuery(['gate-account', authId], () => webGateApi<GateTradingAccount>('/account'), { retry: false });
+  const funding = useQuery(['gate-funding', authId], () => webGateApi<GateFundingOptions>('/funding'), {
+    enabled: Boolean(account.data?.configured && account.data.registered), retry: false,
+  });
+  const [amount, setAmount] = useState('');
+  const [confirmation, setConfirmation] = useState<WithdrawConfirmation | null>(null);
+  const [deposit, setDeposit] = useState<ReturnType<typeof reviewGateDeposit> | null>(null);
+  const [message, setMessage] = useState('');
+  const [busy, setBusy] = useState(false);
+  const lock = useRef(false);
+  const signed = useRef<{ input: Awaited<ReturnType<typeof signGateWithdrawal>>; key: string } | null>(null);
+
+  async function run(action: () => Promise<void>) {
+    if (lock.current) return;
+    lock.current = true;
+    setMessage('');
+    setBusy(true);
+    try { await action(); } catch (error) { setMessage(error instanceof Error ? error.message : 'Trading wallet request failed.'); } finally { lock.current = false; setBusy(false); }
+  }
+
+  const instructions = funding.data?.instructions;
+  const withdraw = funding.data?.recommendedWithdrawal;
+  const error = account.error || funding.error;
+  return <section className="space-y-3 rounded-2xl border border-line bg-surface p-5">
+    <h2 className="text-lg font-semibold">Trading wallet</h2>
+    {!gateCdpProjectId || account.data?.configured === false ? <p>Trading wallet setup is currently unavailable.</p> : null}
+    {account.data?.configured && gateCdpProjectId && !account.data.registered && (
+      <button className={button} disabled={busy} type="button" onClick={() => run(async () => {
+        await registerGateWallet(webGateApi, await openGateCdpWallet());
+        await account.refetch();
+      })}>Enable trading</button>
+    )}
+    {instructions && <div className="space-y-2 text-sm">
+      <p>Deposit {instructions.asset} on {instructions.network}. {funding.data?.recommended.fallback && 'Base deposits are unavailable.'}</p>
+      <p>Trading wallet <span className="break-all font-mono">{instructions.walletAddress}</span></p>
+      <p>Minimum {instructions.minDeposit ?? 'unavailable'} · Fee {instructions.depositFee ?? 'unavailable'}</p>
+      {instructions.warnings.map((warning) => <p key={warning} className="text-ink-3">{warning}</p>)}
+    </div>}
+    {withdraw?.fallback && <p className="text-sm">Base withdrawals are unavailable. {withdraw.network && `Withdrawal network: ${withdraw.network.network}.`}</p>}
+    {funding.data && !instructions && <p className="text-sm">Gate has no enabled EVM deposit network.</p>}
+    {gateCdpProjectId && (instructions?.walletBroadcastSupported || withdraw?.network) && <>
+      <label className="block">Amount <input className="ml-2 rounded border border-line bg-canvas p-2" inputMode="decimal"
+        value={amount} disabled={busy || Boolean(deposit || confirmation)} onChange={(e) => setAmount(e.target.value)} /></label>
+      {!deposit && !confirmation && <div className="flex flex-wrap gap-2">
+        {instructions?.walletBroadcastSupported && <button className={button} disabled={busy || !amount} type="button" onClick={() => run(async () => {
+          const details = await webGateApi<PreparedDeposit>('/funding/deposit/sign_data', { network: instructions.network, amount });
+          setDeposit(reviewGateDeposit(details));
+        })}>Review deposit</button>}
+        {withdraw?.network && <button className={button} disabled={busy || !amount} type="button" onClick={() => run(async () => {
+          setConfirmation(await webGateApi<WithdrawConfirmation>('/funding/withdraw/preview', { network: withdraw.network?.network, amount }));
+        })}>Review withdrawal</button>}
+      </div>}
+    </>}
+    {deposit && <div className="space-y-2">
+      <p>Deposit {deposit.details.amount} {deposit.details.asset} on {deposit.details.network}</p>
+      <p className="text-sm">Gate fee {deposit.details.fees.depositFee ?? 'unavailable'} · Native fee {deposit.details.fees.nativeFeeWei} wei, plus network gas.</p>
+      <button className={button} disabled={busy} type="button" onClick={() => run(async () => {
+        const hash = await sendGateDeposit(await openGateCdpWallet(), deposit);
+        setDeposit(null);
+        setAmount('');
+        setMessage(`Deposit broadcast. Transaction ${hash}`);
+      })}>Approve and send deposit</button>
+    </div>}
+    {confirmation && <div className="space-y-2">
+      <dl className="space-y-1 text-sm">{withdrawalDetails(confirmation).map(([label, value]) => (
+        <div key={label}><dt className="text-ink-3">{label}</dt><dd className="break-all">{value}</dd></div>
+      ))}</dl>
+      <button className={button} disabled={busy} type="button" onClick={() => run(async () => {
+        signed.current ??= { input: await signGateWithdrawal(webGateApi, await openGateCdpWallet(), confirmation), key: gateAttemptKey() };
+        const result = await webGateApi<{ event_id: string; success: boolean }>('/funding/withdraw/submit', signed.current.input, signed.current.key);
+        if (!result.success) throw new Error('Gate did not confirm acceptance. Retry this withdrawal to check its result.');
+        signed.current = null;
+        setConfirmation(null);
+        setAmount('');
+        setMessage(`Withdrawal accepted. Event ${result.event_id}`);
+      })}>Confirm withdrawal</button>
+    </div>}
+    {(deposit || confirmation) && <button className="ml-2 underline" disabled={busy} type="button" onClick={() => {
+      signed.current = null; setConfirmation(null); setDeposit(null);
+    }}>Close review</button>}
+    {(message || error) && <p role="status" className="break-all text-sm">{message || (error instanceof Error ? error.message : 'Trading wallet request failed.')}</p>}
+  </section>;
+}

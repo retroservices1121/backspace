@@ -3,6 +3,9 @@ import Head from 'next/head';
 import { useRouter } from 'next/router';
 import Link from 'next/link';
 import { useQuery } from 'react-query';
+import { useSelector } from 'react-redux';
+import type { RootState } from '@src/store/store';
+import TradeTicket from '@src/components/gate/TradeTicket';
 
 import axios from '@src/lib/axios';
 import { useLiveMarketTrades } from '@src/hooks/useLiveMarketTrades';
@@ -61,6 +64,7 @@ function date(value: Date | string) {
 }
 
 export default function MarketDetail() {
+  const authId = useSelector((state: RootState) => state.auth.authId);
   const router = useRouter();
   const id = typeof router.query.id === 'string' ? router.query.id : '';
   // `?product=event_contracts` comes from catalog links. Older `/m/<id>`
@@ -138,15 +142,9 @@ export default function MarketDetail() {
               loading={dataQuery.isLoading && !liveDepth.book}
               live={liveDepth.connected && Boolean(liveDepth.book)}
             />
-            <section className="rounded-2xl border border-line bg-surface p-5">
-              <h2 className="text-lg font-semibold">Trading through Gate</h2>
-              <p className="mt-2 text-sm leading-relaxed text-ink-3">
-                Live prices and liquidity are connected. Order entry will unlock when Gate activates Backspace Builder user accounts and sandbox credentials.
-              </p>
-              <button type="button" disabled className="mt-4 w-full rounded-full bg-brand px-4 py-3 font-semibold text-white opacity-60">
-                Trading coming soon
-              </button>
-            </section>
+            <TradeTicket key={authId || 'guest'} authId={authId} product={product || 'prediction'}
+              tokenId={market.acceptingOrders === false || (market.status && market.status !== 'ACTIVE') ? undefined : selectedOutcome?.externalId}
+              outcome={selectedOutcome?.label} />
           </div>
         </aside>
       </section>

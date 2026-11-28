@@ -1,3 +1,4 @@
+import { Platform } from 'react-native';
 import { fetch } from 'expo/fetch';
 
 const API = (process.env.EXPO_PUBLIC_BACKSPACE_API_URL ?? 'https://backspace.to/api').replace(/\/$/, '');
@@ -26,7 +27,7 @@ export async function authorizedJson<T>(path: string, getToken: () => Promise<st
   if (!token) throw new ApiError(401, 'Sign in to continue.');
   const response = await fetch(`${API}${path}`, {
     ...init,
-    headers: { Accept: 'application/json', 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, ...init?.headers },
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, 'x-perp-device-type': Platform.OS === 'ios' ? '2' : Platform.OS === 'android' ? '1' : '3', ...init?.headers },
   });
   const body = await response.json().catch(() => ({})) as { error?: string; message?: string };
   if (!response.ok) throw new ApiError(response.status, body.message || body.error || 'Request failed.');
