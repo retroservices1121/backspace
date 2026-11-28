@@ -79,11 +79,16 @@ export interface WithdrawAttemptStore {
   create(authId: string, record: WithdrawAttemptRecord): Promise<WithdrawAttemptRecord>;
   /**
    * Compare-and-set: apply `patch` only when the attempt is still in one of
-   * `from`. Returns the updated record, or null when it was not in `from`.
+   * `from` (and, with `guard.noEvent`, still has no Gate event id). Returns
+   * the updated record, or null when the condition did not hold.
    * A terminal `patch.state` frees the user's active slot.
    */
-  transition(authId: string, id: string, from: WithdrawAttemptState[], patch: Partial<WithdrawAttemptRecord>): Promise<WithdrawAttemptRecord | null>;
+  transition(
+    authId: string, id: string, from: WithdrawAttemptState[], patch: Partial<WithdrawAttemptRecord>, guard?: WithdrawTransitionGuard,
+  ): Promise<WithdrawAttemptRecord | null>;
 }
+
+export type WithdrawTransitionGuard = { noEvent?: boolean };
 
 export type WithdrawPlatform = <T>(path: string, options?: BrokerRequestOptions) => Promise<T>;
 
@@ -138,8 +143,12 @@ export type WithdrawAttemptView = {
 export type WithdrawActivity = { attempt: WithdrawAttemptView | null; pending: GatePendingWithdrawal | null };
 
 const PENDING_STATUSES = [10, 11];
-/** History rows up to this long before the first submit may still be that submit (clock skew). */
-const MATCH_SKEW_MS = 2 * 60 * 1000;
+/**
+ * Clock skew tolerated between our first-submit time and Gate's row time
+ * (also covers Gate reporting whole seconds). Anything older is a different,
+ * earlier withdrawal and must never close this attempt.
+ */
+const MATCH_SKEW_MS = 5 * 1000;
 
 const withdrawPending = (activity: WithdrawActivity) => Object.assign(
   new GateAccountError(409, 'withdraw_pending', 'A withdrawal is already in progress. Wait for it to finish, or resume it.'),
@@ -209,7 +218,11 @@ export async function readWithdrawHistory(platform: WithdrawPlatform): Promise<G
   throw new GateAccountError(502, 'withdraw_history_unavailable', 'Could not check all recent withdrawals. Try again shortly.');
 }
 
-/** A history row that is plausibly this submitted attempt: same asset, network and amount, at or after the first submit. */
+/**
+ * A history row that is plausibly this submitted attempt: same asset, network
+ * and amount, created at or after the first submit (within a few seconds of
+ * skew). Rows without a usable timestamp never match.
+ */
 export function matchesAttemptRow(row: GateWithdrawHistoryRow, record: WithdrawAttemptRecord): boolean {
   if (record.submittedAt === null || !idString(row.event_id)) return false;
   const time = historyTime(row);
@@ -246,7 +259,7 @@ async function settle(deps: WithdrawFlowDeps, record: WithdrawAttemptRecord, eve
   const from: WithdrawAttemptState[] = [record.state];
   const updated = await deps.store.transition(deps.authId, record.id, from, {
     eventId, gateStatus: status, ...(state ? { state } : record.state === 'unconfirmed' ? { state: 'submitted' as const } : {}),
-  });
+  }, record.eventId ? undefined : { noEvent: true });
   if (!updated) return deps.store.findActive(deps.authId);
   return isTerminalWithdrawState(updated.state) ? null : updated;
 }
@@ -463,10 +476,19 @@ export async function submitBoundWithdrawal(deps: WithdrawFlowDeps, input: Withd
     throw invalid('withdraw_signature_changed', 'Retry with the original signature for this withdrawal.');
   }
 
-  const sending = await deps.store.transition(deps.authId, record.id, ['signed', 'submitted', 'unconfirmed'], {
-    state: 'submitted', signatureHash: sigHash, submittedAt: record.submittedAt === null ? now : record.submittedAt,
-  });
-  if (!sending) throw attemptClosed();
+  // First send: the only send whose definitive rejection may close the attempt.
+  // A replay (after a send whose outcome is unknown) first marks the attempt
+  // unconfirmed, so a rejection racing in from an earlier send cannot fail it.
+  const first = record.state === 'signed' && record.submittedAt === null;
+  const sending = first
+    ? await deps.store.transition(deps.authId, record.id, ['signed'], { state: 'submitted', signatureHash: sigHash, submittedAt: now }, { noEvent: true })
+    : await deps.store.transition(deps.authId, record.id, ['submitted', 'unconfirmed'], { state: 'unconfirmed', signatureHash: sigHash }, { noEvent: true });
+  if (!sending) {
+    // Another request moved the attempt first (e.g. a concurrent first send): retry as a replay.
+    if (first) return submitBoundWithdrawal(deps, input);
+    throw attemptClosed();
+  }
+  const sentFrom: WithdrawAttemptState = first ? 'submitted' : 'unconfirmed';
 
   let result: { success?: unknown; event_id?: unknown };
   try {
@@ -475,20 +497,38 @@ export async function submitBoundWithdrawal(deps: WithdrawFlowDeps, input: Withd
       body: withdrawSubmitBody(record.terms, signature, record.gateTimestamp),
     });
   } catch (error) {
-    if (isDefinitiveRejection(error)) {
-      await deps.store.transition(deps.authId, record.id, ['submitted'], { state: 'failed' });
+    if (first && isDefinitiveRejection(error)) {
+      // Only a first send still `submitted` with no event id may fail; an
+      // event id stored by another response is settled by its status instead.
+      const failed = await deps.store.transition(deps.authId, record.id, ['submitted'], { state: 'failed' }, { noEvent: true });
+      if (!failed) {
+        const current = await deps.store.findActive(deps.authId);
+        if (current && current.id === record.id && current.eventId) {
+          return { attemptId: record.id, success: true, event_id: current.eventId, state: current.state };
+        }
+      }
     } else {
-      await deps.store.transition(deps.authId, record.id, ['submitted'], { state: 'unconfirmed' });
+      // Indeterminate, or a replay refused after an earlier send's outcome
+      // was lost: keep the attempt replayable and match it from history.
+      await deps.store.transition(deps.authId, record.id, [sentFrom], { state: 'unconfirmed' }, { noEvent: true });
     }
     throw mapGateError(error);
   }
   const eventId = idString(result && result.event_id);
   if (result && result.success === true && eventId) {
-    await deps.store.transition(deps.authId, record.id, ['submitted'], { eventId, gateStatus: 10 });
+    const stored = await deps.store.transition(
+      deps.authId, record.id, ['submitted', 'unconfirmed'], { state: 'submitted', eventId, gateStatus: 10 }, { noEvent: true },
+    );
+    if (!stored) {
+      const current = await deps.store.findActive(deps.authId);
+      if (current && current.id === record.id && current.eventId) {
+        return { attemptId: record.id, success: true, event_id: current.eventId, state: current.state };
+      }
+    }
     return { attemptId: record.id, success: true, event_id: eventId, state: 'submitted' };
   }
   // Accepted without an event id, or an unreadable answer: keep for replay and history matching.
-  await deps.store.transition(deps.authId, record.id, ['submitted'], { state: 'unconfirmed' });
+  await deps.store.transition(deps.authId, record.id, [sentFrom], { state: 'unconfirmed' }, { noEvent: true });
   return { attemptId: record.id, success: false, state: 'unconfirmed' };
 }
 

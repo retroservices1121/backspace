@@ -639,10 +639,40 @@ function matchesDecimalField(type: string, value: unknown, expected: string | nu
   return type === 'string' && typeof value === 'string' && DECIMAL.test(value) && compareAmounts(value, expected) === 0;
 }
 
+type TypedField = { name: string; type: string; value: unknown };
+
+/**
+ * Every primitive field of the message at any nesting level, following the
+ * same type graph the EIP-712 encoder hashes (structs and arrays of either).
+ * Returns null when a value does not fit its declared type.
+ */
+function typedDataLeaves(data: Eip712TypedData): TypedField[] | null {
+  const leaves: TypedField[] = [];
+  const walk = (name: string, type: string, value: unknown, depth: number): boolean => {
+    if (depth > 16) return false;
+    const array = /^(.*)\[(\d*)\]$/.exec(type);
+    if (array) {
+      return Array.isArray(value) && value.every((item) => walk(name, array[1]!, item, depth + 1));
+    }
+    const fields = data.types[type];
+    if (fields) {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+      const record = value as Record<string, unknown>;
+      return fields.every((field) => Boolean(field) && typeof field.name === 'string' && typeof field.type === 'string'
+        && walk(field.name, field.type, record[field.name], depth + 1));
+    }
+    leaves.push({ name, type, value });
+    return true;
+  };
+  if (!data.types[data.primaryType] || !walk('', data.primaryType, data.message, 0)) return null;
+  return leaves;
+}
+
 /**
  * Gate's typed-data schema is not fully published. When it does carry a fee,
- * a limit or a timestamp, each must agree with the reviewed terms and with
- * the timestamp sign_data returned. Absent fields are allowed.
+ * a limit or a timestamp, at any nesting level of the signed message, each
+ * must agree with the reviewed terms and with the timestamp sign_data
+ * returned. Absent fields are allowed.
  */
 export function matchesWithdrawTypedDataExtras(
   data: Eip712TypedData,
@@ -650,8 +680,9 @@ export function matchesWithdrawTypedDataExtras(
   network: FundingNetwork,
   timestamp: number,
 ): boolean {
-  const fields = data.types[data.primaryType] || [];
-  const named = (names: string[]) => fields.filter(({ name }) => names.includes(name.replace(/_/g, '').toLowerCase()));
+  const leaves = typedDataLeaves(data);
+  if (!leaves) return false;
+  const named = (names: string[]) => leaves.filter(({ name }) => names.includes(name.replace(/_/g, '').toLowerCase()));
   const decimalTerms: Array<[string[], string | null]> = [
     [['fee', 'withdrawfee', 'feeamount'], confirmation.fee],
     [['minwithdraw', 'minamount'], confirmation.minWithdraw],
@@ -659,13 +690,12 @@ export function matchesWithdrawTypedDataExtras(
     [['maxperday', 'day', 'daylimit', 'dailylimit'], confirmation.maxPerDay],
   ];
   for (const [names, expected] of decimalTerms) {
-    if (!named(names).every(({ name, type }) => matchesDecimalField(type, data.message[name], expected, network.decimals))) return false;
+    if (!named(names).every(({ type, value }) => matchesDecimalField(type, value, expected, network.decimals))) return false;
   }
   const expectedTimes = [BigInt(timestamp)];
   // Accept the same instant in seconds when sign_data reported milliseconds.
   if (timestamp >= 1e12) expectedTimes.push(BigInt(Math.floor(timestamp / 1000)));
-  return named(['timestamp', 'ts', 'time']).every(({ name, type }) => {
-    const value = data.message[name];
+  return named(['timestamp', 'ts', 'time']).every(({ type, value }) => {
     if (type === 'string') return typeof value === 'string' && expectedTimes.some((time) => value === time.toString());
     return /^uint\d*$/.test(type) && expectedTimes.some((time) => matchesUint(value, time));
   });

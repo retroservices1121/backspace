@@ -37,6 +37,7 @@ import {
   type WithdrawAttemptStore,
   type WithdrawConfirmation,
   type WithdrawFlowDeps,
+  type WithdrawTransitionGuard,
 } from '../src/server';
 
 const KEY_0 = '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80';
@@ -172,9 +173,9 @@ class MemoryAttempts implements WithdrawAttemptStore {
     return { ...record };
   }
 
-  async transition(authId: string, id: string, from: WithdrawAttemptState[], patch: Partial<WithdrawAttemptRecord>) {
+  async transition(authId: string, id: string, from: WithdrawAttemptState[], patch: Partial<WithdrawAttemptRecord>, guard?: WithdrawTransitionGuard) {
     const row = this.rows.find((item) => item.id === id && item.authId === authId && item.active);
-    if (!row || !from.includes(row.state)) return null;
+    if (!row || !from.includes(row.state) || (guard?.noEvent && row.eventId !== null)) return null;
     Object.assign(row, patch);
     if (isTerminalWithdrawState(row.state)) row.active = false;
     return this.strip(row);
@@ -449,4 +450,155 @@ test('an unsigned review open on another device can be discarded, and then canno
     attemptId: preview.attemptId, confirm: true, confirmation: preview.confirmation, previewToken: preview.previewToken,
   }), code('withdraw_attempt_closed'));
   assert.equal(h.gate.count('withdraw/sign_data'), 0);
+});
+
+// ---------------------------------------------------------------------------
+// History matching and replay outcomes
+// ---------------------------------------------------------------------------
+
+test('an older completed withdrawal of the same amount never settles the current eventless submit', async () => {
+  const h = harness();
+  const { submit } = await previewAndSign(h);
+  h.advance(5 * 60 * 1000);
+  const submittedAt = h.at();
+  h.gate.submit = () => ({ success: true });
+  assert.equal((await submitBoundWithdrawal(h.deps(), submit)).state, 'unconfirmed');
+  const row = { status: 20, amount: '10', asset: 'USDT', network: 'base' };
+  h.gate.history = [
+    // One minute before the first submit: a different, earlier withdrawal.
+    { ...row, event_id: 'older', created_at: Math.floor((submittedAt - 60_000) / 1000) },
+    // Same amount but no usable timestamp.
+    { ...row, event_id: 'undated' },
+    { ...row, event_id: 'bad-time', created_at: 'yesterday' },
+  ];
+  h.gate.statuses.older = 20;
+  const view = await withdrawActivity(h.deps());
+  assert.equal(view.attempt?.state, 'unconfirmed');
+  assert.equal(view.attempt?.eventId, null);
+  assert.equal(view.attempt?.replayable, true);
+  assert.equal(h.store.rows[0]?.eventId, null);
+
+  // A row a second "before" the submit (Gate reports whole seconds) is still this one.
+  h.gate.history = [{ ...row, event_id: 'this-one', created_at: Math.floor(submittedAt / 1000) - 1 }];
+  h.gate.statuses['this-one'] = 20;
+  assert.deepEqual(await withdrawActivity(h.deps()), { attempt: null, pending: null });
+  assert.equal(h.store.rows[0]?.eventId, 'this-one');
+});
+
+test('a replay refused with a 4xx after an indeterminate first send stays unconfirmed and replayable', async () => {
+  const h = harness();
+  const { submit } = await previewAndSign(h);
+  h.gate.submit = () => { throw new Error('socket hang up'); };
+  await assert.rejects(submitBoundWithdrawal(h.deps(), submit), code('gate_unavailable'));
+  assert.equal((await h.store.findActive('user-a'))?.state, 'unconfirmed');
+
+  h.gate.submit = () => { throw new GateBrokerError(400, 'BALANCE_NOT_ENOUGH', 'Insufficient'); };
+  await assert.rejects(submitBoundWithdrawal(h.deps(), submit), code('gate_balance_not_enough'));
+  const record = await h.store.findActive('user-a');
+  assert.equal(record?.state, 'unconfirmed');
+  assert.equal(record?.id, 'attempt-1');
+  const view = await withdrawActivity(h.deps());
+  assert.equal(view.attempt?.replayable, true);
+  assert.equal(view.attempt?.discardable, false);
+  await assert.rejects(startWithdrawPreview(h.deps(), terms()), code('withdraw_pending'));
+  assert.equal(h.store.rows.length, 1);
+
+  // History later shows the first send landed.
+  h.gate.history = [{ event_id: 'event-7', status: 10, amount: '10', asset: 'USDT', network: 'base', created_at: Math.floor(T0 / 1000) }];
+  h.gate.statuses['event-7'] = 10;
+  assert.equal((await withdrawActivity(h.deps())).attempt?.eventId, 'event-7');
+});
+
+test('a rejection never fails an attempt that already has a Gate event id', async () => {
+  const h = harness();
+  const { submit } = await previewAndSign(h);
+  // While the first send is in flight, a concurrent replay's response stores Gate's event id.
+  h.gate.submit = () => {
+    const row = h.store.rows[0]!;
+    row.eventId = 'event-5';
+    row.gateStatus = 10;
+    throw new GateBrokerError(400, 'BALANCE_NOT_ENOUGH', 'Insufficient');
+  };
+  assert.deepEqual(await submitBoundWithdrawal(h.deps(), submit), { attemptId: 'attempt-1', success: true, event_id: 'event-5', state: 'submitted' });
+  const record = await h.store.findActive('user-a');
+  assert.equal(record?.state, 'submitted');
+  assert.equal(record?.eventId, 'event-5');
+
+  // Settled by the event's status instead.
+  h.gate.statuses['event-5'] = 20;
+  assert.deepEqual(await withdrawActivity(h.deps()), { attempt: null, pending: null });
+  assert.equal(h.store.rows[0]?.state, 'succeeded');
+});
+
+test('a first-send rejection does not fail an attempt a concurrent replay already marked unconfirmed', async () => {
+  const h = harness();
+  const { submit } = await previewAndSign(h);
+  let replayed: Promise<unknown> | null = null;
+  h.gate.submit = async () => {
+    // A second tab replays while this first send is still waiting on Gate.
+    h.gate.submit = () => ({ success: true });
+    replayed = submitBoundWithdrawal(h.deps(), submit);
+    while (h.store.rows[0]!.state !== 'unconfirmed') await new Promise((resolve) => setImmediate(resolve));
+    throw new GateBrokerError(400, 'BALANCE_NOT_ENOUGH', 'Insufficient');
+  };
+  await assert.rejects(submitBoundWithdrawal(h.deps(), submit), code('gate_balance_not_enough'));
+  assert.deepEqual(await replayed, { attemptId: 'attempt-1', success: false, state: 'unconfirmed' });
+  assert.equal((await h.store.findActive('user-a'))?.state, 'unconfirmed');
+});
+
+test('nested fee or timestamp fields in Gate typed data must agree', () => {
+  const reviewed = terms();
+  const nested = (inner: Extra[]): Eip712TypedData => {
+    const base = withdrawTypedData(reviewed);
+    return {
+      ...base,
+      types: {
+        Withdraw: [...base.types.Withdraw!, { name: 'meta', type: 'Meta' }, { name: 'parts', type: 'Part[]' }],
+        Meta: [{ name: 'detail', type: 'Detail' }],
+        Detail: inner.map(({ name, type }) => ({ name, type })),
+        Part: [{ name: 'fee', type: 'uint256' }],
+      },
+      message: {
+        ...base.message,
+        meta: { detail: Object.fromEntries(inner.map(({ name, value }) => [name, value])) },
+        parts: [{ fee: '1000000' }],
+      },
+    };
+  };
+  const check = (data: Eip712TypedData) => matchesWithdrawTypedData(data, reviewed, NETWORK)
+    && matchesWithdrawTypedDataExtras(data, reviewed, NETWORK, GATE_TS);
+  assert.equal(check(nested([{ name: 'fee', type: 'uint256', value: '1000000' }, { name: 'timestamp', type: 'uint64', value: GATE_TS }])), true);
+  assert.equal(check(nested([{ name: 'fee', type: 'uint256', value: '2000000' }])), false);
+  assert.equal(check(nested([{ name: 'timestamp', type: 'uint64', value: GATE_TS + 1 }])), false);
+  assert.equal(check(nested([{ name: 'max_per_day', type: 'string', value: '1' }])), false);
+  const badArray = nested([]);
+  (badArray.message.parts as Array<{ fee: string }>)[0]!.fee = '1';
+  assert.equal(check(badArray), false);
+  // A struct value that does not fit its declared type is refused.
+  const malformed = nested([]);
+  malformed.message.meta = 'oops';
+  assert.equal(check(malformed), false);
+});
+
+test('sign_data is refused when a nested typed-data fee disagrees', async () => {
+  const h = harness();
+  const reviewed = terms();
+  const base = withdrawTypedData(reviewed);
+  const data: Eip712TypedData = {
+    ...base,
+    types: { Withdraw: [...base.types.Withdraw!, { name: 'cost', type: 'Cost' }], Cost: [{ name: 'fee', type: 'uint256' }] },
+    message: { ...base.message, cost: { fee: '3000000' } },
+  };
+  const platform = h.gate.platform;
+  const deps = (): WithdrawFlowDeps => ({
+    ...h.deps(),
+    platform: async <T>(path: string, options?: BrokerRequestOptions) => (path === 'withdraw/sign_data'
+      ? { data: `0x${Buffer.from(JSON.stringify(data), 'utf8').toString('hex')}`, timestamp: GATE_TS } as T
+      : platform<T>(path, options)),
+  });
+  const preview = await startWithdrawPreview(deps(), reviewed);
+  await assert.rejects(bindWithdrawSignData(deps(), NETWORK, reviewed, {
+    attemptId: preview.attemptId, confirm: true, confirmation: preview.confirmation, previewToken: preview.previewToken,
+  }), code('gate_withdraw_terms_mismatch'));
+  assert.equal((await h.store.findActive('user-a'))?.state, 'previewed');
 });

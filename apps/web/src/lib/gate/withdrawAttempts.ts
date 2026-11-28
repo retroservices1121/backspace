@@ -81,11 +81,11 @@ export const gateWithdrawAttemptStore: WithdrawAttemptStore = {
       throw error;
     }
   },
-  async transition(authId, attemptId, from, patch) {
+  async transition(authId, attemptId, from, patch, guard) {
     const id = await userId(authId);
     const terminal = patch.state !== undefined && isTerminalWithdrawState(patch.state);
     const updated = await prisma.gateWithdrawalAttempt.updateMany({
-      where: { id: attemptId, userId: id, activeUserId: id, state: { in: from } },
+      where: { id: attemptId, userId: id, activeUserId: id, state: { in: from }, ...(guard?.noEvent ? { eventId: null } : {}) },
       data: { ...columns(patch), ...(terminal ? { activeUserId: null } : {}) },
     });
     if (!updated.count) return null;
