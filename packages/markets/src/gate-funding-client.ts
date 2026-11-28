@@ -3,6 +3,7 @@ import type {
   DepositInstructions, FundingNetwork, FundingNetworkChoice, PreparedDeposit,
   PreparedEvmTransaction, WithdrawConfirmation,
 } from './server/funding';
+import type { GatePendingWithdrawal as ServerPendingWithdrawal, WithdrawAttemptView } from './server/withdraw';
 
 export type { PreparedDeposit, PreparedEvmTransaction, WithdrawConfirmation };
 
@@ -34,24 +35,30 @@ export function assertGateWallet(wallet: GateWalletSigner, bound: string) {
   }
 }
 
-export type GateWithdrawPreview = { confirmation: WithdrawConfirmation; previewToken: string; expiresAt: number };
+export type GateWithdrawPreview = { confirmation: WithdrawConfirmation; previewToken: string; expiresAt: number; attemptId: string };
 
-export async function signGateWithdrawal(api: GateApi, wallet: GateWalletSigner, { confirmation, previewToken }: GateWithdrawPreview) {
+/** Server view of the user's active withdrawal attempt (shared across tabs and devices). */
+export type GateServerWithdrawal = WithdrawAttemptView;
+export type GatePendingWithdrawal = ServerPendingWithdrawal;
+
+export async function signGateWithdrawal(api: GateApi, wallet: GateWalletSigner, { confirmation, previewToken, attemptId }: GateWithdrawPreview) {
   assertGateWallet(wallet, confirmation.destination);
-  const input = { confirmation, previewToken, confirm: true as const };
-  const { typedData, timestamp } = await api<{ typedData: Eip712TypedData; timestamp: number }>('/funding/withdraw/sign_data', input);
-  const signature = await wallet.signTypedData(typedData);
-  return { ...input, timestamp, signature };
+  const input = { attemptId, confirmation, previewToken, confirm: true as const };
+  const bound = await api<{ attemptId: string; typedData: Eip712TypedData; timestamp: number; signToken: string; expiresAt: number }>(
+    '/funding/withdraw/sign_data', input,
+  );
+  if (bound.attemptId !== attemptId) throw new Error('Gate signing data does not belong to this withdrawal review.');
+  const signature = await wallet.signTypedData(bound.typedData);
+  return { input: { ...input, timestamp: bound.timestamp, signToken: bound.signToken, signature }, expiresAt: bound.expiresAt };
 }
 
+/** The signed payload kept on the signing device so it can replay the same signature. */
 export type GateWithdrawalAttempt = {
-  input: Awaited<ReturnType<typeof signGateWithdrawal>>;
-  key: string;
+  input: { attemptId: string; confirmation: WithdrawConfirmation; previewToken: string; confirm: true; timestamp: number; signToken: string; signature: string };
+  /** Replay window end (epoch ms) of the server sign binding. */
   expiresAt: number;
   eventId?: string;
 };
-
-export type GatePendingWithdrawal = { event_id: string; status: number; amount?: string; asset?: string; network?: string };
 
 export type GateWithdrawalStorage = {
   get: () => Promise<string | null>;
@@ -59,62 +66,72 @@ export type GateWithdrawalStorage = {
   remove: () => Promise<void>;
 };
 
-export async function reconcileGateWithdrawal(api: GateApi, storage: GateWithdrawalStorage) {
+export type GateWithdrawalActivity = {
+  /** This device's signed payload for the server's active attempt, if it has one. */
+  attempt: GateWithdrawalAttempt | null;
+  server: GateServerWithdrawal | null;
+  pending: GatePendingWithdrawal | null;
+};
+
+/**
+ * Read the server's active attempt (the authority across devices) and keep
+ * this device's signed payload only while it belongs to that attempt.
+ */
+export async function reconcileGateWithdrawal(api: GateApi, storage: GateWithdrawalStorage): Promise<GateWithdrawalActivity> {
+  const { attempt: server, pending } = await api<{ attempt: GateServerWithdrawal | null; pending: GatePendingWithdrawal | null }>(
+    '/funding/withdraw/pending',
+  );
   const stored = await storage.get();
-  let attempt = stored ? JSON.parse(stored) as GateWithdrawalAttempt : null;
-  if (attempt?.eventId) {
-    const { status } = await api<{ status: number }>(`/funding/withdraw/status?event_id=${encodeURIComponent(attempt.eventId)}`);
-    if (status === 20 || status === 30) {
-      await storage.remove();
-      attempt = null;
-    } else {
-      return { attempt, pending: { event_id: attempt.eventId, status } as GatePendingWithdrawal };
-    }
-  }
-  const { pending } = await api<{ pending: GatePendingWithdrawal | null }>('/funding/withdraw/pending');
-  return { attempt, pending };
-}
-
-export async function renewGateWithdrawal(api: GateApi, attempt: GateWithdrawalAttempt, now = Date.now()): Promise<GateWithdrawalAttempt> {
-  if (attempt.expiresAt > now) return attempt;
-  const { confirmation } = attempt.input;
-  const preview = await api<GateWithdrawPreview>('/funding/withdraw/preview', {
-    amount: confirmation.amount, network: confirmation.network,
-  });
-  const fields = Object.keys(preview.confirmation) as Array<keyof WithdrawConfirmation>;
-  if (fields.some((field) => confirmation[field] !== preview.confirmation[field])) {
-    throw new Error('Withdrawal terms changed while the signed attempt was unresolved.');
-  }
-  return {
-    ...attempt,
-    expiresAt: preview.expiresAt,
-    input: { ...attempt.input, previewToken: preview.previewToken },
-  };
-}
-
-export async function submitGateWithdrawal(api: GateApi, storage: GateWithdrawalStorage, attempt: GateWithdrawalAttempt, firstSubmit = false) {
-  // Persist before sending so a lost response can only replay this signed attempt.
-  await storage.set(JSON.stringify(attempt));
-  let result: { event_id?: string; success: boolean };
+  let attempt: GateWithdrawalAttempt | null = null;
   try {
-    result = await api('/funding/withdraw/submit', attempt.input, attempt.key);
-  } catch (error) {
-    const code = (error as { code?: string } | null)?.code;
-    // These errors occur before sending to Gate. A replay's earlier outcome may still be unknown.
-    if (firstSubmit && code && [
-      'confirmation_changed', 'invalid_withdraw_preview', 'invalid_withdrawal', 'invalid_network',
-      'withdraw_disabled', 'invalid_amount', 'below_minimum', 'above_limit', 'above_daily_limit',
-      'destination_not_bound_wallet',
-    ].includes(code)) {
-      await storage.remove();
-    }
-    throw error;
+    attempt = stored ? JSON.parse(stored) as GateWithdrawalAttempt : null;
+  } catch {
+    attempt = null;
   }
+  if (attempt && (!server || server.attemptId !== attempt.input.attemptId)) {
+    await storage.remove();
+    attempt = null;
+  }
+  return { attempt, server, pending };
+}
+
+/**
+ * Submit (or replay) the signed attempt. Persisted before sending so a lost
+ * response can only replay this same signature and timestamp.
+ */
+export async function submitGateWithdrawal(api: GateApi, storage: GateWithdrawalStorage, attempt: GateWithdrawalAttempt) {
+  await storage.set(JSON.stringify(attempt));
+  const result = await api<{ attemptId: string; event_id?: string; success: boolean; state: string }>('/funding/withdraw/submit', attempt.input);
   if (result.event_id) await storage.set(JSON.stringify({ ...attempt, eventId: result.event_id }));
   if (!result.success || !result.event_id) {
-    throw new Error('Gate did not confirm acceptance. Check the status before retrying this withdrawal.');
+    throw new Error('Gate did not confirm this withdrawal yet. Backspace is checking its status; retry sends the same signed withdrawal.');
   }
   return result.event_id;
+}
+
+/** Discard a stuck or unsigned attempt so a new review can start. */
+export async function discardGateWithdrawal(api: GateApi, storage: GateWithdrawalStorage, attemptId: string) {
+  const result = await api<{ attempt: GateServerWithdrawal | null; pending: GatePendingWithdrawal | null }>('/funding/withdraw/discard', { attemptId });
+  await storage.remove();
+  return result;
+}
+
+/** What the funding UI should offer for the current withdrawal state. */
+export function gateWithdrawalActions(activity: GateWithdrawalActivity | undefined, hasReview: boolean) {
+  const server = activity?.server ?? null;
+  const pending = activity?.pending ?? null;
+  const local = activity?.attempt ?? null;
+  return {
+    /** No attempt and nothing pending at Gate: a new review may start. */
+    canReview: Boolean(activity) && !server && !pending && !hasReview,
+    /** This device holds the signed payload and the server will still accept it. */
+    canRetry: Boolean(server && local && server.replayable),
+    /** The open review on this device can be confirmed and signed. */
+    canConfirm: Boolean(hasReview && server && server.state === 'previewed' && !pending),
+    canDiscard: Boolean(server && server.discardable),
+    stuck: Boolean(server && server.submitted && !server.eventId && !server.replayable),
+    elsewhere: Boolean(server && !local && !hasReview && !server.submitted),
+  };
 }
 
 export function pendingWithdrawalMessage(pending: GatePendingWithdrawal) {

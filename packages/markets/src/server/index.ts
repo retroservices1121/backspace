@@ -12,5 +12,6 @@ export * from './broker';
 export * from './evm';
 export * from './funding';
 export * from './account';
+export * from './withdraw';
 export * from './orders';
 export * from './cdp-jwt';

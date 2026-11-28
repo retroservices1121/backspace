@@ -103,7 +103,7 @@ Set these in addition to the Broker variables above. Keep the current Backspace/
 
 In the CDP Portal, enable custom authentication for the embedded wallet project, set the HTTPS JWKS URL to the web origin plus `/api/cdp/jwks`, configure the matching issuer and audience, and set the user ID claim to `sub`. It carries Backspace's stable `User.uuid`. Configure the web origin in the project's allowed domains. Both clients create an EVM EOA. [CDP custom authentication](https://docs.cdp.coinbase.com/wallets/authentication/custom-authentication)
 
-Gate funding and trading activate after JP configures the keys and the database has the `GateAccount` migration. The embedded wallet flow requires no `CDP_WALLET_SECRET`. Private requests return 503 without the Broker keys and 409 (`gate_registration_required`) for a user without a registered wallet. A native development build is needed for the new native crypto dependency.
+Gate funding and trading activate after JP configures the keys and the database has the `GateAccount` and `GateWithdrawalAttempt` migrations. The embedded wallet flow requires no `CDP_WALLET_SECRET`. Private requests return 503 without the Broker keys and 409 (`gate_registration_required`) for a user without a registered wallet. A native development build is needed for the new native crypto dependency.
 
 **Deprecated:** `GATE_ACCOUNT_GATEWAY_URL` and `GATE_ACCOUNT_GATEWAY_TOKEN` (the old account-gateway placeholder) are no longer read and can be removed from the environment.
 

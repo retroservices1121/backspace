@@ -22,6 +22,7 @@ datasource db {
 // General note, most structures populate out from a user
 model User {
   gateAccounts         GateAccount[]
+  gateWithdrawalAttempts GateWithdrawalAttempt[]
   id                   BigInt          @id @unique @default(autoincrement())
   uuid                 String          @unique @default(uuid()) 
   createdAt            DateTime        @default(now())
@@ -1004,4 +1005,29 @@ model GateAccount {
   @@unique([chain, address])
   @@unique([userId, chain])
   @@index([userId])
+}
+
+// Identity of one Gate withdrawal attempt (never balances). At most one
+// active attempt per user: activeUserId equals userId while the attempt is
+// in flight and is cleared when it reaches a terminal state.
+model GateWithdrawalAttempt {
+  id               String    @id
+  userId           BigInt
+  user             User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  activeUserId     BigInt?   @unique
+  state            String
+  network          String
+  terms            Json
+  previewExpiresAt DateTime
+  bindingExpiresAt DateTime?
+  gateTimestamp    BigInt?
+  typedDataHash    String?
+  signatureHash    String?
+  eventId          String?
+  gateStatus       Int?
+  submittedAt      DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  @@index([userId, createdAt])
 }

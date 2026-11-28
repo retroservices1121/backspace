@@ -524,13 +524,63 @@ export function issueWithdrawPreview(secret: string, authId: string, confirmatio
   return { confirmation, expiresAt, previewToken: `${expiresAt}.${previewMac(secret, authId, confirmation, expiresAt).toString('hex')}` };
 }
 
-export function verifyWithdrawPreview(secret: string, authId: string, confirmation: WithdrawConfirmation, token: unknown, now = Date.now()) {
-  if (typeof token !== 'string' || !/^\d{1,16}\.[a-f0-9]{64}$/.test(token)) return false;
+function parseToken(token: unknown): { expiresAt: number; mac: Uint8Array } | null {
+  if (typeof token !== 'string' || !/^\d{1,16}\.[a-f0-9]{64}$/.test(token)) return null;
   const [expiry, mac] = token.split('.');
-  if (!mac) return false;
   const expiresAt = Number(expiry);
-  return Number.isSafeInteger(expiresAt) && expiresAt > now
-    && timingSafeEqual(Uint8Array.from(previewMac(secret, authId, confirmation, expiresAt)), hexToBytes(`0x${mac}`));
+  if (!mac || !Number.isSafeInteger(expiresAt)) return null;
+  return { expiresAt, mac: hexToBytes(`0x${mac}`) };
+}
+
+/**
+ * Expiry of an authentic preview token for these terms, or null. Does not
+ * check the clock: submit uses this to confirm the token that was valid when
+ * the attempt was signed.
+ */
+export function withdrawPreviewExpiry(secret: string, authId: string, confirmation: WithdrawConfirmation, token: unknown): number | null {
+  const parsed = parseToken(token);
+  if (!parsed) return null;
+  return timingSafeEqual(Uint8Array.from(previewMac(secret, authId, confirmation, parsed.expiresAt)), parsed.mac) ? parsed.expiresAt : null;
+}
+
+export function verifyWithdrawPreview(secret: string, authId: string, confirmation: WithdrawConfirmation, token: unknown, now = Date.now()) {
+  const expiresAt = withdrawPreviewExpiry(secret, authId, confirmation, token);
+  return expiresAt !== null && expiresAt > now;
+}
+
+/** How long a validated sign_data payload may be submitted (and replayed) after it is issued. */
+export const WITHDRAW_SIGN_TTL_MS = 15 * 60 * 1000;
+
+/** What a sign binding authenticates: the attempt, reviewed terms, Gate's timestamp and the EIP-712 digest. */
+export type WithdrawSignBinding = {
+  attemptId: string;
+  confirmation: WithdrawConfirmation;
+  timestamp: number;
+  /** 0x-prefixed EIP-712 digest of the validated TypedData. */
+  typedDataHash: string;
+  expiresAt: number;
+};
+
+function signBindingMac(secret: string, authId: string, binding: WithdrawSignBinding) {
+  return createHmac('sha256', secret).update(JSON.stringify([
+    'gate-withdraw-sign-v1', authId, binding.attemptId, binding.expiresAt, binding.timestamp,
+    binding.typedDataHash.toLowerCase(), ECHOED_FIELDS.map((field) => binding.confirmation[field]),
+  ])).digest();
+}
+
+/**
+ * Server-issued proof that this user's withdraw/sign_data response was
+ * decoded and matched to the reviewed terms. Keyed with a server-only
+ * secret used as a local MAC key; never sent to Gate.
+ */
+export function issueWithdrawSignToken(secret: string, authId: string, binding: WithdrawSignBinding): string {
+  return `${binding.expiresAt}.${signBindingMac(secret, authId, binding).toString('hex')}`;
+}
+
+export function verifyWithdrawSignToken(secret: string, authId: string, binding: WithdrawSignBinding, token: unknown, now = Date.now()): boolean {
+  const parsed = parseToken(token);
+  return Boolean(parsed && parsed.expiresAt === binding.expiresAt && parsed.expiresAt > now
+    && timingSafeEqual(Uint8Array.from(signBindingMac(secret, authId, binding)), parsed.mac));
 }
 
 function matchesUint(value: unknown, expected: bigint): boolean {
@@ -577,6 +627,48 @@ export function matchesWithdrawTypedData(data: Eip712TypedData, confirmation: Wi
       ? data.message[name] === confirmation.network
       : /^uint\d*$/.test(type) && matchesUint(data.message[name], chainId))
     && (data.domain.verifyingContract === undefined || normalizeEvmAddress(data.domain.verifyingContract) === network.vaultAddress);
+}
+
+function matchesDecimalField(type: string, value: unknown, expected: string | null, decimals: number): boolean {
+  if (expected === null) return false;
+  if (/^uint\d*$/.test(type)) {
+    let units: bigint;
+    try { units = toUnits(expected, decimals); } catch { return false; }
+    return matchesUint(value, units);
+  }
+  return type === 'string' && typeof value === 'string' && DECIMAL.test(value) && compareAmounts(value, expected) === 0;
+}
+
+/**
+ * Gate's typed-data schema is not fully published. When it does carry a fee,
+ * a limit or a timestamp, each must agree with the reviewed terms and with
+ * the timestamp sign_data returned. Absent fields are allowed.
+ */
+export function matchesWithdrawTypedDataExtras(
+  data: Eip712TypedData,
+  confirmation: WithdrawConfirmation,
+  network: FundingNetwork,
+  timestamp: number,
+): boolean {
+  const fields = data.types[data.primaryType] || [];
+  const named = (names: string[]) => fields.filter(({ name }) => names.includes(name.replace(/_/g, '').toLowerCase()));
+  const decimalTerms: Array<[string[], string | null]> = [
+    [['fee', 'withdrawfee', 'feeamount'], confirmation.fee],
+    [['minwithdraw', 'minamount'], confirmation.minWithdraw],
+    [['maxperwithdrawal', 'once', 'oncelimit', 'maxwithdraw', 'maxamount'], confirmation.maxPerWithdrawal],
+    [['maxperday', 'day', 'daylimit', 'dailylimit'], confirmation.maxPerDay],
+  ];
+  for (const [names, expected] of decimalTerms) {
+    if (!named(names).every(({ name, type }) => matchesDecimalField(type, data.message[name], expected, network.decimals))) return false;
+  }
+  const expectedTimes = [BigInt(timestamp)];
+  // Accept the same instant in seconds when sign_data reported milliseconds.
+  if (timestamp >= 1e12) expectedTimes.push(BigInt(Math.floor(timestamp / 1000)));
+  return named(['timestamp', 'ts', 'time']).every(({ name, type }) => {
+    const value = data.message[name];
+    if (type === 'string') return typeof value === 'string' && expectedTimes.some((time) => value === time.toString());
+    return /^uint\d*$/.test(type) && expectedTimes.some((time) => matchesUint(value, time));
+  });
 }
 
 export function withdrawSignDataBody(confirmation: WithdrawConfirmation) {

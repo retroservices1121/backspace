@@ -50,7 +50,7 @@ Web users open the trading wallet from Portfolio or the trade ticket. Native use
 - Set server-only `CDP_JWT_ISS`, `CDP_JWT_AUD`, `CDP_JWT_KID`, `CDP_JWT_PRIVATE_KEY` and optionally `CDP_JWT_TTL_SECONDS` (default 600). The custom-auth flow requires no `CDP_WALLET_SECRET`.
 - In CDP Portal, set the custom-auth JWKS URL to the web origin plus `/api/cdp/jwks`, configure the matching issuer and audience, and set the user ID claim to `sub` (the stable Backspace `User.uuid`). [CDP custom authentication](https://docs.cdp.coinbase.com/wallets/authentication/custom-authentication)
 
-Nothing in this trading rollout is live until JP sets the credentials and the `GateAccount` migration is applied through the deployment process. Base availability for this Broker project remains an open launch check. See [deployment configuration](apps/web/DEPLOY.md) and [wallet design](docs/wallet-system-design.md).
+Nothing in this trading rollout is live until JP sets the credentials and the `GateAccount` and `GateWithdrawalAttempt` migrations are applied through the deployment process. Base availability for this Broker project remains an open launch check. See [deployment configuration](apps/web/DEPLOY.md) and [wallet design](docs/wallet-system-design.md).
 
 ## Verification
 

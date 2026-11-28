@@ -70,6 +70,9 @@ export class GateAccountError extends Error {
 
   code: string;
 
+  /** Optional client-safe data (never upstream text), e.g. the attempt a client should resume. */
+  details?: unknown;
+
   constructor(status: number, code: string, message: string) {
     super(message);
     this.name = 'GateAccountError';

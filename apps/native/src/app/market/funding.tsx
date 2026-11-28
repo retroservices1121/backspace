@@ -5,7 +5,8 @@ import { useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
-  gateAttemptKey, registerGateWallet, reviewGateDeposit, sendGateDeposit, signGateWithdrawal, withdrawalDetails, reconcileGateWithdrawal, renewGateWithdrawal, submitGateWithdrawal, pendingWithdrawalMessage,
+  discardGateWithdrawal, gateWithdrawalActions, registerGateWallet, reviewGateDeposit, sendGateDeposit, signGateWithdrawal,
+  withdrawalDetails, reconcileGateWithdrawal, submitGateWithdrawal, pendingWithdrawalMessage,
   type GateFundingOptions, type GateTradingAccount, type PreparedDeposit, type GateWithdrawPreview,
 } from '@backspace/markets';
 import { useSession } from '@/auth/session';
@@ -50,35 +51,48 @@ function FundingControls({ authId }: { authId: string }) {
     retry: false as const,
   };
   const activity = useQuery({ queryKey: trackKey, queryFn: loadWithdrawal, ...trackOptions,
-    refetchInterval: ({ state }) => state.data?.pending ? 5000 : false,
+    refetchInterval: ({ state }) => (state.data?.pending || state.data?.server?.submitted ? 5000 : false),
   });
   const pending = activity.data?.pending;
-  const attempt = activity.data?.attempt;
-  const expired = Boolean(attempt?.expiresAt && attempt.expiresAt <= Date.now());
-  const reviewed = attempt?.input.confirmation ?? confirmation?.confirmation;
+  const server = activity.data?.server;
+  const actions = gateWithdrawalActions(activity.data, Boolean(confirmation));
+  const reviewed = confirmation?.confirmation ?? server?.confirmation;
 
   async function confirmWithdrawal() {
     const current = await loadWithdrawal();
-    if (current.attempt?.eventId || (current.pending && !current.attempt)) {
+    if (!confirmation || current.server?.attemptId !== confirmation.attemptId || current.server.state !== 'previewed' || current.pending) {
       setConfirmation(null);
-      if (current.pending) setMessage(pendingWithdrawalMessage(current.pending));
+      setMessage(current.pending ? pendingWithdrawalMessage(current.pending) : 'This review is no longer active. Review the withdrawal again.');
       await activity.refetch();
       return;
     }
-    if (!current.attempt && !confirmation) return;
     try {
-      const signed = current.attempt ? await renewGateWithdrawal(api, current.attempt) : {
-        input: await signGateWithdrawal(api, await openNativeGateWallet(), confirmation!),
-        key: gateAttemptKey(),
-        expiresAt: confirmation!.expiresAt,
-      };
+      const signed = await signGateWithdrawal(api, await openNativeGateWallet(), confirmation);
       setConfirmation(null);
-      const eventId = await submitGateWithdrawal(api, storage, signed, !current.attempt);
+      const eventId = await submitGateWithdrawal(api, storage, signed);
       setAmount('');
       setMessage(`Withdrawal accepted. Event ${eventId}`);
     } finally {
       await activity.refetch();
     }
+  }
+
+  async function retryWithdrawal() {
+    const current = await loadWithdrawal();
+    try {
+      if (!current.attempt || !current.server?.replayable) return;
+      const eventId = await submitGateWithdrawal(api, storage, current.attempt);
+      setMessage(`Withdrawal accepted. Event ${eventId}`);
+    } finally {
+      await activity.refetch();
+    }
+  }
+
+  async function discardWithdrawal() {
+    const attemptId = confirmation?.attemptId ?? server?.attemptId;
+    if (attemptId) await discardGateWithdrawal(api, storage, attemptId);
+    setConfirmation(null);
+    await activity.refetch();
   }
 
   async function run(action: () => Promise<void>) {
@@ -118,9 +132,9 @@ function FundingControls({ authId }: { authId: string }) {
           const details = await api<PreparedDeposit>('/funding/deposit/sign_data', { network: instructions.network, amount });
           setDeposit(reviewGateDeposit(details));
         })} />}
-        {withdraw?.network && !pending && !attempt && activity.data && <Action label="Review withdrawal" disabled={busy || !amount} onPress={() => run(async () => {
+        {withdraw?.network && actions.canReview && <Action label="Review withdrawal" disabled={busy || !amount} onPress={() => run(async () => {
           const current = await loadWithdrawal();
-          if (current.pending || current.attempt) {
+          if (current.pending || current.server) {
             await activity.refetch();
             return;
           }
@@ -139,15 +153,25 @@ function FundingControls({ authId }: { authId: string }) {
       })} />
     </>}
     {pending && <Text selectable style={styles.text}>{pendingWithdrawalMessage(pending)}</Text>}
-    {reviewed && !deposit && <>
+    {reviewed && !deposit && (confirmation || server) && <>
       {withdrawalDetails(reviewed).map(([label, value]) => <Text selectable key={label} style={styles.text}>{label} · {value}</Text>)}
-      {expired && !attempt?.eventId && <Text style={styles.text}>The signed review expired. Retrying checks the current terms and reuses the same signature.</Text>}
-      {!attempt?.eventId && (!pending || (attempt && !expired)) && <Action label={attempt ? 'Retry signed withdrawal' : 'Confirm withdrawal'}
-        disabled={busy || !account.data?.configured} onPress={() => run(confirmWithdrawal)} />}
+      {actions.elsewhere && <Text style={styles.text}>A withdrawal review is open on another device or tab. Discard it here to start a new review.</Text>}
+      {server?.submitted && !server.eventId && server.replayable && !actions.canRetry && (
+        <Text style={styles.text}>A signed withdrawal from another device is waiting for Gate to confirm it.</Text>
+      )}
+      {actions.canRetry && <Text style={styles.text}>Gate has not confirmed this withdrawal yet. Retrying sends the same signed withdrawal; it cannot create a second one.</Text>}
+      {actions.stuck && !actions.canDiscard && <Text style={styles.text}>Gate has not confirmed this withdrawal. Backspace is checking Gate&apos;s history before a new one can start.</Text>}
+      {actions.stuck && actions.canDiscard && (
+        <Text style={styles.text}>Gate shows nothing pending and no matching withdrawal for this attempt. Discard it to start a new review.</Text>
+      )}
+      {actions.canConfirm && <Action label="Confirm withdrawal" disabled={busy || !account.data?.configured} onPress={() => run(confirmWithdrawal)} />}
+      {actions.canRetry && <Action label="Retry signed withdrawal" disabled={busy || !account.data?.configured} onPress={() => run(retryWithdrawal)} />}
+      {actions.canDiscard && !confirmation && <Action label="Discard and start a new review" disabled={busy} onPress={() => run(discardWithdrawal)} />}
     </>}
-    {(deposit || confirmation) && <Action label="Close review" disabled={busy} onPress={() => {
-      setConfirmation(null); setDeposit(null);
-    }} />}
+    {(deposit || confirmation) && <Action label="Close review" disabled={busy} onPress={() => run(async () => {
+      setDeposit(null);
+      if (confirmation) await discardWithdrawal();
+    })} />}
     {(message || error) && <Text selectable accessibilityLiveRegion="polite" style={styles.text}>{message || error?.message}</Text>}
   </>;
 }

@@ -170,3 +170,138 @@ export function erc20AllowanceCalldata(owner: string, spender: string): string {
   if (!a || !b) throw new Error('Invalid address.');
   return `0xdd62ed3e${word(a.slice(2))}${word(b.slice(2))}`;
 }
+
+// ---------------------------------------------------------------------------
+// EIP-712 digest (eth_signTypedData_v4). Used to bind a withdrawal signature
+// to the exact TypedData the server validated, and to recover its signer.
+// ---------------------------------------------------------------------------
+
+const DOMAIN_FIELDS: Array<{ name: string; type: string }> = [
+  { name: 'name', type: 'string' },
+  { name: 'version', type: 'string' },
+  { name: 'chainId', type: 'uint256' },
+  { name: 'verifyingContract', type: 'address' },
+  { name: 'salt', type: 'bytes32' },
+];
+
+type Eip712Types = Record<string, Array<{ name: string; type: string }>>;
+
+function baseTypeName(type: string): string {
+  const bracket = type.indexOf('[');
+  return bracket === -1 ? type : type.slice(0, bracket);
+}
+
+function typeDependencies(primary: string, types: Eip712Types, found: Set<string> = new Set()): Set<string> {
+  if (found.has(primary) || !types[primary]) return found;
+  found.add(primary);
+  for (const field of types[primary]!) typeDependencies(baseTypeName(field.type), types, found);
+  return found;
+}
+
+/** `Primary(type name,...)Dep(...)` with dependencies sorted by name. */
+export function encodeEip712Type(primary: string, types: Eip712Types): string {
+  const deps = [...typeDependencies(primary, types)].filter((name) => name !== primary).sort();
+  return [primary, ...deps]
+    .map((name) => `${name}(${types[name]!.map((field) => `${field.type} ${field.name}`).join(',')})`)
+    .join('');
+}
+
+function toBigInt(value: unknown): bigint {
+  if (typeof value === 'bigint') return value;
+  if (typeof value === 'number' && Number.isSafeInteger(value)) return BigInt(value);
+  if (typeof value === 'string' && /^-?(?:\d+|0x[0-9a-fA-F]+)$/.test(value.trim())) {
+    const text = value.trim();
+    return text.startsWith('-') ? -BigInt(text.slice(1)) : BigInt(text);
+  }
+  throw new Error('EIP-712 integer value is malformed.');
+}
+
+function uintWord(value: bigint): Uint8Array {
+  return hexToBytes(`0x${value.toString(16).padStart(64, '0')}`);
+}
+
+function encodeEip712Value(type: string, value: unknown, types: Eip712Types): Uint8Array {
+  const array = /^(.*)\[(\d*)\]$/.exec(type);
+  if (array) {
+    if (!Array.isArray(value)) throw new Error('EIP-712 array value is malformed.');
+    if (array[2] && Number(array[2]) !== value.length) throw new Error('EIP-712 fixed array length mismatch.');
+    return keccak256(concat(...value.map((item) => encodeEip712Value(array[1]!, item, types))));
+  }
+  if (types[type]) return hashEip712Struct(type, value, types);
+  if (type === 'string') {
+    if (typeof value !== 'string') throw new Error('EIP-712 string value is malformed.');
+    return keccak256(utf8(value));
+  }
+  if (type === 'bytes') {
+    if (typeof value !== 'string') throw new Error('EIP-712 bytes value is malformed.');
+    return keccak256(hexToBytes(value));
+  }
+  if (type === 'bool') {
+    if (typeof value !== 'boolean') throw new Error('EIP-712 bool value is malformed.');
+    return uintWord(value ? BigInt(1) : BigInt(0));
+  }
+  if (type === 'address') {
+    const address = normalizeEvmAddress(value);
+    if (!address) throw new Error('EIP-712 address value is malformed.');
+    return hexToBytes(`0x${address.slice(2).padStart(64, '0')}`);
+  }
+  const fixedBytes = /^bytes(\d+)$/.exec(type);
+  if (fixedBytes) {
+    const size = Number(fixedBytes[1]);
+    if (size < 1 || size > 32 || typeof value !== 'string') throw new Error('EIP-712 bytesN value is malformed.');
+    const bytes = hexToBytes(value);
+    if (bytes.length !== size) throw new Error('EIP-712 bytesN length mismatch.');
+    const out = new Uint8Array(32);
+    out.set(bytes);
+    return out;
+  }
+  const integer = /^(u?)int(\d*)$/.exec(type);
+  if (integer) {
+    const bits = integer[2] ? Number(integer[2]) : 256;
+    if (bits < 8 || bits > 256 || bits % 8 !== 0) throw new Error('EIP-712 integer type is invalid.');
+    const n = toBigInt(value);
+    const one = BigInt(1);
+    if (integer[1] === 'u') {
+      if (n < BigInt(0) || n >= (one << BigInt(bits))) throw new Error('EIP-712 uint out of range.');
+      return uintWord(n);
+    }
+    const limit = one << BigInt(bits - 1);
+    if (n < -limit || n >= limit) throw new Error('EIP-712 int out of range.');
+    return uintWord(n < BigInt(0) ? (one << BigInt(256)) + n : n);
+  }
+  throw new Error('Unsupported EIP-712 type.');
+}
+
+function hashEip712Struct(primary: string, value: unknown, types: Eip712Types): Uint8Array {
+  const fields = types[primary];
+  if (!fields || !value || typeof value !== 'object') throw new Error('EIP-712 struct value is malformed.');
+  const record = value as Record<string, unknown>;
+  const parts: Uint8Array[] = [keccak256(utf8(encodeEip712Type(primary, types)))];
+  for (const field of fields) parts.push(encodeEip712Value(field.type, record[field.name], types));
+  return keccak256(concat(...parts));
+}
+
+/**
+ * EIP-712 signing digest: keccak256(0x1901 || domainSeparator || hashStruct(message)).
+ * When `types.EIP712Domain` is absent, the domain type is derived from the
+ * domain keys present, in the standard order (as wallets and viem do).
+ * Throws for malformed or unsupported data.
+ */
+export function hashTypedData(data: Eip712TypedData): Uint8Array {
+  const types: Eip712Types = { ...data.types };
+  if (!types.EIP712Domain) {
+    types.EIP712Domain = DOMAIN_FIELDS.filter((field) => data.domain[field.name] !== undefined);
+  }
+  const domainSeparator = hashEip712Struct('EIP712Domain', data.domain, types);
+  if (data.primaryType === 'EIP712Domain') return keccak256(concat(Uint8Array.of(0x19, 0x01), domainSeparator));
+  return keccak256(concat(Uint8Array.of(0x19, 0x01), domainSeparator, hashEip712Struct(data.primaryType, data.message, types)));
+}
+
+/** Signer of an EIP-712 signature over `data`, or null. */
+export function recoverTypedDataAddress(data: Eip712TypedData, signature: unknown): string | null {
+  try {
+    return recoverAddressFromDigest(hashTypedData(data), signature);
+  } catch {
+    return null;
+  }
+}

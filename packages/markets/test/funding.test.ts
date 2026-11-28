@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  reconcileGateWithdrawal, renewGateWithdrawal, sendGateDeposit, submitGateWithdrawal,
+  gateWithdrawalActions, reconcileGateWithdrawal, sendGateDeposit, submitGateWithdrawal,
   type GateApi, type GateWithdrawalAttempt,
 } from '../src/gate-funding-client';
 
@@ -310,11 +310,11 @@ test('deposit reads allowance, skips unnecessary approvals, and verifies zero-re
   }
 });
 
-test('a lost withdrawal response persists and replays the original attempt, then polls to completion', async () => {
+test('the client keeps a signed payload only while the server still has that attempt active', async () => {
   const reviewed = issueWithdrawPreview('test-key', 'user-a', confirmation('10'));
   const attempt: GateWithdrawalAttempt = {
-    input: { confirmation: reviewed.confirmation, previewToken: reviewed.previewToken, confirm: true, timestamp: 123, signature: 'signed' },
-    key: 'attempt-id', expiresAt: reviewed.expiresAt,
+    input: { attemptId: 'attempt-1', confirmation: reviewed.confirmation, previewToken: reviewed.previewToken, confirm: true, timestamp: 123, signToken: 'bound', signature: 'signed' },
+    expiresAt: reviewed.expiresAt,
   };
   let stored: string | null = null;
   const storage = {
@@ -322,59 +322,47 @@ test('a lost withdrawal response persists and replays the original attempt, then
     set: async (value: string) => { stored = value; },
     remove: async () => { stored = null; },
   };
+  let server: { attemptId: string; replayable: boolean } | null = { attemptId: 'attempt-1', replayable: true };
   let submits = 0;
-  let status = 11;
-  const api: GateApi = async <T>(path: string, body?: unknown, key?: string): Promise<T> => {
+  const api: GateApi = async <T>(path: string, body?: unknown): Promise<T> => {
     if (path === '/funding/withdraw/submit') {
-      assert.ok(stored);
+      assert.ok(stored, 'persisted before sending');
       assert.deepEqual(body, attempt.input);
-      assert.equal(key, attempt.key);
       if (submits++ === 0) throw new Error('Lost response');
-      return { success: true, event_id: 'event-1' } as T;
+      return { attemptId: 'attempt-1', success: true, event_id: 'event-1', state: 'submitted' } as T;
     }
-    if (path === '/funding/withdraw/status?event_id=event-1') return { status } as T;
     assert.equal(path, '/funding/withdraw/pending');
-    return { pending: null } as T;
+    return { attempt: server, pending: null } as T;
   };
   await assert.rejects(submitGateWithdrawal(api, storage, attempt), /Lost response/);
   const resumed = await reconcileGateWithdrawal(api, storage);
-  assert.deepEqual(resumed, { attempt, pending: null });
+  assert.deepEqual(resumed.attempt, attempt);
   assert.equal(await submitGateWithdrawal(api, storage, resumed.attempt!), 'event-1');
-  assert.equal((await reconcileGateWithdrawal(api, storage)).pending?.status, 11);
-  status = 20;
-  assert.deepEqual(await reconcileGateWithdrawal(api, storage), { attempt: null, pending: null });
+  server = { attemptId: 'attempt-2', replayable: false };
+  assert.equal((await reconcileGateWithdrawal(api, storage)).attempt, null);
   assert.equal(stored, null);
 });
 
-test('pending Gate history can block new reviews after local storage is lost', async () => {
-  const pending = { event_id: 'event-1', status: 10 };
-  const api: GateApi = async <T>(path: string) => {
-    assert.equal(path, '/funding/withdraw/pending');
-    return { pending } as T;
-  };
-  assert.deepEqual(await reconcileGateWithdrawal(api, {
-    get: async () => null,
-    set: async () => assert.fail('unexpected write'),
-    remove: async () => assert.fail('unexpected removal'),
-  }), { attempt: null, pending });
+test('a submit without an event id is reported as unconfirmed and stays stored for replay', async () => {
+  let stored: string | null = null;
+  const storage = { get: async () => stored, set: async (value: string) => { stored = value; }, remove: async () => { stored = null; } };
+  const api: GateApi = async <T>() => ({ attemptId: 'a', success: true, state: 'unconfirmed' } as T);
+  const attempt = { input: { attemptId: 'a' }, expiresAt: 1 } as unknown as GateWithdrawalAttempt;
+  await assert.rejects(submitGateWithdrawal(api, storage, attempt), /did not confirm/);
+  assert.ok(stored);
 });
 
-test('an expired signed attempt can renew its preview only for unchanged terms', async () => {
-  const reviewed = issueWithdrawPreview('test-key', 'user-a', confirmation('10'), 1000);
-  const attempt: GateWithdrawalAttempt = {
-    input: { confirmation: reviewed.confirmation, previewToken: reviewed.previewToken, confirm: true, timestamp: 123, signature: 'signed' },
-    key: 'attempt-id', expiresAt: reviewed.expiresAt,
-  };
-  const renewed = issueWithdrawPreview('test-key', 'user-a', reviewed.confirmation, reviewed.expiresAt);
-  const api: GateApi = async <T>(path: string, body?: unknown) => {
-    assert.equal(path, '/funding/withdraw/preview');
-    assert.deepEqual(body, { amount: '10', network: 'base' });
-    return renewed as T;
-  };
-  assert.equal(await renewGateWithdrawal(api, attempt, 1001), attempt);
-  assert.deepEqual(await renewGateWithdrawal(api, attempt, reviewed.expiresAt), {
-    ...attempt, expiresAt: renewed.expiresAt, input: { ...attempt.input, previewToken: renewed.previewToken },
-  });
-  renewed.confirmation = { ...renewed.confirmation, maxPerDay: '111' };
-  await assert.rejects(renewGateWithdrawal(api, attempt, reviewed.expiresAt), /terms changed/);
+test('withdrawal UI actions surface review, retry and discard from the server attempt', () => {
+  const server = (overrides: Record<string, unknown>) => ({
+    attemptId: 'a', state: 'unconfirmed', submitted: true, eventId: null, replayable: false, discardable: false, ...overrides,
+  }) as never;
+  const local = {} as GateWithdrawalAttempt;
+  assert.equal(gateWithdrawalActions({ attempt: null, server: null, pending: null }, false).canReview, true);
+  assert.equal(gateWithdrawalActions({ attempt: null, server: null, pending: { event_id: 'e', status: 10 } }, false).canReview, false);
+  assert.equal(gateWithdrawalActions({ attempt: local, server: server({ replayable: true }), pending: null }, false).canRetry, true);
+  const stuck = gateWithdrawalActions({ attempt: local, server: server({ discardable: true }), pending: null }, false);
+  assert.deepEqual([stuck.canReview, stuck.canRetry, stuck.canDiscard, stuck.stuck], [false, false, true, true]);
+  const elsewhere = gateWithdrawalActions({ attempt: null, server: server({ state: 'previewed', submitted: false, discardable: true }), pending: null }, false);
+  assert.equal(elsewhere.elsewhere, true);
+  assert.equal(elsewhere.canDiscard, true);
 });

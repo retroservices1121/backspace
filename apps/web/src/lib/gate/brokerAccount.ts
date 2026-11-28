@@ -117,7 +117,7 @@ export function gateAccountRequest<T>(
 
 export function sendGateAccountError(res: { status(code: number): { json(body: unknown): unknown } }, error: unknown): boolean {
   if (!isGateAccountError(error)) return false;
-  res.status(error.status).json({ error: error.message, code: error.code });
+  res.status(error.status).json({ error: error.message, code: error.code, ...(error.details ? { details: error.details } : {}) });
   return true;
 }
 
