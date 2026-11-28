@@ -700,7 +700,8 @@ const STANDARD_DOMAIN_TYPES: Record<string, (type: string) => boolean> = {
 /**
  * Whether a declared EIP712Domain's type graph (not just the values it
  * currently holds) is one we can check. Every field at every depth must be
- * a top-level standard domain field with its canonical scalar type, a
+ * a top-level standard domain field with its canonical scalar type (a
+ * standard name at any nested depth is rejected), a
  * recognized term scalar, or a non-empty, non-array struct whose fields are
  * recursively recognized term scalars or such structs. Arrays are never
  * allowed, so an empty array or struct cannot hide an unchecked layout.
@@ -715,8 +716,10 @@ function supportedDeclaredDomainLayout(data: Eip712TypedData): boolean {
       if (!field || typeof field.name !== 'string' || typeof field.type !== 'string') return false;
       const { name, type } = field;
       if (type.includes('[')) return false;
-      if (depth === 0 && Object.prototype.hasOwnProperty.call(STANDARD_DOMAIN_TYPES, name)) {
-        return !data.types[type] && STANDARD_DOMAIN_TYPES[name]!(type);
+      if (Object.prototype.hasOwnProperty.call(STANDARD_DOMAIN_TYPES, name)) {
+        // A standard name is only ever a top-level canonical scalar; nested
+        // (as a struct, array or scalar) it would be hashed unchecked.
+        return depth === 0 && !data.types[type] && STANDARD_DOMAIN_TYPES[name]!(type);
       }
       if (data.types[type]) return !RECOGNIZED_TERMS.includes(termKey(name)) && supported(type, depth + 1, [...path, typeName]);
       return RECOGNIZED_TERMS.includes(termKey(name));

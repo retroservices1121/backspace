@@ -17,6 +17,7 @@ import {
   bytesToHex,
   discardWithdrawAttempt,
   GateAccountError,
+  GateBrokerClient,
   GateBrokerError,
   hashTypedData,
   hexToBytes,
@@ -1188,4 +1189,173 @@ test('sign_data is refused (no sign token) when a domain fee struct hides a mism
   assert.equal(record?.state, 'previewed');
   assert.equal(record?.typedDataHash, null);
   assert.equal(record?.bindingExpiresAt, null);
+});
+
+test('a claimed send whose Broker clock sync outlasts the binding never dispatches the POST and stays unconfirmed', async () => {
+  const h = harness();
+  const { bound, submit } = await previewAndSign(h);
+  const admittedAt = bound.expiresAt - 1_000;
+  h.advance(admittedAt - h.at());
+  const fetched: string[] = [];
+  let syncTakesMs = 2_000;
+  const client = new GateBrokerClient({
+    config: { apiKey: 'test-broker-key', apiSecret: SECRET, baseUrl: 'https://example.invalid' },
+    syncClock: true,
+    now: () => Math.floor(h.at() / 1000),
+    fetch: async (url) => {
+      fetched.push(url);
+      if (url.endsWith('/api/v4/prediction/time')) {
+        h.advance(syncTakesMs);
+        return { ok: true, status: 200, text: async () => JSON.stringify({ server_time: h.at() }) };
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { success: true, event_id: 'event-late' } }) };
+    },
+  });
+  const deps = (): WithdrawFlowDeps => ({
+    ...h.deps(),
+    platform: <T>(path: string, options?: BrokerRequestOptions) => client.platform<T>(path, { ...options, walletAddress: WALLET }),
+  });
+
+  // Live at every handler check and at the claim; expired by the time the POST would go out.
+  await assert.rejects(submitBoundWithdrawal(deps(), submit), code('withdraw_binding_expired'));
+  assert.deepEqual(fetched, ['https://example.invalid/api/v4/prediction/time']);
+  const record = h.store.rows[0]!;
+  // Claimed, so treated as possibly sent: unconfirmed (never failed), and the settle window runs from the claim.
+  assert.equal(record.state, 'unconfirmed');
+  assert.equal(record.eventId, null);
+  assert.equal(record.lastSendAt, admittedAt);
+  assert.equal(record.submittedAt, admittedAt);
+  assert.equal((await withdrawActivity(h.deps())).attempt?.discardable, false);
+  await assert.rejects(discardWithdrawAttempt(h.deps(), { attemptId: 'attempt-1' }), code('withdraw_not_discardable'));
+
+  // A later replay is refused before any Gate call: the binding has expired.
+  syncTakesMs = 0;
+  fetched.length = 0;
+  await assert.rejects(submitBoundWithdrawal(deps(), submit), code('withdraw_binding_expired'));
+  assert.deepEqual(fetched, []);
+});
+
+test('a first send still live after the Broker clock sync is dispatched with the binding deadline', async () => {
+  const h = harness();
+  const { bound, submit } = await previewAndSign(h);
+  h.advance(bound.expiresAt - 1_000 - h.at());
+  const fetched: string[] = [];
+  const client = new GateBrokerClient({
+    config: { apiKey: 'test-broker-key', apiSecret: SECRET, baseUrl: 'https://example.invalid' },
+    syncClock: true,
+    now: () => Math.floor(h.at() / 1000),
+    fetch: async (url) => {
+      fetched.push(url);
+      if (url.endsWith('/api/v4/prediction/time')) {
+        h.advance(999);
+        return { ok: true, status: 200, text: async () => JSON.stringify({ server_time: h.at() }) };
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { success: true, event_id: 'event-ok' } }) };
+    },
+  });
+  const seen: BrokerRequestOptions[] = [];
+  const deps = (): WithdrawFlowDeps => ({
+    ...h.deps(),
+    platform: <T>(path: string, options: BrokerRequestOptions = {}) => {
+      seen.push(options);
+      return client.platform<T>(path, { ...options, walletAddress: WALLET });
+    },
+  });
+  assert.equal((await submitBoundWithdrawal(deps(), submit)).event_id, 'event-ok');
+  assert.equal(fetched.length, 2);
+  assert.equal(seen[0]?.dispatchDeadline?.at, bound.expiresAt);
+});
+
+test('a standard domain field name nested at any depth is rejected, even as a struct of agreeing terms', async () => {
+  const reviewed = terms();
+  const check = (data: Eip712TypedData) => matchesWithdrawTypedData(data, reviewed, NETWORK)
+    && matchesWithdrawTypedDataExtras(data, reviewed, NETWORK, GATE_TS);
+  const metaName = (fee: string) => withDomain(
+    reviewed, [{ name: 'meta', type: 'DomainMeta' }], { meta: { name: { fee } } },
+    { DomainMeta: [{ name: 'name', type: 'NameTerms' }], NameTerms: [{ name: 'fee', type: 'uint256' }] },
+  );
+  assert.match(bytesToHex(hashTypedData(metaName('1000000'))), /^0x[0-9a-f]{64}$/);
+  assert.notEqual(bytesToHex(hashTypedData(metaName('1000000'))), bytesToHex(hashTypedData(metaName('9000000'))));
+  assert.equal(check(metaName('1000000')), false);
+  assert.equal(check(metaName('9000000')), false);
+  // Every standard name, nested as a scalar (canonical type or not), a struct or an array.
+  const nested = (field: { name: string; type: string }, value: unknown, more: Record<string, Array<{ name: string; type: string }>> = {}) => withDomain(
+    reviewed, [{ name: 'meta', type: 'DomainMeta' }], { meta: { fee: '1000000', [field.name]: value } },
+    { DomainMeta: [{ name: 'fee', type: 'uint256' }, field], ...more },
+  );
+  assert.equal(check(nested({ name: 'version', type: 'string' }, '1')), false);
+  assert.equal(check(nested({ name: 'chainId', type: 'uint256' }, 8453)), false);
+  assert.equal(check(nested({ name: 'verifyingContract', type: 'address' }, VAULT)), false);
+  assert.equal(check(nested({ name: 'salt', type: 'bytes32' }, `0x${'00'.repeat(32)}`)), false);
+  assert.equal(check(nested({ name: 'name', type: 'uint256[]' }, ['1'])), false);
+  assert.equal(check(nested({ name: 'chainId', type: 'Inner' }, { ts: GATE_TS }, { Inner: [{ name: 'ts', type: 'uint256' }] })), false);
+  // Two levels down.
+  assert.equal(check(withDomain(
+    reviewed, [{ name: 'meta', type: 'Outer' }], { meta: { inner: { name: 'Vault', fee: '1000000' } } },
+    { Outer: [{ name: 'inner', type: 'Inner' }], Inner: [{ name: 'name', type: 'string' }, { name: 'fee', type: 'uint256' }] },
+  )), false);
+  // DomainMeta { fee, ts } and nested-only term structs still pass or fail on their values.
+  const meta = (value: Record<string, unknown>) => withDomain(
+    reviewed, [{ name: 'meta', type: 'DomainMeta' }], { meta: value },
+    { DomainMeta: [{ name: 'fee', type: 'uint256' }, { name: 'ts', type: 'uint256' }] },
+  );
+  assert.equal(check(meta({ fee: '1000000', ts: GATE_TS })), true);
+  assert.equal(check(meta({ fee: '2000000', ts: GATE_TS })), false);
+  // Unknown message leaves (and message fields named like standard domain fields) stay allowed.
+  const base = withdrawTypedData(reviewed);
+  assert.equal(check({
+    ...base,
+    types: { Withdraw: [...base.types.Withdraw!, { name: 'info', type: 'Info' }], Info: [{ name: 'name', type: 'string' }, { name: 'nonce', type: 'uint256' }] },
+    message: { ...base.message, info: { name: 'x', nonce: '1' } },
+  }), true);
+
+  // And sign_data with `meta.name` as a struct holding a matching fee mints no sign token.
+  const h = harness();
+  const data = metaName('1000000');
+  const platform = h.gate.platform;
+  const deps = (): WithdrawFlowDeps => ({
+    ...h.deps(),
+    platform: async <T>(path: string, options?: BrokerRequestOptions) => (path === 'withdraw/sign_data'
+      ? { data: `0x${Buffer.from(JSON.stringify(data), 'utf8').toString('hex')}`, timestamp: GATE_TS } as T
+      : platform<T>(path, options)),
+  });
+  const preview = await startWithdrawPreview(deps(), reviewed);
+  await assert.rejects(bindWithdrawSignData(deps(), NETWORK, reviewed, {
+    attemptId: preview.attemptId, confirm: true, confirmation: preview.confirmation, previewToken: preview.previewToken,
+  }), code('gate_withdraw_terms_mismatch'));
+  const record = await h.store.findActive('user-a');
+  assert.equal(record?.state, 'previewed');
+  assert.equal(record?.typedDataHash, null);
+  assert.equal(record?.bindingExpiresAt, null);
+});
+
+test('the Prisma send claim locks the row, then compares and stamps with one post-lock clock_timestamp() sample', async () => {
+  // No PostgreSQL in this suite: check the production store's SQL shape instead.
+  const { readFileSync, existsSync } = await import('node:fs');
+  const { resolve } = await import('node:path');
+  const file = resolve(process.cwd(), '../../apps/web/src/lib/gate/withdrawAttempts.ts');
+  assert.ok(existsSync(file), 'production withdrawal store present');
+  const code = readFileSync(file, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+  const body = code.slice(code.indexOf('async function clockGuardedUpdate'), code.indexOf('export const gateWithdrawAttemptStore'));
+  // Transaction-start or statement-start clocks predate a lock wait.
+  for (const stale of [/CURRENT_TIMESTAMP/i, /\bnow\(\)/i, /statement_timestamp/i, /transaction_timestamp/i, /LOCALTIMESTAMP/i]) {
+    assert.doesNotMatch(code, stale);
+  }
+  // Exactly one wall-clock sample, used by the single UPDATE.
+  assert.equal(code.match(/clock_timestamp\(\)/g)?.length, 1);
+  assert.match(code, /DB_WALL_CLOCK_SAMPLE = Prisma\.sql`SELECT date_trunc\('milliseconds', clock_timestamp\(\) AT TIME ZONE 'UTC'\) AS "at"`/);
+  // Row lock, then the sampled compare-and-stamp, in one transaction.
+  assert.match(body, /prisma\.\$transaction\(async \(tx\) =>/);
+  const lock = body.indexOf('FOR UPDATE');
+  const update = body.search(/WITH sample AS \(\$\{DB_WALL_CLOCK_SAMPLE\}\)\s+UPDATE "GateWithdrawalAttempt" SET \$\{Prisma\.join\(sets\)\}\s+FROM sample/);
+  assert.ok(lock > 0 && update > lock, 'locks the row before sampling the clock');
+  assert.match(body, /const at = Prisma\.sql`sample\."at"`/);
+  for (const use of [
+    /"updatedAt" = \$\{at\}/, /"lastSendAt" = \$\{at\}/, /"submittedAt" = \$\{at\}/,
+    /"bindingExpiresAt" > \$\{at\}/, /"lastSendAt" <= \$\{at\} - /,
+  ]) {
+    assert.match(body, use);
+  }
+  // No other UPDATE reaches the clock-guarded columns outside that statement.
+  assert.equal(body.match(/UPDATE "GateWithdrawalAttempt"/g)?.length, 1);
 });

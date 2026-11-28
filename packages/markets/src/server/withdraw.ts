@@ -18,7 +18,7 @@
 
 import { createHash, randomUUID } from 'crypto';
 
-import { BROKER_REQUEST_TIMEOUT_MS, type BrokerRequestOptions, isGateBrokerError } from './broker';
+import { BROKER_REQUEST_TIMEOUT_MS, type BrokerRequestOptions, isBrokerDispatchDeadlineError, isGateBrokerError } from './broker';
 import { GateAccountError, mapGateError } from './account';
 import { bytesToHex, decodeTypedDataHex, hashTypedData, hexToBytes, recoverAddressFromDigest, splitSignature, type Eip712TypedData } from './evm';
 import {
@@ -582,8 +582,17 @@ export async function submitBoundWithdrawal(deps: WithdrawFlowDeps, input: Withd
     result = await deps.platform('withdraw/submit', {
       method: 'POST', idempotencyKey: withdrawIdempotencyKey(record.id),
       body: withdrawSubmitBody(record.terms, signature, record.gateTimestamp),
+      // The binding can expire while the Broker syncs its clock: the POST
+      // itself is refused at or after expiry, on the binding's clock.
+      dispatchDeadline: { at: sending.bindingExpiresAt ?? record.bindingExpiresAt, now: () => nowMs(deps) },
     });
   } catch (error) {
+    if (isBrokerDispatchDeadlineError(error)) {
+      // Not sent, but claimed: keep it unconfirmed (never fail-close) so the
+      // settle window from the claim still applies before any discard.
+      await deps.store.transition(deps.authId, record.id, [sentFrom], { state: 'unconfirmed' }, { noEvent: true });
+      throw bindingExpired();
+    }
     if (first && isDefinitiveRejection(error)) {
       // Only a first send still `submitted` with no event id may fail; an
       // event id stored by another response is settled by its status instead.

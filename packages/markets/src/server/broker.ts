@@ -298,7 +298,35 @@ export type BrokerRequestOptions = {
   idempotencyKey?: string;
   /** Sent as `x-perp-device-type`; not signed. Must be 1, 2 or 3. */
   deviceType?: GateDeviceType;
+  /**
+   * Do not send the request at or after this instant. Checked immediately
+   * before the request's own `fetch` (after any clock sync), on the caller's
+   * clock, so a request held up before dispatch is never sent late. Rejects
+   * with BrokerDispatchDeadlineError; nothing reached Gate in that case.
+   */
+  dispatchDeadline?: BrokerDispatchDeadline;
 };
+
+export type BrokerDispatchDeadline = {
+  /** Epoch ms on `now`'s clock. */
+  at: number;
+  /** Epoch ms clock the deadline is measured on. Defaults to Date.now. */
+  now?: () => number;
+};
+
+/** The request was not sent: its dispatch deadline had passed before `fetch`. */
+export class BrokerDispatchDeadlineError extends Error {
+  constructor() {
+    super('Gate request not sent: its dispatch deadline passed.');
+    this.name = 'BrokerDispatchDeadlineError';
+    Object.setPrototypeOf(this, BrokerDispatchDeadlineError.prototype);
+  }
+}
+
+export function isBrokerDispatchDeadlineError(error: unknown): error is BrokerDispatchDeadlineError {
+  return error instanceof BrokerDispatchDeadlineError
+    || (typeof error === 'object' && error !== null && (error as { name?: unknown }).name === 'BrokerDispatchDeadlineError');
+}
 
 export type PreparedBrokerRequest = {
   url: string;
@@ -464,6 +492,8 @@ export class GateBrokerClient {
       await this.syncClock(signal).catch(() => { this.clockSyncedAt = this.now(); });
     }
     const prepared = this.prepare(path, options);
+    const dispatch = options.dispatchDeadline;
+    if (dispatch && (dispatch.now || Date.now)() >= dispatch.at) throw new BrokerDispatchDeadlineError();
     const res = await this.fetchImpl(prepared.url, {
       method: prepared.method,
       headers: prepared.headers,

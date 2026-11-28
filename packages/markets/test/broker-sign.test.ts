@@ -11,6 +11,7 @@ import { test } from 'node:test';
 import {
   BrokerNotConfiguredError,
   DEFAULT_DEXBUILDER_API_URL,
+  BrokerDispatchDeadlineError,
   GateBrokerClient,
   GateBrokerError,
   GATE_DEVICE_TYPE,
@@ -19,6 +20,7 @@ import {
   buildSignatureString,
   canonicalBrokerPath,
   isBrokerConfigured,
+  isBrokerDispatchDeadlineError,
   readBrokerConfig,
   sha512Hex,
   signBrokerRequest,
@@ -270,4 +272,40 @@ test('x-perp-device-type is sent as a header, not signed, and must be 1, 2 or 3'
   });
   await sender.platform('networks', { query: [['asset', 'USDT']], deviceType: GATE_DEVICE_TYPE.android });
   assert.equal(seen[0]?.['x-perp-device-type'], '1');
+});
+
+test('a dispatch deadline is checked after clock sync, immediately before the request fetch', async () => {
+  let clock = 1_000_000;
+  const fetched: string[] = [];
+  const make = (syncTakesMs: number) => new GateBrokerClient({
+    config: { apiKey: 'test-broker-key', apiSecret: SECRET, baseUrl: 'https://example.invalid' },
+    syncClock: true,
+    now: () => Number(TS),
+    fetch: async (url) => {
+      fetched.push(url);
+      if (url.endsWith('/api/v4/prediction/time')) {
+        clock += syncTakesMs;
+        return { ok: true, status: 200, text: async () => JSON.stringify({ server_time: Number(TS) }) };
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { ok: true } }) };
+    },
+  });
+  const deadline = { at: clock + 500, now: () => clock };
+
+  // Sync outlasts the deadline: the signed request itself is never fetched.
+  await assert.rejects(make(1_000).platform('withdraw/submit', { method: 'POST', body: {}, dispatchDeadline: deadline }), (error: unknown) => {
+    assert.ok(error instanceof BrokerDispatchDeadlineError);
+    assert.ok(isBrokerDispatchDeadlineError(error));
+    assert.equal(error instanceof GateBrokerError, false);
+    return true;
+  });
+  assert.deepEqual(fetched, ['https://example.invalid/api/v4/prediction/time']);
+
+  // Still live after sync: sent as usual. Callers without a deadline are unchanged.
+  fetched.length = 0;
+  assert.deepEqual(await make(0).platform('withdraw/submit', { method: 'POST', body: {}, dispatchDeadline: { at: clock + 500, now: () => clock } }), { ok: true });
+  assert.deepEqual(fetched, ['https://example.invalid/api/v4/prediction/time', 'https://example.invalid/api/v4/dexbuilder/withdraw/submit']);
+  fetched.length = 0;
+  assert.deepEqual(await make(1_000).platform('networks'), { ok: true });
+  assert.equal(fetched.length, 2);
 });
