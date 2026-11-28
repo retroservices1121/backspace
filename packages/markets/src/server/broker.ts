@@ -21,6 +21,19 @@ export const BROKER_PATH_PREFIX = {
 };
 
 export type BrokerProduct = 'platform' | 'prediction' | 'event_contracts';
+
+/**
+ * DexBuilder `x-perp-device-type`: 1 Android, 2 iOS, 3 WEB. Required by some
+ * Platform routes (networks, fee, withdraw_limit, user/balance,
+ * deposit/sign_data, withdraw/submit); a missing or invalid value returns
+ * INVALID_DEVICE_TYPE.
+ */
+export type GateDeviceType = 1 | 2 | 3;
+export const GATE_DEVICE_TYPE = { android: 1, ios: 2, web: 3 } as const;
+
+export function isGateDeviceType(value: unknown): value is GateDeviceType {
+  return value === 1 || value === 2 || value === 3;
+}
 export type BrokerMethod = 'GET' | 'POST' | 'PUT' | 'DELETE';
 export type BrokerQueryValue = string | number | boolean;
 /** Ordered query parameters. Order is preserved exactly as sent and signed. */
@@ -160,6 +173,9 @@ export const KNOWN_GATE_LABELS: Record<string, string> = {
   REQUEST_EXPIRED: 'Gate did not accept the Broker credentials.',
   IP_FORBIDDEN: 'Gate did not accept the Broker credentials.',
   FORBIDDEN: 'Gate refused this request.',
+  PROJECT_ACCESS_DENIED: 'Gate refused this request.',
+  INVALID_DEVICE_TYPE: 'Gate rejected the device type header.',
+  MISSING_REQUIRED_HEADER: 'A required request header is missing.',
   TOO_MANY_REQUESTS: 'Gate is rate limiting requests.',
 };
 
@@ -280,6 +296,8 @@ export type BrokerRequestOptions = {
   walletAddress?: string;
   /** Required by some Platform routes, e.g. users/register. */
   idempotencyKey?: string;
+  /** Sent as `x-perp-device-type`; not signed. Must be 1, 2 or 3. */
+  deviceType?: GateDeviceType;
 };
 
 export type PreparedBrokerRequest = {
@@ -389,6 +407,10 @@ export class GateBrokerClient {
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     if (options.walletAddress) headers['X-User-Wallet-Address'] = options.walletAddress;
     if (options.idempotencyKey) headers['Idempotency-Key'] = options.idempotencyKey;
+    if (options.deviceType !== undefined) {
+      if (!isGateDeviceType(options.deviceType)) throw new Error('x-perp-device-type must be 1 (Android), 2 (iOS) or 3 (WEB).');
+      headers['x-perp-device-type'] = String(options.deviceType);
+    }
     const qs = encodedQueryString(options.query);
     const url = `${this.baseUrl}${canonicalPath}${qs ? `?${qs}` : ''}`;
     // Belt and braces: the URL actually sent must carry the signed path.

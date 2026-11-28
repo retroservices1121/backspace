@@ -13,6 +13,7 @@ import {
   DEFAULT_DEXBUILDER_API_URL,
   GateBrokerClient,
   GateBrokerError,
+  GATE_DEVICE_TYPE,
   KNOWN_GATE_LABELS,
   brokerOrigin,
   buildSignatureString,
@@ -243,4 +244,30 @@ test('upstream error text and unknown labels never reach GateBrokerError', async
     assert.ok(!e.message.includes('KEY'));
     return true;
   });
+});
+
+test('x-perp-device-type is sent as a header, not signed, and must be 1, 2 or 3', async () => {
+  const c = client();
+  const web = c.prepare('/api/v4/dexbuilder/user/info', { deviceType: 3 });
+  const ios = c.prepare('/api/v4/dexbuilder/user/info', { deviceType: GATE_DEVICE_TYPE.ios });
+  const none = c.prepare('/api/v4/dexbuilder/user/info');
+  assert.equal(web.headers['x-perp-device-type'], '3');
+  assert.equal(ios.headers['x-perp-device-type'], '2');
+  assert.equal(none.headers['x-perp-device-type'], undefined);
+  // Same SIGN with or without the header: it is not part of the signature string.
+  assert.equal(web.headers.SIGN, FIXTURE_A);
+  assert.equal(none.headers.SIGN, FIXTURE_A);
+  assert.throws(() => c.prepare('/api/v4/dexbuilder/user/info', { deviceType: 4 as never }), /device-type/);
+
+  const seen: Array<Record<string, string>> = [];
+  const sender = new GateBrokerClient({
+    config: { apiKey: 'test-broker-key', apiSecret: SECRET, baseUrl: 'https://example.invalid' },
+    now: () => Number(TS),
+    fetch: async (_url, init) => {
+      seen.push(init.headers);
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: [] }) };
+    },
+  });
+  await sender.platform('networks', { query: [['asset', 'USDT']], deviceType: GATE_DEVICE_TYPE.android });
+  assert.equal(seen[0]?.['x-perp-device-type'], '1');
 });
