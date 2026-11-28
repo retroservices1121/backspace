@@ -40,12 +40,9 @@ function accountStore(db: Pick<typeof prisma, 'gateAccount' | 'user'>): GateAcco
       if (!existing) {
         await db.gateAccount.create({ data: { userId, chain, address } });
       } else if (existing.address !== address) {
-        if (existing.registeredAt) throw bindingConflict();
-        const updated = await db.gateAccount.updateMany({
-          where: { userId, chain, address: existing.address, registeredAt: null },
-          data: { address },
-        });
-        if (!updated.count) throw bindingConflict();
+        // Never overwrite another reservation here: Gate may already have registered it.
+        // The caller reconciles with Gate and releases a confirmed-unregistered wallet first.
+        throw bindingConflict();
       }
     },
     async release(authId, chain, address) {

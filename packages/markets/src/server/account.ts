@@ -49,7 +49,11 @@ export interface GateAccountStore {
   findByAuthId(authId: string, chain: GateWalletChain): Promise<GateAccountRecord | null>;
   /** authId of the Backspace user that owns (chain, address), if any. */
   ownerOfAddress(chain: GateWalletChain, address: string): Promise<string | null>;
-  /** Reserve the verified binding before contacting Gate when the store supports it. */
+  /**
+   * Reserve the verified binding before contacting Gate when the store
+   * supports it. Must refuse (not overwrite) a different existing address;
+   * callers reconcile and release a confirmed-unregistered reservation first.
+   */
   reserve?(authId: string, chain: GateWalletChain, address: string): Promise<void>;
   /** Release this address only when it is still an incomplete reservation. */
   release?(authId: string, chain: GateWalletChain, address: string): Promise<void>;
@@ -210,7 +214,7 @@ async function assertAddressAvailable(store: GateAccountStore, authId: string, a
   const existing = await store.findByAuthId(authId, 'evm');
   if (existing?.registeredAt && existing.address !== address) {
     // Changing the bound wallet would strand funds in the old wallet's Vault.
-    throw new GateAccountError(409, 'gate_wallet_already_bound', 'Your account already has a registered trading wallet.');
+    throw walletAlreadyBound();
   }
   return existing;
 }
@@ -221,12 +225,96 @@ function requireAddress(raw: unknown): string {
   return address;
 }
 
+const walletAlreadyBound = () => new GateAccountError(409, 'gate_wallet_already_bound', 'Your account already has a registered trading wallet.');
+
+const registrationUnconfirmed = () => new GateAccountError(
+  502,
+  'gate_registration_unconfirmed',
+  'Gate has not confirmed this registration yet. Try again shortly.',
+);
+
+type ResolveOutcome =
+  | { state: 'registered'; resolved: ResolveResult; userId: string }
+  | { state: 'unregistered' }
+  | { state: 'unknown' };
+
+/** Ask Gate whether `address` is registered. Network or upstream failures are `unknown`, never `unregistered`. */
+async function resolveAddress(client: GateBrokerClient, address: string, deviceType: RegistrationDeps['deviceType']): Promise<ResolveOutcome> {
+  let resolved: ResolveResult;
+  try {
+    resolved = await client.platform<ResolveResult>('users/resolve', { query: [['chain', 'evm'], ['address', address]], deviceType });
+  } catch {
+    return { state: 'unknown' };
+  }
+  const userId = idString(resolved && resolved.user_id);
+  if (resolved && resolved.registered === true && userId) return { state: 'registered', resolved, userId };
+  if (resolved && resolved.registered === false) return { state: 'unregistered' };
+  return { state: 'unknown' };
+}
+
+function nowSeconds(deps: RegistrationDeps): number {
+  return (deps.now || (() => Math.floor(Date.now() / 1000)))();
+}
+
+async function persistRegistered(
+  deps: RegistrationDeps,
+  authId: string,
+  address: string,
+  outcome: { resolved: ResolveResult; userId: string },
+  existing: GateAccountRecord | null,
+  registered: RegisterResult | null = null,
+): Promise<GateAccountRecord> {
+  const at = new Date(nowSeconds(deps) * 1000);
+  const { resolved } = outcome;
+  const activeFlag = resolved.activite !== undefined ? resolved.activite : resolved.active;
+  const same = existing && existing.address === address ? existing : null;
+  return deps.store.save(authId, {
+    chain: 'evm',
+    address,
+    gateUserId: outcome.userId,
+    brokerUid: idString(resolved.broker_uid) || idString(registered && registered.broker_uid) || (same ? same.brokerUid : null),
+    projectId: idString(registered && registered.project_id) || (same ? same.projectId : null),
+    registeredAt: (same && same.registeredAt) || at,
+    resolvedAt: at,
+    active: activeFlag !== false,
+    signerProvider: 'cdp',
+  });
+}
+
+/**
+ * Before moving this user to `address`, settle an incomplete reservation of a
+ * different wallet. Gate may have accepted an earlier register whose
+ * response was lost, so the reserved wallet is only released once Gate
+ * reports it as not registered. If Gate reports it registered, the binding is
+ * persisted and the switch is refused. If Gate cannot be asked, the
+ * reservation stays and the switch fails closed.
+ */
+async function settleOtherReservation(
+  deps: RegistrationDeps,
+  client: GateBrokerClient,
+  authId: string,
+  existing: GateAccountRecord | null,
+  address: string,
+): Promise<void> {
+  if (!existing || existing.address === address) return;
+  if (existing.registeredAt) throw walletAlreadyBound();
+  const outcome = await resolveAddress(client, existing.address, deps.deviceType);
+  if (outcome.state === 'registered') {
+    await persistRegistered(deps, authId, existing.address, outcome, existing);
+    throw walletAlreadyBound();
+  }
+  if (outcome.state !== 'unregistered') throw registrationUnconfirmed();
+  if (!deps.store.release) throw registrationUnconfirmed();
+  await deps.store.release(authId, 'evm', existing.address);
+}
+
 /** Step 1: Gate's sign-message for the user's wallet. */
 export async function registrationChallenge(deps: RegistrationDeps, authId: string, rawAddress: unknown): Promise<RegistrationChallenge> {
   if (!deps.configured()) throw gateNotConfigured();
   const address = requireAddress(rawAddress);
   const existing = await assertAddressAvailable(deps.store, authId, address);
   const client = buildClient(deps);
+  await settleOtherReservation(deps, client, authId, existing, address);
   let result: SignMessage;
   try {
     result = await client.platform<SignMessage>('users/sign-message', { query: [['chain', 'evm'], ['address', address]], deviceType: deps.deviceType });
@@ -238,7 +326,6 @@ export async function registrationChallenge(deps: RegistrationDeps, authId: stri
   if (!message || !Number.isFinite(timestamp)) {
     throw new GateAccountError(502, 'gate_unavailable', 'Gate returned an unreadable signing message. Try again shortly.');
   }
-  if (existing && existing.address !== address) await deps.store.release?.(authId, 'evm', existing.address);
   return { chain: 'evm', address, message, timestamp };
 }
 
@@ -269,7 +356,7 @@ export async function completeRegistration(deps: RegistrationDeps, authId: strin
   if (!message || !signature || !Number.isFinite(timestamp)) {
     throw new GateAccountError(400, 'invalid_registration', 'Registration needs the signing message, its timestamp and the wallet signature.');
   }
-  const now = (deps.now || (() => Math.floor(Date.now() / 1000)))();
+  const now = nowSeconds(deps);
   if (timestamp < now - REGISTRATION_MAX_AGE_SECONDS || timestamp > now + REGISTRATION_MAX_SKEW_SECONDS) {
     throw new GateAccountError(400, 'gate_signing_message_expired', 'This signing message has expired. Request a new one and sign again.');
   }
@@ -278,10 +365,11 @@ export async function completeRegistration(deps: RegistrationDeps, authId: strin
   }
   const existing = await assertAddressAvailable(deps.store, authId, address);
   const client = buildClient(deps);
+  await settleOtherReservation(deps, client, authId, existing, address);
+  const current = existing && existing.address === address ? existing : null;
   await deps.store.reserve?.(authId, 'evm', address);
 
   let registered: RegisterResult;
-  let resolved: ResolveResult;
   try {
     registered = await client.platform<RegisterResult>('users/register', {
       method: 'POST',
@@ -290,37 +378,26 @@ export async function completeRegistration(deps: RegistrationDeps, authId: strin
       deviceType: deps.deviceType,
     });
   } catch (error) {
-    // Conflict and transient responses can leave the outcome of a prior attempt unknown.
-    if (isGateBrokerError(error) && error.status >= 400 && error.status < 500
-      && ![408, 409, 425, 429].includes(error.status)) {
+    // An earlier attempt may have registered this wallet even though this
+    // request failed (lost response, conflict, retry). Gate's resolve decides.
+    const outcome = await resolveAddress(client, address, deps.deviceType);
+    if (outcome.state === 'registered') return persistRegistered(deps, authId, address, outcome, current);
+    const definitive = isGateBrokerError(error) && error.status >= 400 && error.status < 500
+      && ![408, 409, 425, 429].includes(error.status);
+    if (outcome.state === 'unregistered' && definitive) {
+      // Gate refused and confirms the wallet is not registered: free it for another attempt.
+      // Conflict and transient statuses keep the reservation; a later switch reconciles again.
       await deps.store.release?.(authId, 'evm', address);
     }
     throw mapGateError(error, 'register');
   }
-  try {
-    resolved = await client.platform<ResolveResult>('users/resolve', { query: [['chain', 'evm'], ['address', address]], deviceType: deps.deviceType });
-  } catch (error) {
-    throw mapGateError(error, 'register');
-  }
 
+  const outcome = await resolveAddress(client, address, deps.deviceType);
   const registeredUserId = idString(registered && registered.user_id);
-  const resolvedUserId = idString(resolved && resolved.user_id);
-  if (!resolved || resolved.registered !== true || !resolvedUserId || (registeredUserId && registeredUserId !== resolvedUserId)) {
-    throw new GateAccountError(502, 'gate_registration_unconfirmed', 'Gate has not confirmed this registration yet. Try again shortly.');
+  if (outcome.state !== 'registered' || (registeredUserId && registeredUserId !== outcome.userId)) {
+    throw registrationUnconfirmed();
   }
-  const at = new Date(now * 1000);
-  const activeFlag = resolved.activite !== undefined ? resolved.activite : resolved.active;
-  return deps.store.save(authId, {
-    chain: 'evm',
-    address,
-    gateUserId: resolvedUserId,
-    brokerUid: idString(resolved.broker_uid) || idString(registered && registered.broker_uid),
-    projectId: idString(registered && registered.project_id) || (existing ? existing.projectId : null),
-    registeredAt: (existing && existing.registeredAt) || at,
-    resolvedAt: at,
-    active: activeFlag !== false,
-    signerProvider: 'cdp',
-  });
+  return persistRegistered(deps, authId, address, outcome, current, registered);
 }
 
 /**
