@@ -121,10 +121,10 @@ const Markets: React.FC = () => {
     setCategory(ALL);
     setCategoryOpen(false);
     setSortOpen(false);
-    const query = { ...router.query };
-    if (next === 'prediction') delete query.product;
-    else query.product = next;
-    router.replace({ pathname: router.pathname, query }, undefined, { shallow: true, scroll: false });
+    const nextQuery = { ...router.query };
+    if (next === 'prediction') delete nextQuery.product;
+    else nextQuery.product = next;
+    router.replace({ pathname: router.pathname, query: nextQuery }, undefined, { shallow: true, scroll: false });
   };
 
   const catalog = useQuery(

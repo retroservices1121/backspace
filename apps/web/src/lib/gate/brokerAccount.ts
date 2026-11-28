@@ -133,7 +133,7 @@ function accountStore(db: typeof prisma): GateAccountStore {
       const address = normalizeEvmAddress(record.address);
       if (!address) throw new GateAccountError(400, 'invalid_wallet_address', 'A valid EVM wallet address is required.');
       // The in-flight marker is only changed by reserve/finishRegister/release.
-      const { registeredAt, registerPendingUntil: _pending, registerToken: _token, ...data } = { ...record, address };
+      const { registeredAt, registerPendingUntil, registerToken, ...data } = { ...record, address };
       const where = { userId, chain: record.chain, address };
       const completed = registeredAt && await db.gateAccount.updateMany({
         where: { ...where, registeredAt: null }, data: { ...data, registeredAt },
