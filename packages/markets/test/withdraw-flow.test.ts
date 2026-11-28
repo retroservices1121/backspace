@@ -12,6 +12,7 @@ import { secp256k1 } from '@noble/curves/secp256k1';
 
 import {
   BROKER_REQUEST_TIMEOUT_MS,
+  BrokerDispatchDeadlineError,
   bindWithdrawSignData,
   buildWithdrawConfirmation,
   bytesToHex,
@@ -163,6 +164,8 @@ test('sign token authenticates the attempt, terms, Gate timestamp, typed-data di
 
 /** Mirrors the Prisma store: one active attempt per user, compare-and-set transitions. */
 class MemoryAttempts implements WithdrawAttemptStore {
+  private version = 0;
+
   rows: Array<WithdrawAttemptRecord & { authId: string; active: boolean }> = [];
 
   /** The store's own clock at the write (the harness clock; the database clock in Prisma). */
@@ -170,6 +173,17 @@ class MemoryAttempts implements WithdrawAttemptStore {
 
   /** Runs just before a clock-guarded compare-and-set evaluates (a slow write), once armed. */
   beforeClockedWrite: () => void = () => undefined;
+
+  async readClock() {
+    return this.clock();
+  }
+
+  async sendDispatchBudget(authId: string, id: string, claim: string, dispatchWindow: number) {
+    const row = this.rows.find((item) => item.id === id && item.authId === authId && item.active);
+    if (!row || !['submitted', 'unconfirmed'].includes(row.state) || row.eventId !== null
+      || row.sendClaim !== claim || row.lastSendAt === null || row.bindingExpiresAt === null) return null;
+    return Math.min(row.bindingExpiresAt, row.lastSendAt + dispatchWindow) - this.clock();
+  }
 
   async findActive(authId: string) {
     const row = this.rows.find((item) => item.authId === authId && item.active);
@@ -194,8 +208,11 @@ class MemoryAttempts implements WithdrawAttemptStore {
     if (!row || !from.includes(row.state) || (guard?.noEvent && row.eventId !== null)) return null;
     if (guard?.claimSend !== undefined && (row.bindingExpiresAt === null || row.bindingExpiresAt <= at)) return null;
     if (guard?.claimSend === 'first' && row.submittedAt !== null) return null;
-    if (guard?.quietFor !== undefined && row.lastSendAt !== null && row.lastSendAt > at - guard.quietFor) return null;
-    Object.assign(row, patch);
+    const lastSendAt = row.lastSendAt ?? row.submittedAt;
+    if (guard?.quietFor !== undefined && lastSendAt !== null && lastSendAt > at - guard.quietFor) return null;
+    if (guard?.bindingQuietFor !== undefined && row.submittedAt !== null && row.bindingExpiresAt !== null
+      && row.bindingExpiresAt > at - guard.bindingQuietFor) return null;
+    Object.assign(row, patch, { sendClaim: String(++this.version) });
     if (guard?.claimSend !== undefined) row.lastSendAt = at;
     if (guard?.claimSend === 'first') row.submittedAt = at;
     if (isTerminalWithdrawState(row.state)) row.active = false;
@@ -225,6 +242,10 @@ class FakeGate {
   submit: (call: GateCall) => unknown = () => ({ success: true, event_id: 'event-1' });
 
   platform = async <T>(path: string, options: BrokerRequestOptions = {}): Promise<T> => {
+    if (options.dispatchBudget) {
+      const budget = await options.dispatchBudget();
+      if (budget === null || budget <= 0) throw new BrokerDispatchDeadlineError();
+    }
     this.calls.push({ path, options });
     if (path === 'withdraw/history') {
       if (this.historyBroken) return { total: 1 } as T;
@@ -253,7 +274,7 @@ function harness(authId = 'user-a') {
   let now = T0;
   let ids = 0;
   const deps = (): WithdrawFlowDeps => ({
-    authId, walletAddress: WALLET, secret: SECRET, store, platform: gate.platform, now: () => now, newId: () => `attempt-${++ids}`,
+    authId, walletAddress: WALLET, secret: SECRET, store, platform: gate.platform, newId: () => `attempt-${++ids}`,
   });
   store.clock = () => now;
   return { store, gate, deps, advance: (ms: number) => { now += ms; }, at: () => now };
@@ -799,7 +820,7 @@ class SlowWriteAttempts extends MemoryAttempts {
   async transition(authId: string, id: string, from: WithdrawAttemptState[], patch: Partial<WithdrawAttemptRecord>, guard?: WithdrawTransitionGuard) {
     const result = await super.transition(authId, id, from, patch, guard);
     if (result && guard?.claimSend && this.afterClaimDelay) {
-      // e.g. the read-back after the UPDATE is slow, before the Broker call starts.
+      // The claim committed, but the worker has yet to resume.
       this.onDelay(this.afterClaimDelay);
       this.afterClaimDelay = 0;
     }
@@ -1236,7 +1257,88 @@ test('a claimed send whose Broker clock sync outlasts the binding never dispatch
   assert.deepEqual(fetched, []);
 });
 
-test('a first send still live after the Broker clock sync is dispatched with the binding deadline', async () => {
+test('a sender whose local clock rolls back cannot POST after another worker discards its claim', async () => {
+  const h = harness();
+  const { bound, submit } = await previewAndSign(h);
+  let localTime = h.at();
+  let pauseSync!: () => void;
+  const syncing = new Promise<void>((resolve) => { pauseSync = resolve; });
+  let resumeSync!: () => void;
+  const resume = new Promise<void>((resolve) => { resumeSync = resolve; });
+  let posts = 0;
+  const client = new GateBrokerClient({
+    config: { apiKey: 'test-broker-key', apiSecret: SECRET, baseUrl: 'https://example.invalid' },
+    syncClock: true,
+    now: () => Math.floor(localTime / 1000),
+    fetch: async (url) => {
+      if (url.endsWith('/api/v4/prediction/time')) {
+        pauseSync();
+        await resume;
+        return { ok: true, status: 200, text: async () => JSON.stringify({ server_time: h.at() }) };
+      }
+      posts++;
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { success: true, event_id: 'event-late' } }) };
+    },
+  });
+  const sender = {
+    ...h.deps(),
+    now: () => localTime,
+    platform: <T>(path: string, options?: BrokerRequestOptions) => client.platform<T>(path, { ...options, walletAddress: WALLET }),
+  };
+  const denied = assert.rejects(submitBoundWithdrawal(sender, submit), code('withdraw_binding_expired'));
+  await syncing;
+  try {
+    assert.equal(h.store.rows[0]?.state, 'submitted');
+    assert.equal(h.store.rows[0]?.lastSendAt, T0);
+    h.advance(bound.expiresAt + WITHDRAW_SEND_SETTLE_MS - h.at());
+    localTime = T0 - 1_000;
+    assert.deepEqual(await discardWithdrawAttempt(h.deps(), submit), { attempt: null, pending: null });
+  } finally {
+    resumeSync();
+  }
+  await denied;
+  assert.equal(posts, 0);
+  assert.equal(h.store.rows[0]?.state, 'discarded');
+  assert.equal(h.store.rows[0]?.eventId, null);
+
+  // A pending event that appears later in Gate history still blocks a new review.
+  h.gate.history = [{ event_id: 'event-late', status: 10 }];
+  await assert.rejects(startWithdrawPreview(h.deps(), terms('3')), code('withdraw_pending'));
+  assert.equal(h.store.rows.length, 1);
+});
+
+test('a replay replaced before dispatch by another claim in the same millisecond never POSTs', async () => {
+  const h = harness();
+  const { submit } = await previewAndSign(h);
+  h.gate.submit = () => ({ success: true });
+  await submitBoundWithdrawal(h.deps(), submit);
+
+  let pauseReplay!: () => void;
+  const paused = new Promise<void>((resolve) => { pauseReplay = resolve; });
+  let resumeReplay!: () => void;
+  const resume = new Promise<void>((resolve) => { resumeReplay = resolve; });
+  const deps: WithdrawFlowDeps = {
+    ...h.deps(),
+    platform: async <T>(path: string, options?: BrokerRequestOptions) => {
+      pauseReplay();
+      await resume;
+      return h.gate.platform<T>(path, options);
+    },
+  };
+  const denied = assert.rejects(submitBoundWithdrawal(deps, submit), code('withdraw_binding_expired'));
+  await paused;
+  try {
+    await submitBoundWithdrawal(h.deps(), submit);
+    assert.equal(h.store.rows[0]?.lastSendAt, T0);
+  } finally {
+    resumeReplay();
+  }
+  await denied;
+  assert.equal(h.gate.count('withdraw/submit'), 2);
+  assert.equal(h.store.rows[0]?.state, 'unconfirmed');
+});
+
+test('a first send still live after the Broker clock sync is dispatched with a store-clock budget', async () => {
   const h = harness();
   const { bound, submit } = await previewAndSign(h);
   h.advance(bound.expiresAt - 1_000 - h.at());
@@ -1248,7 +1350,7 @@ test('a first send still live after the Broker clock sync is dispatched with the
     fetch: async (url) => {
       fetched.push(url);
       if (url.endsWith('/api/v4/prediction/time')) {
-        h.advance(999);
+        h.advance(900);
         return { ok: true, status: 200, text: async () => JSON.stringify({ server_time: h.at() }) };
       }
       return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { success: true, event_id: 'event-ok' } }) };
@@ -1264,7 +1366,7 @@ test('a first send still live after the Broker clock sync is dispatched with the
   });
   assert.equal((await submitBoundWithdrawal(deps(), submit)).event_id, 'event-ok');
   assert.equal(fetched.length, 2);
-  assert.equal(seen[0]?.dispatchDeadline?.at, bound.expiresAt);
+  assert.equal(typeof seen[0]?.dispatchBudget, 'function');
 });
 
 test('a standard domain field name nested at any depth is rejected, even as a struct of agreeing terms', async () => {
@@ -1353,10 +1455,15 @@ test('the Prisma send claim locks the row, then compares and stamps with one pos
   assert.match(body, /const at = Prisma\.sql`sample\."at"`/);
   for (const use of [
     /"updatedAt" = \$\{at\}/, /"lastSendAt" = \$\{at\}/, /"submittedAt" = \$\{at\}/,
-    /"bindingExpiresAt" > \$\{at\}/, /"lastSendAt" <= \$\{at\} - /,
+    /"bindingExpiresAt" > \$\{at\}/, /COALESCE\("lastSendAt", "submittedAt"\) <= \$\{at\} - /,
   ]) {
     assert.match(body, use);
   }
   // No other UPDATE reaches the clock-guarded columns outside that statement.
   assert.equal(body.match(/UPDATE "GateWithdrawalAttempt"/g)?.length, 1);
+  assert.match(body, /RETURNING "GateWithdrawalAttempt"\.\*, "GateWithdrawalAttempt"\.xmin::text AS "sendClaim"/);
+  const dispatch = code.slice(code.indexOf('async sendDispatchBudget'), code.indexOf('async findActive'));
+  assert.match(dispatch, /"activeUserId" = \$\{id\}/);
+  assert.match(dispatch, /"state" IN \('submitted', 'unconfirmed'\) AND "eventId" IS NULL/);
+  assert.match(dispatch, /xmin::text = \$\{claim\}\s+FOR UPDATE[\s\S]+DB_WALL_CLOCK_SAMPLE/);
 });

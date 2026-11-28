@@ -64,8 +64,8 @@ async function userId(authId: string) {
 const DB_WALL_CLOCK_SAMPLE = Prisma.sql`SELECT date_trunc('milliseconds', clock_timestamp() AT TIME ZONE 'UTC') AS "at"`;
 
 /**
- * Compare-and-set whose clock conditions (`claimSend`, `quietFor`) are
- * evaluated against the database clock at the write. Only `state` and
+ * Compare-and-set whose clock conditions are evaluated against the database
+ * clock at the write. Only `state` and
  * `signatureHash` may be patched here; send times come from the same clock.
  *
  * One transaction: lock the row (`SELECT ... FOR UPDATE`), then sample the
@@ -77,8 +77,8 @@ const DB_WALL_CLOCK_SAMPLE = Prisma.sql`SELECT date_trunc('milliseconds', clock_
 async function clockGuardedUpdate(
   id: bigint, attemptId: string, from: WithdrawAttemptState[], patch: Partial<WithdrawAttemptRecord>,
   guard: WithdrawTransitionGuard, terminal: boolean,
-): Promise<boolean> {
-  if (!from.length) return false;
+): Promise<WithdrawAttemptRecord | null> {
+  if (!from.length) return null;
   if (Object.keys(patch).some((key) => key !== 'state' && key !== 'signatureHash')) {
     throw new Error('Unsupported clock-guarded withdrawal attempt patch');
   }
@@ -102,22 +102,29 @@ async function clockGuardedUpdate(
   if (guard.claimSend === 'first') conditions.push(Prisma.sql`"submittedAt" IS NULL`);
   if (guard.quietFor !== undefined) {
     const ms = Math.max(0, Math.ceil(guard.quietFor));
-    conditions.push(Prisma.sql`("lastSendAt" IS NULL OR "lastSendAt" <= ${at} - (${ms}::double precision * INTERVAL '1 millisecond'))`);
+    conditions.push(Prisma.sql`(COALESCE("lastSendAt", "submittedAt") IS NULL OR COALESCE("lastSendAt", "submittedAt") <= ${at} - (${ms}::double precision * INTERVAL '1 millisecond'))`);
+  }
+  if (guard.bindingQuietFor !== undefined) {
+    const ms = guard.bindingQuietFor;
+    conditions.push(Prisma.sql`("submittedAt" IS NULL OR "bindingExpiresAt" IS NULL OR "bindingExpiresAt" <= ${at} - (${ms}::double precision * INTERVAL '1 millisecond'))`);
   }
   return prisma.$transaction(async (tx) => {
     // 1. Lock the row first, so the clock is sampled only after any lock wait.
     const locked = await tx.$queryRaw<Array<{ id: string }>>`
       SELECT "id" FROM "GateWithdrawalAttempt" WHERE "id" = ${attemptId} AND "userId" = ${id} FOR UPDATE`;
-    if (!locked.length) return false;
+    if (!locked.length) return null;
     // 2 + 3. Sample the wall clock once (a one-row CTE, evaluated once since
     // clock_timestamp() is volatile) and compare-and-stamp with it. The row
     // is already locked by this transaction, so this statement cannot wait.
-    const count = await tx.$executeRaw`
+    const [updated] = await tx.$queryRaw<Array<Row & { sendClaim: string }>>`
       WITH sample AS (${DB_WALL_CLOCK_SAMPLE})
       UPDATE "GateWithdrawalAttempt" SET ${Prisma.join(sets)}
       FROM sample
-      WHERE ${Prisma.join(conditions, ' AND ')}`;
-    return count > 0;
+      WHERE ${Prisma.join(conditions, ' AND ')}
+      RETURNING "GateWithdrawalAttempt".*, "GateWithdrawalAttempt".xmin::text AS "sendClaim"`;
+    if (!updated) return null;
+    // A row version distinguishes even two replays claimed in the same millisecond.
+    return { ...record(updated), sendClaim: updated.sendClaim };
   });
 }
 
@@ -127,6 +134,25 @@ async function clockGuardedUpdate(
  * server instances; state changes are compare-and-set.
  */
 export const gateWithdrawAttemptStore: WithdrawAttemptStore = {
+  async readClock() {
+    const [sample] = await prisma.$queryRaw<Array<{ at: Date }>>(DB_WALL_CLOCK_SAMPLE);
+    return sample.at.getTime();
+  },
+  async sendDispatchBudget(authId, attemptId, claim, dispatchWindow) {
+    const id = await userId(authId);
+    return prisma.$transaction(async (tx) => {
+      const [locked] = await tx.$queryRaw<Array<{ bindingExpiresAt: Date | null; lastSendAt: Date | null }>>`
+        SELECT "bindingExpiresAt", "lastSendAt"
+        FROM "GateWithdrawalAttempt"
+        WHERE "id" = ${attemptId} AND "userId" = ${id} AND "activeUserId" = ${id}
+          AND "state" IN ('submitted', 'unconfirmed') AND "eventId" IS NULL
+          AND xmin::text = ${claim}
+        FOR UPDATE`;
+      if (!locked?.bindingExpiresAt || !locked.lastSendAt) return null;
+      const [sample] = await tx.$queryRaw<Array<{ at: Date }>>(DB_WALL_CLOCK_SAMPLE);
+      return Math.min(locked.bindingExpiresAt.getTime(), locked.lastSendAt.getTime() + dispatchWindow) - sample.at.getTime();
+    });
+  },
   async findActive(authId) {
     const row = await prisma.gateWithdrawalAttempt.findFirst({ where: { activeUserId: await userId(authId) } });
     return row ? record(row) : null;
@@ -156,12 +182,11 @@ export const gateWithdrawAttemptStore: WithdrawAttemptStore = {
   async transition(authId, attemptId, from, patch, guard) {
     const id = await userId(authId);
     const terminal = patch.state !== undefined && isTerminalWithdrawState(patch.state);
-    if (guard?.claimSend !== undefined || guard?.quietFor !== undefined) {
+    if (guard?.claimSend !== undefined || guard?.quietFor !== undefined || guard?.bindingQuietFor !== undefined) {
       // Clock-guarded: lock the row, then compare and stamp with one
       // post-lock database wall-clock sample, so a late write can neither
       // start a send after the binding expired nor backdate the send it records.
-      const updated = await clockGuardedUpdate(id, attemptId, from, patch, guard, terminal);
-      if (!updated) return null;
+      return clockGuardedUpdate(id, attemptId, from, patch, guard, terminal);
     } else {
       const updated = await prisma.gateWithdrawalAttempt.updateMany({
         where: {
