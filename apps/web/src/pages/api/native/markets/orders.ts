@@ -1,44 +1,22 @@
-import { GateAccountGatewayError, gateAccountRequest } from '@src/lib/gate/accountGateway';
+import { type PlaceOrderAccept, mapGateError, parseAccountProduct, parseGateOrder, summarizeOrderAccept } from '@backspace/markets/server';
+import { gateAccountRequest, gateDeviceType, sendGateAccountError } from '@src/lib/gate/brokerAccount';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
 
 const handler = createHandler();
 handler.use(requireAuthMiddleware).post(async (req, res) => {
-  const {
-    tokenId, side, price, size, totalCost, orderType, orderMode, clientOrderId,
-  } = req.body ?? {};
-  if (!tokenId || !['BUY', 'SELL'].includes(side) || !clientOrderId) {
-    return res.status(400).json({ error: 'Invalid order.' });
-  }
+  res.setHeader('Cache-Control', 'private, no-store');
+  const input = req.body ?? {};
+  const parsed = parseGateOrder(input);
+  if ('error' in parsed) return res.status(400).json({ error: parsed.error });
+  const product = parseAccountProduct(input.product ?? req.query.product);
   try {
-    const result = await gateAccountRequest<{ order_id?: string; status?: string }>(
-      req.authId,
-      '/api/v4/prediction/orders',
-      {
-        method: 'POST',
-        body: compact({
-          token_id: tokenId,
-          side,
-          price,
-          size,
-          total_cost: totalCost,
-          order_type: orderType,
-          order_mode: orderMode,
-          client_order_id: clientOrderId,
-        }),
-      },
-    );
-    return res.status(200).json({ orderId: result.order_id ?? '', status: result.status ?? 'PROCESSING' });
+    const result = await gateAccountRequest<PlaceOrderAccept>(req.authId, product, 'orders', {
+      method: 'POST', body: parsed.order, deviceType: gateDeviceType(req.headers),
+    });
+    return res.status(200).json(summarizeOrderAccept(product, result, parsed.order));
   } catch (error) {
-    if (error instanceof GateAccountGatewayError) {
-      return res.status(error.status).json({ error: error.message });
-    }
-    throw error;
+    sendGateAccountError(res, mapGateError(error));
+    return undefined;
   }
 });
-
-function compact<T extends Record<string, unknown>>(value: T) {
-  return Object.fromEntries(
-    Object.entries(value).filter(([, item]) => item !== undefined && item !== null && item !== ''),
-  );
-}
 export default handler;
