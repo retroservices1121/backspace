@@ -11,6 +11,7 @@ import { test } from 'node:test';
 import { secp256k1 } from '@noble/curves/secp256k1';
 
 import {
+  BROKER_REQUEST_TIMEOUT_MS,
   bindWithdrawSignData,
   buildWithdrawConfirmation,
   bytesToHex,
@@ -163,6 +164,12 @@ test('sign token authenticates the attempt, terms, Gate timestamp, typed-data di
 class MemoryAttempts implements WithdrawAttemptStore {
   rows: Array<WithdrawAttemptRecord & { authId: string; active: boolean }> = [];
 
+  /** The store's own clock at the write (the harness clock; the database clock in Prisma). */
+  clock: () => number = () => { throw new Error('MemoryAttempts clock not set'); };
+
+  /** Runs just before a clock-guarded compare-and-set evaluates (a slow write), once armed. */
+  beforeClockedWrite: () => void = () => undefined;
+
   async findActive(authId: string) {
     const row = this.rows.find((item) => item.authId === authId && item.active);
     return row ? this.strip(row) : null;
@@ -177,11 +184,19 @@ class MemoryAttempts implements WithdrawAttemptStore {
   }
 
   async transition(authId: string, id: string, from: WithdrawAttemptState[], patch: Partial<WithdrawAttemptRecord>, guard?: WithdrawTransitionGuard) {
+    if (guard?.claimSend !== undefined || guard?.quietFor !== undefined) {
+      this.beforeClockedWrite();
+      if (guard.claimSend !== undefined) assert.ok(!('lastSendAt' in patch) && !('submittedAt' in patch), 'send times come from the store clock');
+    }
+    const at = this.clock();
     const row = this.rows.find((item) => item.id === id && item.authId === authId && item.active);
     if (!row || !from.includes(row.state) || (guard?.noEvent && row.eventId !== null)) return null;
-    if (guard?.liveAt !== undefined && (row.bindingExpiresAt === null || row.bindingExpiresAt <= guard.liveAt)) return null;
-    if (guard?.quietSince !== undefined && row.lastSendAt !== null && row.lastSendAt > guard.quietSince) return null;
+    if (guard?.claimSend !== undefined && (row.bindingExpiresAt === null || row.bindingExpiresAt <= at)) return null;
+    if (guard?.claimSend === 'first' && row.submittedAt !== null) return null;
+    if (guard?.quietFor !== undefined && row.lastSendAt !== null && row.lastSendAt > at - guard.quietFor) return null;
     Object.assign(row, patch);
+    if (guard?.claimSend !== undefined) row.lastSendAt = at;
+    if (guard?.claimSend === 'first') row.submittedAt = at;
     if (isTerminalWithdrawState(row.state)) row.active = false;
     return this.strip(row);
   }
@@ -239,6 +254,7 @@ function harness(authId = 'user-a') {
   const deps = (): WithdrawFlowDeps => ({
     authId, walletAddress: WALLET, secret: SECRET, store, platform: gate.platform, now: () => now, newId: () => `attempt-${++ids}`,
   });
+  store.clock = () => now;
   return { store, gate, deps, advance: (ms: number) => { now += ms; }, at: () => now };
 }
 
@@ -622,6 +638,7 @@ test('discard never closes an attempt that gained a Gate event id after it was c
   }
   const h = harness();
   const store = new LateEventStore();
+  store.clock = h.at;
   const deps = (): WithdrawFlowDeps => ({ ...h.deps(), store });
   const preview = await startWithdrawPreview(deps(), terms());
   const input = { attemptId: preview.attemptId, confirm: true, confirmation: preview.confirmation, previewToken: preview.previewToken };
@@ -711,6 +728,7 @@ class SlowReadAttempts extends MemoryAttempts {
 function slowHarness() {
   const h = harness();
   const store = new SlowReadAttempts();
+  store.clock = h.at;
   store.onRead = h.advance;
   const deps = (): WithdrawFlowDeps => ({ ...h.deps(), store });
   return { ...h, store, deps };
@@ -760,6 +778,117 @@ test('a first send admitted just before expiry but claimed after it stays unsent
   assert.equal(record.state, 'expired');
 });
 
+/** A store whose clock-guarded writes (send claims, quiet checks) take `writeDelay` ms, and may stall after a claim. */
+class SlowWriteAttempts extends MemoryAttempts {
+  writeDelay = 0;
+
+  afterClaimDelay = 0;
+
+  onDelay: (ms: number) => void = () => undefined;
+
+  constructor() {
+    super();
+    this.beforeClockedWrite = () => {
+      if (!this.writeDelay) return;
+      this.onDelay(this.writeDelay);
+      this.writeDelay = 0;
+    };
+  }
+
+  async transition(authId: string, id: string, from: WithdrawAttemptState[], patch: Partial<WithdrawAttemptRecord>, guard?: WithdrawTransitionGuard) {
+    const result = await super.transition(authId, id, from, patch, guard);
+    if (result && guard?.claimSend && this.afterClaimDelay) {
+      // e.g. the read-back after the UPDATE is slow, before the Broker call starts.
+      this.onDelay(this.afterClaimDelay);
+      this.afterClaimDelay = 0;
+    }
+    return result;
+  }
+}
+
+function slowWriteHarness() {
+  const h = harness();
+  const store = new SlowWriteAttempts();
+  store.clock = h.at;
+  store.onDelay = h.advance;
+  const deps = (): WithdrawFlowDeps => ({ ...h.deps(), store });
+  return { ...h, store, deps };
+}
+
+test('a first send whose claim write lands after expiry is not claimed, never reaches Gate and stays unsent', async () => {
+  const h = slowWriteHarness();
+  const { bound, submit } = await signWith(h.deps);
+  // Every handler check passes 1 ms before expiry; the claim UPDATE itself is slow.
+  h.advance(bound.expiresAt - 1 - h.at());
+  h.store.writeDelay = 5;
+  await assert.rejects(submitBoundWithdrawal(h.deps(), submit), code('withdraw_binding_expired'));
+  assert.equal(h.gate.count('withdraw/submit'), 0);
+  const record = h.store.rows[0]!;
+  assert.equal(record.state, 'signed');
+  assert.equal(record.submittedAt, null);
+  assert.equal(record.lastSendAt, null);
+  assert.equal(record.signatureHash, null);
+});
+
+test('a replay whose claim write lands after expiry is not claimed and keeps the earlier send marker', async () => {
+  const h = slowWriteHarness();
+  const { bound, submit } = await signWith(h.deps);
+  h.gate.submit = () => { throw new Error('socket hang up'); };
+  await assert.rejects(submitBoundWithdrawal(h.deps(), submit), code('gate_unavailable'));
+  assert.equal(h.store.rows[0]!.lastSendAt, T0);
+
+  h.advance(bound.expiresAt - 1 - h.at());
+  h.store.writeDelay = WITHDRAW_SEND_SETTLE_MS + 1_000;
+  h.gate.submit = () => { throw new Error('replay must not be sent'); };
+  await assert.rejects(submitBoundWithdrawal(h.deps(), submit), code('withdraw_binding_expired'));
+  assert.equal(h.gate.count('withdraw/submit'), 1);
+  const after = h.store.rows[0]!;
+  assert.equal(after.state, 'unconfirmed');
+  assert.equal(after.lastSendAt, T0);
+  assert.equal(after.submittedAt, T0);
+});
+
+test('a slow claim write that still lands before expiry records the write time, so discard waits for that send', async () => {
+  const h = slowWriteHarness();
+  const { bound, submit } = await signWith(h.deps);
+  const admittedAt = bound.expiresAt - 3_000;
+  h.advance(admittedAt - h.at());
+  h.store.writeDelay = 2_000;
+  let answer: (value: unknown) => void = () => undefined;
+  h.gate.submit = () => new Promise((resolve) => { answer = resolve; });
+  const sending = submitBoundWithdrawal(h.deps(), submit);
+  while (h.gate.count('withdraw/submit') < 1) await new Promise((resolve) => setImmediate(resolve));
+  const claimed = h.store.rows[0]!;
+  assert.equal(claimed.state, 'submitted');
+  assert.equal(claimed.lastSendAt, admittedAt + 2_000);
+  assert.equal(claimed.submittedAt, admittedAt + 2_000);
+
+  // Past the settle window measured from admission, but not from the write: still in flight.
+  h.advance(WITHDRAW_SEND_SETTLE_MS - 1_000);
+  const view = await withdrawActivity(h.deps());
+  assert.equal(view.attempt?.state, 'submitted');
+  assert.equal(view.attempt?.discardable, false);
+  await assert.rejects(discardWithdrawAttempt(h.deps(), { attemptId: 'attempt-1' }), code('withdraw_not_discardable'));
+  // The write-time quiet check refuses too.
+  assert.equal(await h.store.transition('user-a', 'attempt-1', ['submitted'], { state: 'discarded' }, { noEvent: true, quietFor: WITHDRAW_SEND_SETTLE_MS }), null);
+
+  answer({ success: true, event_id: 'event-slow' });
+  assert.equal((await sending).event_id, 'event-slow');
+});
+
+test('a claimed send held up before dispatch past its budget is not sent and stays replay-safe', async () => {
+  const h = slowWriteHarness();
+  const { submit } = await signWith(h.deps);
+  h.store.afterClaimDelay = WITHDRAW_SEND_SETTLE_MS - BROKER_REQUEST_TIMEOUT_MS;
+  await assert.rejects(submitBoundWithdrawal(h.deps(), submit), code('withdraw_binding_expired'));
+  assert.equal(h.gate.count('withdraw/submit'), 0);
+  const record = h.store.rows[0]!;
+  // Claimed, so it is treated as possibly sent: unconfirmed, never discardable before it settles.
+  assert.equal(record.state, 'unconfirmed');
+  assert.equal(record.lastSendAt, T0);
+  assert.equal((await withdrawActivity(h.deps())).attempt?.discardable, false);
+});
+
 test('a claimed replay keeps discard blocked until its send settles, and its late success still stores the event id', async () => {
   const h = harness();
   const { bound, submit } = await previewAndSign(h);
@@ -803,6 +932,7 @@ test('the discard compare-and-set refuses while the latest claimed send is withi
   }
   const h = harness();
   const store = new LateSendStore();
+  store.clock = h.at;
   store.sendAt = () => h.at() - 1;
   const deps = (): WithdrawFlowDeps => ({ ...h.deps(), store });
   const { submit } = await signWith(deps);
@@ -958,6 +1088,85 @@ test('a declared domain that hashes leaves which are neither standard domain fie
     { version: '1', salt: `0x${'00'.repeat(32)}`, meta: { fee: '1000000', ts: GATE_TS } },
     { DomainMeta: [{ name: 'fee', type: 'uint256' }, { name: 'ts', type: 'uint256' }] },
   )), true);
+});
+
+/** Typed data whose declared EIP712Domain is exactly `fields` (standard ones included). */
+function withDomainFields(reviewed: WithdrawConfirmation, fields: Array<{ name: string; type: string }>, values: Record<string, unknown>, more: Record<string, Array<{ name: string; type: string }>> = {}): Eip712TypedData {
+  const base = withdrawTypedData(reviewed);
+  const { name: _name, ...domain } = base.domain as Record<string, unknown>;
+  return { ...base, types: { EIP712Domain: fields, ...base.types, ...more }, domain: { ...domain, ...values } as Eip712TypedData['domain'] };
+}
+
+const CHAIN_AND_VAULT = [{ name: 'chainId', type: 'uint256' }, { name: 'verifyingContract', type: 'address' }];
+
+test('a declared domain is checked by its type graph: standard names only as canonical scalars, no arrays, no unknown containers', () => {
+  const reviewed = terms();
+  const check = (data: Eip712TypedData) => matchesWithdrawTypedData(data, reviewed, NETWORK)
+    && matchesWithdrawTypedDataExtras(data, reviewed, NETWORK, GATE_TS);
+  const hashes = (data: Eip712TypedData) => { assert.match(bytesToHex(hashTypedData(data)), /^0x[0-9a-f]{64}$/); };
+
+  // `uint256[] name` is not the standard `string name`, even though its leaves are named `name`.
+  const arrayName = withDomainFields(reviewed, [{ name: 'name', type: 'uint256[]' }, ...CHAIN_AND_VAULT], { name: ['1', '2'] });
+  hashes(arrayName);
+  assert.equal(check(arrayName), false);
+  assert.equal(check(withDomainFields(reviewed, [{ name: 'name', type: 'uint256[]' }, ...CHAIN_AND_VAULT], { name: [] })), false);
+  // Standard names with a non-canonical scalar type or as a struct.
+  assert.equal(check(withDomainFields(reviewed, [{ name: 'name', type: 'bytes32' }, ...CHAIN_AND_VAULT], { name: `0x${'00'.repeat(32)}` })), false);
+  assert.equal(check(withDomainFields(reviewed, [{ name: 'salt', type: 'uint256' }, ...CHAIN_AND_VAULT], { salt: '1' })), false);
+  assert.equal(check(withDomainFields(
+    reviewed, [{ name: 'version', type: 'Version' }, ...CHAIN_AND_VAULT], { version: { fee: '1000000' } }, { Version: [{ name: 'fee', type: 'uint256' }] },
+  )), false);
+
+  // An empty unknown array emits no leaves but is still hashed: rejected.
+  const emptyArray = withDomain(reviewed, [{ name: 'unknownTerms', type: 'uint256[]' }], { unknownTerms: [] });
+  hashes(emptyArray);
+  assert.equal(check(emptyArray), false);
+  // An empty unknown struct likewise.
+  const emptyStruct = withDomain(reviewed, [{ name: 'extra', type: 'Empty' }], { extra: {} }, { Empty: [] });
+  hashes(emptyStruct);
+  assert.equal(check(emptyStruct), false);
+  // An array of recognized-term structs is still an array.
+  assert.equal(check(withDomain(
+    reviewed, [{ name: 'metas', type: 'DomainMeta[]' }], { metas: [] }, { DomainMeta: [{ name: 'fee', type: 'uint256' }] },
+  )), false);
+
+  // DomainMeta { fee, ts } scalars still pass when they agree and fail when they disagree.
+  const meta = (value: Record<string, unknown>) => withDomain(
+    reviewed, [{ name: 'meta', type: 'DomainMeta' }], { meta: value },
+    { DomainMeta: [{ name: 'fee', type: 'uint256' }, { name: 'ts', type: 'uint256' }] },
+  );
+  assert.equal(check(meta({ fee: '1000000', ts: GATE_TS })), true);
+  assert.equal(check(meta({ fee: '2000000', ts: GATE_TS })), false);
+  assert.equal(check(meta({ fee: '1000000', ts: GATE_TS + 1 })), false);
+  // The canonical standard layout still passes.
+  assert.equal(check(withDomainFields(
+    reviewed, [{ name: 'name', type: 'string' }, { name: 'version', type: 'string' }, ...CHAIN_AND_VAULT, { name: 'salt', type: 'bytes32' }],
+    { name: 'Vault', version: '1', salt: `0x${'00'.repeat(32)}` },
+  )), true);
+});
+
+test('sign_data is refused (no sign token) for a declared domain with `uint256[] name` or an empty unknown array', async () => {
+  for (const data of [
+    withDomainFields(terms(), [{ name: 'name', type: 'uint256[]' }, ...CHAIN_AND_VAULT], { name: ['1'] }),
+    withDomain(terms(), [{ name: 'unknownTerms', type: 'uint256[]' }], { unknownTerms: [] }),
+  ]) {
+    const h = harness();
+    const platform = h.gate.platform;
+    const deps = (): WithdrawFlowDeps => ({
+      ...h.deps(),
+      platform: async <T>(path: string, options?: BrokerRequestOptions) => (path === 'withdraw/sign_data'
+        ? { data: `0x${Buffer.from(JSON.stringify(data), 'utf8').toString('hex')}`, timestamp: GATE_TS } as T
+        : platform<T>(path, options)),
+    });
+    const preview = await startWithdrawPreview(deps(), terms());
+    await assert.rejects(bindWithdrawSignData(deps(), NETWORK, terms(), {
+      attemptId: preview.attemptId, confirm: true, confirmation: preview.confirmation, previewToken: preview.previewToken,
+    }), code('gate_withdraw_terms_mismatch'));
+    const record = await h.store.findActive('user-a');
+    assert.equal(record?.state, 'previewed');
+    assert.equal(record?.typedDataHash, null);
+    assert.equal(record?.bindingExpiresAt, null);
+  }
 });
 
 test('sign_data is refused (no sign token) when a domain fee struct hides a mismatched value', async () => {

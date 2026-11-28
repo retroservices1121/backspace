@@ -688,7 +688,42 @@ const ONCE_TERMS = ['maxperwithdrawal', 'once', 'oncelimit', 'maxwithdraw', 'max
 const DAY_TERMS = ['maxperday', 'day', 'daylimit', 'dailylimit'];
 const TIME_TERMS = ['timestamp', 'ts', 'time'];
 const RECOGNIZED_TERMS = [...FEE_TERMS, ...MIN_TERMS, ...ONCE_TERMS, ...DAY_TERMS, ...TIME_TERMS];
-const STANDARD_DOMAIN_FIELDS = ['name', 'version', 'chainId', 'verifyingContract', 'salt'];
+/** The EIP-712 standard domain fields, each only as a top-level scalar of its canonical type. */
+const STANDARD_DOMAIN_TYPES: Record<string, (type: string) => boolean> = {
+  name: (type) => type === 'string',
+  version: (type) => type === 'string',
+  chainId: (type) => /^uint\d*$/.test(type),
+  verifyingContract: (type) => type === 'address',
+  salt: (type) => type === 'bytes32',
+};
+
+/**
+ * Whether a declared EIP712Domain's type graph (not just the values it
+ * currently holds) is one we can check. Every field at every depth must be
+ * a top-level standard domain field with its canonical scalar type, a
+ * recognized term scalar, or a non-empty, non-array struct whose fields are
+ * recursively recognized term scalars or such structs. Arrays are never
+ * allowed, so an empty array or struct cannot hide an unchecked layout.
+ */
+function supportedDeclaredDomainLayout(data: Eip712TypedData): boolean {
+  const supported = (typeName: string, depth: number, path: string[]): boolean => {
+    const fields = data.types[typeName];
+    if (!Array.isArray(fields) || depth > 16 || path.includes(typeName)) return false;
+    if (depth > 0 && fields.length === 0) return false;
+    if (new Set(fields.map((field) => field && field.name)).size !== fields.length) return false;
+    return fields.every((field) => {
+      if (!field || typeof field.name !== 'string' || typeof field.type !== 'string') return false;
+      const { name, type } = field;
+      if (type.includes('[')) return false;
+      if (depth === 0 && Object.prototype.hasOwnProperty.call(STANDARD_DOMAIN_TYPES, name)) {
+        return !data.types[type] && STANDARD_DOMAIN_TYPES[name]!(type);
+      }
+      if (data.types[type]) return !RECOGNIZED_TERMS.includes(termKey(name)) && supported(type, depth + 1, [...path, typeName]);
+      return RECOGNIZED_TERMS.includes(termKey(name));
+    });
+  };
+  return supported('EIP712Domain', 0, []);
+}
 
 /**
  * Gate's typed-data schema is not fully published. When it does carry a fee,
@@ -699,10 +734,11 @@ const STANDARD_DOMAIN_FIELDS = ['name', 'version', 'chainId', 'verifyingContract
  * domain fields are hashed, and none of them carry these terms.
  *
  * Shapes that cannot be checked are rejected: a field named as one of these
- * terms must be a scalar (never a struct or array), and a declared domain
- * may only hash the standard domain fields at its top level plus recognized
- * term scalars (at any depth). A declared domain whose values do not fit its
- * types is rejected too. Unknown message fields are allowed: Gate's message
+ * terms must be a scalar (never a struct or array), and a declared domain's
+ * type graph may only hold the standard domain fields as top-level scalars
+ * of their canonical types, recognized term scalars, and non-empty structs
+ * of those terms (never arrays). A declared domain whose values do not fit
+ * its types is rejected too. Unknown message fields are allowed: Gate's message
  * layout is unpublished, and the reviewed terms are checked separately.
  */
 export function matchesWithdrawTypedDataExtras(
@@ -716,11 +752,9 @@ export function matchesWithdrawTypedDataExtras(
   const leaves = [...message.leaves];
   const containers = [...message.containers];
   if (data.types.EIP712Domain) {
+    if (!supportedDeclaredDomainLayout(data)) return false;
     const domain = walkTypedData(data, 'EIP712Domain', data.domain);
     if (!domain) return false;
-    const checkable = domain.leaves.every(({ name, depth }) => RECOGNIZED_TERMS.includes(termKey(name))
-      || (depth === 1 && STANDARD_DOMAIN_FIELDS.includes(name)));
-    if (!checkable) return false;
     leaves.push(...domain.leaves);
     containers.push(...domain.containers);
   }

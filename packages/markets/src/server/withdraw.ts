@@ -93,13 +93,23 @@ export interface WithdrawAttemptStore {
   ): Promise<WithdrawAttemptRecord | null>;
 }
 
+/**
+ * Conditions a transition re-checks at the moment of its write. Clock-based
+ * conditions use the store's own clock at the write (the database clock for
+ * the Prisma store), never a time sampled by the caller before earlier awaits.
+ */
 export type WithdrawTransitionGuard = {
   /** Still has no Gate event id. */
   noEvent?: boolean;
-  /** Epoch ms: the sign binding is still live then (`bindingExpiresAt > liveAt`). Used when claiming a send. */
-  liveAt?: number;
-  /** Epoch ms: no send was claimed after it (`lastSendAt` is null or `<= quietSince`). */
-  quietSince?: number;
+  /**
+   * Claim a send: the sign binding must still be live at the write
+   * (`bindingExpiresAt > writeTime`), and the same write records
+   * `lastSendAt = writeTime` (and `submittedAt = writeTime` for a first send).
+   * Callers must not put `lastSendAt` or `submittedAt` in the patch.
+   */
+  claimSend?: 'first' | 'replay';
+  /** Ms: no send was claimed within this long before the write (`lastSendAt` is null or `<= writeTime - quietFor`). */
+  quietFor?: number;
 };
 
 export type WithdrawPlatform = <T>(path: string, options?: BrokerRequestOptions) => Promise<T>;
@@ -174,6 +184,12 @@ const MATCH_SKEW_MS = 5 * 1000;
  * was lost (crash or timeout) and is treated as unconfirmed.
  */
 export const WITHDRAW_SEND_SETTLE_MS = BROKER_REQUEST_TIMEOUT_MS + 10 * 1000;
+/**
+ * Longest a claimed send may wait before its Broker call starts. The Broker
+ * call is bounded by BROKER_REQUEST_TIMEOUT_MS, so a send dispatched within
+ * this budget of its claim settles within WITHDRAW_SEND_SETTLE_MS of it.
+ */
+const WITHDRAW_SEND_DISPATCH_BUDGET_MS = WITHDRAW_SEND_SETTLE_MS - BROKER_REQUEST_TIMEOUT_MS;
 
 const withdrawPending = (activity: WithdrawActivity) => Object.assign(
   new GateAccountError(409, 'withdraw_pending', 'A withdrawal is already in progress. Wait for it to finish, or resume it.'),
@@ -346,7 +362,7 @@ async function reconcile(deps: WithdrawFlowDeps): Promise<Reconciled> {
     // never discardable from here.
     if (now - sentAt < WITHDRAW_SEND_SETTLE_MS) return { record, pending, discardable: false };
     const lost = await deps.store.transition(
-      deps.authId, record.id, ['submitted'], { state: 'unconfirmed' }, { noEvent: true, quietSince: now - WITHDRAW_SEND_SETTLE_MS },
+      deps.authId, record.id, ['submitted'], { state: 'unconfirmed' }, { noEvent: true, quietFor: WITHDRAW_SEND_SETTLE_MS },
     );
     if (!lost) return reconcile(deps);
     record = lost;
@@ -526,29 +542,40 @@ export async function submitBoundWithdrawal(deps: WithdrawFlowDeps, input: Withd
   // A replay (after a send whose outcome is unknown) first marks the attempt
   // unconfirmed, so a rejection racing in from an earlier send cannot fail it.
   //
-  // The claim re-checks the binding at claim time, not against the clock
-  // sampled when this request started: a request admitted just before expiry
-  // must not start a send after it, when discard may already treat the
-  // attempt as quiet. A successful claim records `lastSendAt`, so discard and
-  // reconcile treat this send as outstanding until it settles.
+  // The store claims the send in one compare-and-set that checks the binding
+  // against its own clock at the write and records that same write time as
+  // `lastSendAt` (and `submittedAt` on a first send). A request admitted just
+  // before expiry whose write lands after it claims nothing and sends
+  // nothing, and a slow write cannot backdate the settle window that discard
+  // and reconcile rely on. The check here is only a cheap early refusal.
   const first = record.state === 'signed' && record.submittedAt === null;
-  const claimAt = nowMs(deps);
-  if (record.bindingExpiresAt <= claimAt) throw bindingExpired();
-  const claim = { noEvent: true, liveAt: claimAt };
+  if (record.bindingExpiresAt <= nowMs(deps)) throw bindingExpired();
+  const claimStartedAt = nowMs(deps);
   const sending = first
     ? await deps.store.transition(deps.authId, record.id, ['signed'], {
-      state: 'submitted', signatureHash: sigHash, submittedAt: claimAt, lastSendAt: claimAt,
-    }, claim)
+      state: 'submitted', signatureHash: sigHash,
+    }, { noEvent: true, claimSend: 'first' })
     : await deps.store.transition(deps.authId, record.id, ['submitted', 'unconfirmed'], {
-      state: 'unconfirmed', signatureHash: sigHash, lastSendAt: claimAt,
-    }, claim);
+      state: 'unconfirmed', signatureHash: sigHash,
+    }, { noEvent: true, claimSend: 'replay' });
   if (!sending) {
-    // Another request moved the attempt first (e.g. a concurrent first send): retry as a replay.
-    // The retry re-verifies the binding, so an expired one is refused there without a send.
-    if (first) return submitBoundWithdrawal(deps, input);
-    throw attemptClosed();
+    const current = await deps.store.findActive(deps.authId);
+    if (!current || current.id !== record.id) throw attemptClosed();
+    if (current.eventId) return { attemptId: current.id, success: true, event_id: current.eventId, state: current.state };
+    // Another request sent it first (a concurrent first send): retry once as a replay.
+    if (first && !(current.state === 'signed' && current.submittedAt === null)) return submitBoundWithdrawal(deps, input);
+    // Otherwise the binding had expired by the time of the write: nothing was claimed or sent.
+    throw bindingExpired();
   }
   const sentFrom: WithdrawAttemptState = first ? 'submitted' : 'unconfirmed';
+  // The claim is the start of this send's settle window. If this request was
+  // held up long enough after starting the claim that the Broker call could
+  // outlive that window, do not send: keep the attempt replayable instead.
+  const elapsed = nowMs(deps) - claimStartedAt;
+  if (elapsed >= WITHDRAW_SEND_DISPATCH_BUDGET_MS || (sending.bindingExpiresAt !== null && sending.bindingExpiresAt <= nowMs(deps))) {
+    await deps.store.transition(deps.authId, record.id, [sentFrom], { state: 'unconfirmed' }, { noEvent: true });
+    throw bindingExpired();
+  }
 
   let result: { success?: unknown; event_id?: unknown };
   try {
@@ -609,8 +636,9 @@ export async function discardWithdrawAttempt(deps: WithdrawFlowDeps, input: { at
   }
   // Never close an attempt that gained a Gate event id, or whose latest send
   // could still be outstanding, since it was checked.
-  const quietSince = nowMs(deps) - WITHDRAW_SEND_SETTLE_MS;
-  const closed = await deps.store.transition(deps.authId, record.id, [record.state], { state: 'discarded' }, { noEvent: true, quietSince });
+  const closed = await deps.store.transition(
+    deps.authId, record.id, [record.state], { state: 'discarded' }, { noEvent: true, quietFor: WITHDRAW_SEND_SETTLE_MS },
+  );
   if (!closed) throw withdrawPending(activity(await reconcile(deps), nowMs(deps)));
   return activity(await reconcile(deps), nowMs(deps));
 }

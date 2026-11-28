@@ -1,7 +1,9 @@
 import {
   type WithdrawAttemptRecord, type WithdrawAttemptState, type WithdrawAttemptStore, type WithdrawConfirmation,
+  type WithdrawTransitionGuard,
   GateAccountError, isTerminalWithdrawState,
 } from '@backspace/markets/server';
+import { Prisma } from '@prisma/client';
 import prisma from '@src/api2/prisma';
 
 type Row = NonNullable<Awaited<ReturnType<typeof prisma.gateWithdrawalAttempt.findFirst>>>;
@@ -51,6 +53,47 @@ async function userId(authId: string) {
   return user.id;
 }
 
+/** Columns are TIMESTAMP(3) holding UTC; compare and write the database clock in UTC. */
+const DB_NOW = Prisma.sql`(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')`;
+
+/**
+ * Compare-and-set whose clock conditions (`claimSend`, `quietFor`) are
+ * evaluated against the database clock at the write. Only `state` and
+ * `signatureHash` may be patched here; send times come from the same clock.
+ */
+async function clockGuardedUpdate(
+  id: bigint, attemptId: string, from: WithdrawAttemptState[], patch: Partial<WithdrawAttemptRecord>,
+  guard: WithdrawTransitionGuard, terminal: boolean,
+): Promise<boolean> {
+  if (!from.length) return false;
+  if (Object.keys(patch).some((key) => key !== 'state' && key !== 'signatureHash')) {
+    throw new Error('Unsupported clock-guarded withdrawal attempt patch');
+  }
+  const sets: Prisma.Sql[] = [Prisma.sql`"updatedAt" = ${DB_NOW}`];
+  if (patch.state !== undefined) sets.push(Prisma.sql`"state" = ${patch.state}`);
+  if (patch.signatureHash !== undefined) sets.push(Prisma.sql`"signatureHash" = ${patch.signatureHash}`);
+  if (terminal) sets.push(Prisma.sql`"activeUserId" = NULL`);
+  if (guard.claimSend !== undefined) sets.push(Prisma.sql`"lastSendAt" = ${DB_NOW}`);
+  if (guard.claimSend === 'first') sets.push(Prisma.sql`"submittedAt" = ${DB_NOW}`);
+
+  const conditions: Prisma.Sql[] = [
+    Prisma.sql`"id" = ${attemptId}`,
+    Prisma.sql`"userId" = ${id}`,
+    Prisma.sql`"activeUserId" = ${id}`,
+    Prisma.sql`"state" IN (${Prisma.join(from)})`,
+  ];
+  if (guard.noEvent) conditions.push(Prisma.sql`"eventId" IS NULL`);
+  if (guard.claimSend !== undefined) conditions.push(Prisma.sql`"bindingExpiresAt" > ${DB_NOW}`);
+  if (guard.claimSend === 'first') conditions.push(Prisma.sql`"submittedAt" IS NULL`);
+  if (guard.quietFor !== undefined) {
+    const ms = Math.max(0, Math.ceil(guard.quietFor));
+    conditions.push(Prisma.sql`("lastSendAt" IS NULL OR "lastSendAt" <= ${DB_NOW} - (${ms}::double precision * INTERVAL '1 millisecond'))`);
+  }
+  const count = await prisma.$executeRaw`
+    UPDATE "GateWithdrawalAttempt" SET ${Prisma.join(sets)} WHERE ${Prisma.join(conditions, ' AND ')}`;
+  return count > 0;
+}
+
 /**
  * Durable active withdrawal attempt per user. The unique activeUserId
  * column makes "one active attempt" hold across requests, tabs, devices and
@@ -86,18 +129,22 @@ export const gateWithdrawAttemptStore: WithdrawAttemptStore = {
   async transition(authId, attemptId, from, patch, guard) {
     const id = await userId(authId);
     const terminal = patch.state !== undefined && isTerminalWithdrawState(patch.state);
-    const updated = await prisma.gateWithdrawalAttempt.updateMany({
-      where: {
-        id: attemptId, userId: id, activeUserId: id, state: { in: from },
-        ...(guard?.noEvent ? { eventId: null } : {}),
-        // Claiming a send: the binding must still be live at claim time.
-        ...(guard?.liveAt !== undefined ? { bindingExpiresAt: { gt: new Date(guard.liveAt) } } : {}),
-        // No send may still be within its settle window.
-        ...(guard?.quietSince !== undefined ? { OR: [{ lastSendAt: null }, { lastSendAt: { lte: new Date(guard.quietSince) } }] } : {}),
-      },
-      data: { ...columns(patch), ...(terminal ? { activeUserId: null } : {}) },
-    });
-    if (!updated.count) return null;
+    if (guard?.claimSend !== undefined || guard?.quietFor !== undefined) {
+      // Clock-guarded: compare and stamp with the database clock in the
+      // statement itself, so a late write can neither start a send after
+      // the binding expired nor backdate the send it records.
+      const updated = await clockGuardedUpdate(id, attemptId, from, patch, guard, terminal);
+      if (!updated) return null;
+    } else {
+      const updated = await prisma.gateWithdrawalAttempt.updateMany({
+        where: {
+          id: attemptId, userId: id, activeUserId: id, state: { in: from },
+          ...(guard?.noEvent ? { eventId: null } : {}),
+        },
+        data: { ...columns(patch), ...(terminal ? { activeUserId: null } : {}) },
+      });
+      if (!updated.count) return null;
+    }
     const row = await prisma.gateWithdrawalAttempt.findUnique({ where: { id: attemptId } });
     return row ? record(row) : null;
   },
