@@ -180,12 +180,6 @@ function lastSendStart(record: WithdrawAttemptRecord): number | null {
   return times.length ? Math.max(...times) : null;
 }
 /**
- * Clock skew tolerated between our first-submit time and Gate's row time
- * (also covers Gate reporting whole seconds). Anything older is a different,
- * earlier withdrawal and must never close this attempt.
- */
-const MATCH_SKEW_MS = 5 * 1000;
-/**
  * How long after a send may have started it can still be outstanding: the
  * Broker client's request deadline plus margin for the surrounding store
  * writes. A first send still `submitted` with no event id after this long
@@ -269,14 +263,14 @@ export async function readWithdrawHistory(platform: WithdrawPlatform): Promise<G
 }
 
 /**
- * A history row that is plausibly this submitted attempt: same asset, network
- * and amount, created at or after the first submit (within a few seconds of
- * skew). Rows without a usable timestamp, asset or network never match.
+ * A history candidate must match the terms and have a reported creation time
+ * at or after the first submit. Rounding the submit time down would admit
+ * earlier withdrawals reported in the same second.
  */
 export function matchesAttemptRow(row: GateWithdrawHistoryRow, record: WithdrawAttemptRecord): boolean {
   if (record.submittedAt === null || !idString(row.event_id)) return false;
   const time = historyTime(row);
-  if (time === null || time < record.submittedAt - MATCH_SKEW_MS) return false;
+  if (time === null || time < record.submittedAt) return false;
   const amount = typeof row.amount === 'string' ? row.amount : typeof row.token_amount === 'string' ? row.token_amount : null;
   if (!amount || !/^\d+(\.\d+)?$/.test(amount) || compareAmounts(amount, record.terms.amount) !== 0) return false;
   const asset = typeof row.asset === 'string' ? row.asset : typeof row.token_symbol === 'string' ? row.token_symbol : null;

@@ -559,8 +559,7 @@ test('an older completed withdrawal of the same amount never settles the current
   assert.equal(view.attempt?.replayable, true);
   assert.equal(h.store.rows[0]?.eventId, null);
 
-  // A row a second "before" the submit (Gate reports whole seconds) is still this one.
-  h.gate.history = [{ ...row, event_id: 'this-one', created_at: Math.floor(submittedAt / 1000) - 1 }];
+  h.gate.history = [{ ...row, event_id: 'this-one', created_at: submittedAt / 1000 }];
   h.gate.statuses['this-one'] = 20;
   assert.deepEqual(await withdrawActivity(h.deps()), { attempt: null, pending: null });
   assert.equal(h.store.rows[0]?.eventId, 'this-one');
@@ -1011,6 +1010,25 @@ test('the discard compare-and-set refuses while the latest claimed send is withi
   assert.deepEqual(await discardWithdrawAttempt(deps(), { attemptId: 'attempt-1' }), { attempt: null, pending: null });
 });
 
+test('a completed withdrawal visible before preview cannot settle a new submit with a lost response', async () => {
+  const h = harness();
+  h.gate.history = [{
+    event_id: 'older-unclaimed', status: 20, amount: '10', asset: 'USDT', network: 'base', created_at: T0 / 1000,
+  }];
+  const { submit } = await previewAndSign(h);
+  h.advance(2_000);
+  h.gate.submit = () => { throw new Error('socket hang up'); };
+  await assert.rejects(submitBoundWithdrawal(h.deps(), submit), code('gate_unavailable'));
+  assert.equal(h.store.rows[0]?.submittedAt, T0 + 2_000);
+
+  const activity = await withdrawActivity(h.deps());
+  assert.equal(activity.attempt?.attemptId, submit.attemptId);
+  assert.equal(activity.attempt?.state, 'unconfirmed');
+  assert.equal(h.store.rows[0]?.eventId, null);
+  assert.equal(h.store.rows[0]?.state, 'unconfirmed');
+  await assert.rejects(startWithdrawPreview(h.deps(), terms()), code('withdraw_pending'));
+});
+
 test('a lost submit keeps the active slot until history uniquely identifies its event', async () => {
   const h = harness();
   const first = await previewAndSign(h);
@@ -1021,11 +1039,11 @@ test('a lost submit keeps the active slot until history uniquely identifies its 
   assert.equal((await withdrawActivity(h.deps())).attempt, null);
   assert.equal(h.store.rows[0]?.state, 'succeeded');
 
-  h.advance(2_000);
   const second = await previewAndSign(h);
   h.gate.submit = () => { throw new Error('socket hang up'); };
   await assert.rejects(submitBoundWithdrawal(h.deps(), second.submit), code('gate_unavailable'));
-  assert.equal(h.store.rows[1]?.submittedAt, T0 + 2_000);
+  // Both sends share the same timestamp, so the first event must be excluded by ID.
+  assert.equal(h.store.rows[1]?.submittedAt, T0);
   const activity = await withdrawActivity(h.deps());
   assert.equal(activity.attempt?.attemptId, second.submit.attemptId);
   assert.equal(activity.attempt?.state, 'unconfirmed');
