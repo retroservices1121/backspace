@@ -18,6 +18,7 @@
 import { createHash, randomUUID } from 'crypto';
 
 import {
+  BROKER_REQUEST_TIMEOUT_MS,
   GateBrokerClient,
   isBrokerNotConfiguredError,
   isGateBrokerError,
@@ -49,8 +50,20 @@ export type GateAccountRecord = {
   registerPendingUntil?: Date | null;
 };
 
-/** In-flight marker committed with a reservation before users/register. */
+/**
+ * In-flight marker committed with a reservation before users/register.
+ * `token` identifies the one request that owns it; `until` bounds how long
+ * that request (and the window in which Gate may still apply it) can last.
+ */
 export type GateRegisterLease = { token: string; until: Date };
+
+/**
+ * Result of reserving: `inherited` is true when an earlier register for this
+ * address has finished without a settled outcome and its window is still
+ * open. Such a register may still land at Gate, so the new owner must not
+ * release the reservation on its own rejection.
+ */
+export type GateReserveResult = { inherited: boolean };
 
 export interface GateAccountStore {
   /** The user's mapping for a chain, if any. */
@@ -62,17 +75,28 @@ export interface GateAccountStore {
    * (`lease`) before Gate is contacted. Must be committed on its own, never
    * inside a transaction that also waits on Gate, and must refuse (not
    * overwrite) a different existing address; callers reconcile and release a
-   * confirmed-unregistered reservation first. Re-reserving the same address
-   * replaces the lease.
+   * confirmed-unregistered reservation first.
+   *
+   * Same address: while another request's token is held and its lease is
+   * still open at `now`, return null and change nothing (never replace an
+   * in-flight owner). Otherwise take ownership with `lease.token`, keeping
+   * the later of the existing and new `registerPendingUntil`.
    */
-  reserve?(authId: string, chain: GateWalletChain, address: string, lease: GateRegisterLease): Promise<void>;
-  /** Clear the in-flight marker once Gate's register outcome is known, if `token` still holds it. */
-  finishRegister?(authId: string, chain: GateWalletChain, address: string, token: string): Promise<void>;
+  reserve?(authId: string, chain: GateWalletChain, address: string, lease: GateRegisterLease, now: Date): Promise<GateReserveResult | null>;
   /**
-   * Release this address only when it is still an incomplete reservation with
-   * no register in flight at `now`. Returns whether it was released.
+   * The register owning `token` is no longer outstanding: clear the token if
+   * it still holds it. `settled` (Gate's outcome is known) also clears
+   * `registerPendingUntil`; otherwise the window stays open until it lapses.
    */
-  release?(authId: string, chain: GateWalletChain, address: string, now: Date): Promise<boolean>;
+  finishRegister?(authId: string, chain: GateWalletChain, address: string, token: string, settled: boolean): Promise<void>;
+  /**
+   * Release this address only while it is an incomplete reservation. Without
+   * `token`: only when no register window is open at `now`. With `token`:
+   * only when that token still owns the reservation (an owner releasing
+   * after Gate definitively rejected its own register). Returns whether it
+   * was released.
+   */
+  release?(authId: string, chain: GateWalletChain, address: string, now: Date, token?: string): Promise<boolean>;
   /** Insert or update the user's mapping for record.chain. */
   save(authId: string, record: GateAccountRecord): Promise<GateAccountRecord>;
 }
@@ -212,9 +236,13 @@ export const REGISTRATION_MAX_AGE_SECONDS = 15 * 60;
 export const REGISTRATION_MAX_SKEW_SECONDS = 2 * 60;
 /**
  * How long a reservation stays marked in flight after users/register starts
- * when its outcome is not known. Well beyond the client's request timeout.
+ * when its outcome is not known. Must outlast the register request and the
+ * resolve that follows it, each bounded by the Broker client's deadline.
  */
 export const REGISTRATION_IN_FLIGHT_SECONDS = 60;
+if (REGISTRATION_IN_FLIGHT_SECONDS * 1000 <= 2 * BROKER_REQUEST_TIMEOUT_MS) {
+  throw new Error('REGISTRATION_IN_FLIGHT_SECONDS must outlast the Broker request deadline.');
+}
 
 type SignMessage = { message?: unknown; timestamp?: unknown };
 type RegisterResult = { user_id?: unknown; broker_uid?: unknown; project_id?: unknown; bound?: unknown; created?: unknown };
@@ -405,49 +433,68 @@ export async function completeRegistration(deps: RegistrationDeps, authId: strin
   // Commit the reservation and its in-flight marker before Gate sees the
   // register, so a lost response, crash or failed later write still leaves a
   // reservation that a wallet switch must reconcile with Gate first.
-  const lease = { token: randomUUID(), until: new Date((nowSeconds(deps) + REGISTRATION_IN_FLIGHT_SECONDS) * 1000) };
-  await deps.store.reserve?.(authId, 'evm', address, lease);
-  // Only once Gate's answer is known; an indeterminate outcome keeps the marker until it lapses.
-  const finish = () => deps.store.finishRegister?.(authId, 'evm', address, lease.token);
+  const leaseStart = nowSeconds(deps);
+  const lease = { token: randomUUID(), until: new Date((leaseStart + REGISTRATION_IN_FLIGHT_SECONDS) * 1000) };
+  let inherited = false;
+  if (deps.store.reserve) {
+    const reserved = await deps.store.reserve(authId, 'evm', address, lease, new Date(leaseStart * 1000));
+    // Another request for this wallet is still in flight: never take over its lease.
+    if (!reserved) throw registrationInProgress();
+    inherited = reserved.inherited;
+  }
+  // This request owns the lease until it calls `finish` or `release` with its token.
+  let finished = false;
+  const finish = async (settled: boolean) => {
+    finished = true;
+    await deps.store.finishRegister?.(authId, 'evm', address, lease.token, settled);
+  };
 
-  let registered: RegisterResult;
   try {
-    registered = await client.platform<RegisterResult>('users/register', {
-      method: 'POST',
-      body: { chain: 'evm', address, sign: signature, timestamp },
-      idempotencyKey: registrationIdempotencyKey(authId, address, timestamp),
-      deviceType: deps.deviceType,
-    });
-  } catch (error) {
-    // An earlier attempt may have registered this wallet even though this
-    // request failed (lost response, conflict, retry). Gate's resolve decides.
-    const outcome = await resolveAddress(client, address, deps.deviceType);
-    if (outcome.state === 'registered') {
-      const record = await persistRegistered(deps, authId, address, outcome, current);
-      await finish();
-      return record;
+    let registered: RegisterResult;
+    try {
+      registered = await client.platform<RegisterResult>('users/register', {
+        method: 'POST',
+        body: { chain: 'evm', address, sign: signature, timestamp },
+        idempotencyKey: registrationIdempotencyKey(authId, address, timestamp),
+        deviceType: deps.deviceType,
+      });
+    } catch (error) {
+      // An earlier attempt may have registered this wallet even though this
+      // request failed (lost response, conflict, retry). Gate's resolve decides.
+      const outcome = await resolveAddress(client, address, deps.deviceType);
+      if (outcome.state === 'registered') {
+        const record = await persistRegistered(deps, authId, address, outcome, current);
+        await finish(true);
+        return record;
+      }
+      const definitive = isGateBrokerError(error) && error.status >= 400 && error.status < 500
+        && ![408, 409, 425, 429].includes(error.status);
+      if (outcome.state === 'unregistered' && definitive && !inherited && deps.store.release) {
+        // Gate refused this request and confirms the wallet is not registered:
+        // free it, but only while this request still owns the reservation.
+        // An inherited window (an earlier register may still land) and
+        // conflict or transient statuses keep it; a later switch reconciles.
+        finished = await deps.store.release(authId, 'evm', address, new Date(nowSeconds(deps) * 1000), lease.token);
+      }
+      throw mapGateError(error, 'register');
     }
-    const definitive = isGateBrokerError(error) && error.status >= 400 && error.status < 500
-      && ![408, 409, 425, 429].includes(error.status);
-    if (outcome.state === 'unregistered' && definitive) {
-      // Gate refused and confirms the wallet is not registered: free it for another attempt.
-      // Conflict and transient statuses keep the reservation and marker; a later switch reconciles again.
-      await finish();
-      await deps.store.release?.(authId, 'evm', address, new Date(nowSeconds(deps) * 1000));
-    }
-    throw mapGateError(error, 'register');
-  }
 
-  const outcome = await resolveAddress(client, address, deps.deviceType);
-  const registeredUserId = idString(registered && registered.user_id);
-  if (outcome.state !== 'registered' || (registeredUserId && registeredUserId !== outcome.userId)) {
-    // Gate accepted the register but resolve has not caught up: keep the
-    // reservation and its marker so nothing releases it on a stale "unregistered".
-    throw registrationUnconfirmed();
+    const outcome = await resolveAddress(client, address, deps.deviceType);
+    const registeredUserId = idString(registered && registered.user_id);
+    if (outcome.state !== 'registered' || (registeredUserId && registeredUserId !== outcome.userId)) {
+      // Gate accepted the register but resolve has not caught up: keep the
+      // window open so nothing releases it on a stale "unregistered".
+      throw registrationUnconfirmed();
+    }
+    const record = await persistRegistered(deps, authId, address, outcome, current, registered);
+    await finish(true);
+    return record;
+  } finally {
+    // No longer outstanding from here: hand back ownership but keep the
+    // window, since Gate's outcome is not settled. Best effort; a lost write
+    // leaves the token to lapse with the lease.
+    if (!finished) await finish(false).catch(() => undefined);
   }
-  const record = await persistRegistered(deps, authId, address, outcome, current, registered);
-  await finish();
-  return record;
 }
 
 /**

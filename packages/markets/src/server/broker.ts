@@ -313,6 +313,8 @@ type FetchLike = (url: string, init: {
   body?: string;
   /** Always 'error': signed headers must never be replayed to another URL. */
   redirect: 'error';
+  /** Aborted when the client's request deadline passes. */
+  signal?: AbortSignal;
 }) => Promise<{
   ok: boolean;
   status: number;
@@ -326,9 +328,22 @@ export type GateBrokerClientOptions = {
   fetch?: FetchLike;
   /** Unix-seconds clock, injectable for tests. */
   now?: () => number;
+  /**
+   * Hard deadline for one signed request, clock sync included. Defaults to
+   * BROKER_REQUEST_TIMEOUT_MS and is capped there: callers that hold a lease
+   * while a request is outstanding rely on that upper bound.
+   */
+  requestTimeoutMs?: number;
 };
 
 const CLOCK_SYNC_TTL_SECONDS = 600;
+
+/**
+ * Upper bound on how long any signed Broker request (clock sync included) can
+ * stay outstanding from this client. Enforced by the client itself, whatever
+ * `fetch` is injected, so in-flight leases can be sized to outlast it.
+ */
+export const BROKER_REQUEST_TIMEOUT_MS = 20_000;
 
 /**
  * Signs and sends private Gate DexBuilder requests with the Broker API key.
@@ -345,6 +360,7 @@ export class GateBrokerClient {
   private readonly fetchImpl: FetchLike;
   private readonly now: () => number;
   private readonly shouldSyncClock: boolean;
+  private readonly requestTimeoutMs: number;
   private clockOffsetSeconds = 0;
   private clockSyncedAt = 0;
 
@@ -359,6 +375,8 @@ export class GateBrokerClient {
     this.fetchImpl = options.fetch || (globalThis.fetch as unknown as FetchLike);
     this.now = options.now || (() => Math.floor(Date.now() / 1000));
     this.shouldSyncClock = options.syncClock === true;
+    const timeout = options.requestTimeoutMs;
+    this.requestTimeoutMs = typeof timeout === 'number' && timeout > 0 ? Math.min(timeout, BROKER_REQUEST_TIMEOUT_MS) : BROKER_REQUEST_TIMEOUT_MS;
   }
 
   /** Current Timestamp header value (Unix seconds, skew-corrected). */
@@ -370,11 +388,12 @@ export class GateBrokerClient {
    * Fetch Gate server time and store the offset. Public route, unsigned.
    * Accepts seconds or milliseconds; Timestamp stays in seconds.
    */
-  async syncClock(): Promise<void> {
+  async syncClock(signal?: AbortSignal): Promise<void> {
     const res = await this.fetchImpl(`${this.baseUrl}/api/v4/prediction/time`, {
       method: 'GET',
       headers: { Accept: 'application/json' },
       redirect: 'error',
+      signal,
     });
     if (!res.ok) throw new GateBrokerError(res.status, null, 'Gate server time unavailable.');
     const body = safeJson(await res.text()) as { server_time?: number } | null;
@@ -418,11 +437,31 @@ export class GateBrokerClient {
     return { url, method, headers, body };
   }
 
-  /** Signed request. Returns the parsed JSON body (Platform: unwrapped `data`). */
+  /**
+   * Signed request. Returns the parsed JSON body (Platform: unwrapped `data`).
+   * Rejects with a 504 GateBrokerError once the request deadline passes, and
+   * aborts the underlying fetch.
+   */
   async request<T>(path: string, options: BrokerRequestOptions = {}): Promise<T> {
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        if (controller) controller.abort();
+        reject(new GateBrokerError(504, null, 'Gate request timed out.'));
+      }, this.requestTimeoutMs);
+    });
+    try {
+      return await Promise.race([this.send<T>(path, options, controller ? controller.signal : undefined), deadline]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
+  private async send<T>(path: string, options: BrokerRequestOptions, signal: AbortSignal | undefined): Promise<T> {
     if (this.shouldSyncClock && (this.clockSyncedAt === 0 || this.now() - this.clockSyncedAt > CLOCK_SYNC_TTL_SECONDS)) {
       // Skew correction is best effort; a failure leaves the local clock.
-      await this.syncClock().catch(() => { this.clockSyncedAt = this.now(); });
+      await this.syncClock(signal).catch(() => { this.clockSyncedAt = this.now(); });
     }
     const prepared = this.prepare(path, options);
     const res = await this.fetchImpl(prepared.url, {
@@ -432,6 +471,7 @@ export class GateBrokerClient {
       // Never follow redirects: KEY / SIGN / wallet headers stay on the
       // signed origin and path, and a 3xx surfaces as a fetch error.
       redirect: 'error',
+      signal,
     });
     if (res.status >= 300 && res.status < 400) throw new GateBrokerError(502, null, 'Gate request failed.');
     const parsed = safeJson(await res.text().catch(() => ''));

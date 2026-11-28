@@ -27,6 +27,7 @@ import {
   type GateAccountStore,
   type GateRegisterLease,
   REGISTRATION_IN_FLIGHT_SECONDS,
+  BROKER_REQUEST_TIMEOUT_MS,
 } from '../src/server';
 
 const ADDRESS_0 = '0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266';
@@ -92,32 +93,44 @@ class MemoryStore implements GateAccountStore {
 
   tokens = new Map<string, string>();
 
-  async reserve(authId: string, chain: 'evm', address: string, lease: GateRegisterLease = { token: 'test', until: new Date(0) }) {
+  async reserve(authId: string, chain: 'evm', address: string, lease: GateRegisterLease = { token: 'test', until: new Date(0) }, now: Date = new Date(0)) {
     const owner = [...this.rows].find(([, row]) => row.address === address)?.[0];
     const existing = this.rows.get(authId);
     if ((owner && owner !== authId) || (existing && existing.address !== address)) {
       throw new GateAccountError(409, 'gate_wallet_conflict', 'Wallet conflict');
     }
+    const open = Boolean(existing?.registerPendingUntil && existing.registerPendingUntil > now);
+    if (open && this.tokens.has(authId)) {
+      this.log.push(`busy ${address}`);
+      return null;
+    }
+    const until = open && existing!.registerPendingUntil! > lease.until ? existing!.registerPendingUntil! : lease.until;
     const base = existing || { ...registeredRow(address), chain, gateUserId: null, brokerUid: null, registeredAt: null, resolvedAt: null, active: false };
-    this.rows.set(authId, { ...base, registerPendingUntil: lease.until });
+    this.rows.set(authId, { ...base, registerPendingUntil: until });
     this.tokens.set(authId, lease.token);
     this.log.push(`reserve ${address}`);
+    return { inherited: open };
   }
 
-  async finishRegister(authId: string, _chain: 'evm', address: string, token: string) {
+  async finishRegister(authId: string, _chain: 'evm', address: string, token: string, settled = true) {
     const existing = this.rows.get(authId);
     if (existing?.address === address && this.tokens.get(authId) === token) {
-      this.rows.set(authId, { ...existing, registerPendingUntil: null });
+      if (settled) this.rows.set(authId, { ...existing, registerPendingUntil: null });
       this.tokens.delete(authId);
-      this.log.push(`finish ${address}`);
+      this.log.push(`finish ${address}${settled ? '' : ' (open)'}`);
     }
   }
 
-  async release(authId: string, _chain: 'evm', address: string, now: Date = new Date(8.64e15)) {
+  async release(authId: string, _chain: 'evm', address: string, now: Date = new Date(8.64e15), token?: string) {
     const existing = this.rows.get(authId);
     if (existing?.address !== address || existing.registeredAt) return false;
-    if (existing.registerPendingUntil && existing.registerPendingUntil > now) return false;
+    if (token !== undefined) {
+      if (this.tokens.get(authId) !== token) return false;
+    } else if (existing.registerPendingUntil && existing.registerPendingUntil > now) {
+      return false;
+    }
     this.rows.delete(authId);
+    this.tokens.delete(authId);
     this.log.push(`release ${address}`);
     return true;
   }
@@ -416,7 +429,7 @@ test('ambiguous registration failure preserves the reservation and a new verifie
 
 test('a concurrent binding conflict stops registration before the Gate request', async () => {
   class ConflictingStore extends MemoryStore {
-    async reserve() {
+    async reserve(): Promise<{ inherited: boolean } | null> {
       throw new GateAccountError(409, 'gate_wallet_conflict', 'A different trading wallet is already linked.');
     }
   }
@@ -521,7 +534,8 @@ test('the reservation is committed before users/register, and a lost write after
   // Gate saw the register only after the reservation and its in-flight marker were committed.
   assert.equal(reservedAtRegister!.address, ADDRESS_0);
   assert.equal(reservedAtRegister!.registerPendingUntil?.getTime(), (TS + REGISTRATION_IN_FLIGHT_SECONDS) * 1000);
-  assert.deepEqual(store.log, ['reserve 0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266']);
+  // The request hands back its token but keeps the window open: Gate's outcome is not settled.
+  assert.deepEqual(store.log, [`reserve ${ADDRESS_0}`, `finish ${ADDRESS_0} (open)`]);
   // The reservation and marker survive the lost write.
   assert.equal(await store.ownerOfAddress('evm', ADDRESS_0), 'a');
   assert.ok(store.rows.get('a')?.registerPendingUntil);
@@ -594,6 +608,112 @@ test('a definitive rejection confirmed unregistered clears the marker and releas
   await assert.rejects(completeRegistration({ store, configured: () => true, client, now: () => TS }, 'a', {
     address: ADDRESS_0, message: MESSAGE, signature: SIG_BY_0, timestamp: TS,
   }));
-  assert.deepEqual(store.log, [`reserve ${ADDRESS_0}`, `finish ${ADDRESS_0}`, `release ${ADDRESS_0}`]);
+  // The owning request releases with its own token in one step.
+  assert.deepEqual(store.log, [`reserve ${ADDRESS_0}`, `release ${ADDRESS_0}`]);
   assert.equal(await store.ownerOfAddress('evm', ADDRESS_0), null);
+});
+
+/** A Gate whose users/register calls hang until released one by one, with scripted answers. */
+function heldRegisterGate(resolveReply: () => unknown) {
+  const held: Array<(reply: { ok: boolean; status: number; body: unknown }) => void> = [];
+  let onRegister: () => void = () => undefined;
+  const calls: string[] = [];
+  const client = () => new GateBrokerClient({
+    config: { apiKey: 'test-broker-key', apiSecret: 'test-broker-secret', baseUrl: 'https://example.invalid' },
+    now: () => TS,
+    fetch: async (url: string) => {
+      const path = new URL(url).pathname;
+      calls.push(path);
+      if (path.endsWith('/users/register')) {
+        const reply = await new Promise<{ ok: boolean; status: number; body: unknown }>((resolve) => { held.push(resolve); onRegister(); });
+        return { ok: reply.ok, status: reply.status, text: async () => JSON.stringify(reply.body) };
+      }
+      if (path.endsWith('/users/resolve')) return { ok: true, status: 200, text: async () => JSON.stringify(ok(resolveReply()).body) };
+      throw new Error(`unexpected ${path}`);
+    },
+  });
+  const registerStarted = () => new Promise<void>((resolve) => { onRegister = resolve; });
+  return { held, calls, client, registerStarted };
+}
+
+test('a concurrent register for the same wallet never takes over or releases an in-flight reservation', async () => {
+  const store = new MemoryStore();
+  const { held, calls, client, registerStarted } = heldRegisterGate(() => UNREGISTERED);
+  const deps = { store, configured: () => true, client, now: () => TS };
+  const input = { address: ADDRESS_0, message: MESSAGE, signature: SIG_BY_0, timestamp: TS };
+  const started = registerStarted();
+  const first = completeRegistration(deps, 'a', input);
+  await started;
+  const firstToken = store.tokens.get('a');
+
+  // A second register (another tab) while the first is in flight is refused before Gate sees it.
+  await assert.rejects(completeRegistration(deps, 'a', input), { code: 'gate_registration_in_progress' });
+  assert.equal(store.tokens.get('a'), firstToken);
+  assert.equal(calls.filter((path) => path.endsWith('/users/register')).length, 1);
+  assert.equal(await store.ownerOfAddress('evm', ADDRESS_0), 'a');
+
+  // Even if a superseded request's late definitive 4xx tried to release, it does not own the lease.
+  assert.equal(await store.release('a', 'evm', ADDRESS_0, new Date(TS * 1000), 'superseded-token'), false);
+  assert.equal(await store.ownerOfAddress('evm', ADDRESS_0), 'a');
+
+  // The owner's own definitive rejection, confirmed unregistered, may release it.
+  held[0]!({ ok: false, status: 400, body: { label: 'INVALID_SIGNATURE' } });
+  await assert.rejects(first, { code: 'gate_invalid_signature' });
+  assert.equal(await store.ownerOfAddress('evm', ADDRESS_0), null);
+});
+
+test('a retry that inherits an unsettled register window does not release it on its own rejection', async () => {
+  const store = new MemoryStore();
+  // First register: Gate's answer is lost (504) and resolve says not registered yet.
+  const lost = registrationGate(UNREGISTERED, () => ({ status: 504, body: {} }));
+  const input = { address: ADDRESS_0, message: MESSAGE, signature: SIG_BY_0, timestamp: TS };
+  await assert.rejects(completeRegistration({ store, configured: () => true, client: lost.client, now: () => TS }, 'a', input), { code: 'gate_unavailable' });
+  assert.equal(store.tokens.has('a'), false);
+  const window = store.rows.get('a')?.registerPendingUntil?.getTime();
+  assert.equal(window, (TS + REGISTRATION_IN_FLIGHT_SECONDS) * 1000);
+
+  // The retry may proceed (nothing is in flight), but the first register may still land at Gate.
+  const rejected = registrationGate(UNREGISTERED, () => ({ status: 400, body: { label: 'INVALID_SIGNATURE' } }));
+  await assert.rejects(completeRegistration({ store, configured: () => true, client: rejected.client, now: () => TS + 5 }, 'a', input), { code: 'gate_invalid_signature' });
+  assert.equal(await store.ownerOfAddress('evm', ADDRESS_0), 'a');
+  assert.ok((store.rows.get('a')?.registerPendingUntil?.getTime() || 0) >= window!);
+  assert.ok(!store.log.some((entry) => entry.startsWith('release')));
+});
+
+test('an abandoned lease (owner crashed) can be taken over once it lapses', async () => {
+  const store = new MemoryStore();
+  await store.reserve('a', 'evm', ADDRESS_0, { token: 'crashed', until: new Date((TS + 60) * 1000) }, new Date(TS * 1000));
+  assert.equal(await store.reserve('a', 'evm', ADDRESS_0, { token: 'next', until: new Date((TS + 90) * 1000) }, new Date((TS + 30) * 1000)), null);
+  assert.deepEqual(
+    await store.reserve('a', 'evm', ADDRESS_0, { token: 'next', until: new Date((TS + 121) * 1000) }, new Date((TS + 61) * 1000)),
+    { inherited: false },
+  );
+  assert.equal(store.tokens.get('a'), 'next');
+});
+
+test('the Broker client enforces its own request deadline, whatever fetch is injected', async () => {
+  let aborted = false;
+  const client = new GateBrokerClient({
+    config: { apiKey: 'test-broker-key', apiSecret: 'test-broker-secret', baseUrl: 'https://example.invalid' },
+    now: () => TS,
+    requestTimeoutMs: 20,
+    // Ignores nothing but never answers on its own.
+    fetch: (_url, init) => new Promise((_, reject) => {
+      init.signal?.addEventListener('abort', () => { aborted = true; reject(new Error('aborted')); });
+    }),
+  });
+  await assert.rejects(client.platform('users/resolve'), (error: unknown) => {
+    assert.equal((error as { name?: string }).name, 'GateBrokerError');
+    assert.equal((error as { status?: number }).status, 504);
+    return true;
+  });
+  assert.equal(aborted, true);
+  // A fetch that ignores the abort signal still cannot outlast the deadline.
+  const deaf = new GateBrokerClient({
+    config: { apiKey: 'test-broker-key', apiSecret: 'test-broker-secret', baseUrl: 'https://example.invalid' },
+    requestTimeoutMs: 20,
+    fetch: () => new Promise(() => undefined),
+  });
+  await assert.rejects(deaf.platform('users/resolve'), { status: 504 });
+  assert.ok(REGISTRATION_IN_FLIGHT_SECONDS * 1000 > 2 * BROKER_REQUEST_TIMEOUT_MS);
 });

@@ -56,36 +56,43 @@ function accountStore(db: typeof prisma): GateAccountStore {
       return row?.user.authId ?? null;
     },
     // Committed before users/register is sent.
-    async reserve(authId, chain, address, lease) {
-      await withUserLock(authId, async (tx, userId) => {
+    async reserve(authId, chain, address, lease, now) {
+      return withUserLock(authId, async (tx, userId) => {
         const where = { userId_chain: { userId, chain } };
-        const pending = { registerToken: lease.token, registerPendingUntil: lease.until };
         const existing = await tx.gateAccount.findUnique({ where });
         if (!existing) {
-          await tx.gateAccount.create({ data: { userId, chain, address, ...pending } });
-        } else if (existing.address !== address) {
+          await tx.gateAccount.create({ data: { userId, chain, address, registerToken: lease.token, registerPendingUntil: lease.until } });
+          return { inherited: false };
+        }
+        if (existing.address !== address) {
           // Never overwrite another reservation here: Gate may already have registered it.
           // The caller reconciles with Gate and releases a confirmed-unregistered wallet first.
           throw bindingConflict();
-        } else {
-          await tx.gateAccount.update({ where, data: pending });
         }
+        const open = Boolean(existing.registerPendingUntil && existing.registerPendingUntil > now);
+        // Another request still owns an open lease: it may be in flight, so never replace its token.
+        if (open && existing.registerToken) return null;
+        const until = open && existing.registerPendingUntil! > lease.until ? existing.registerPendingUntil! : lease.until;
+        await tx.gateAccount.update({ where, data: { registerToken: lease.token, registerPendingUntil: until } });
+        return { inherited: open };
       });
     },
-    async finishRegister(authId, chain, address, token) {
+    async finishRegister(authId, chain, address, token, settled) {
       const userId = await findUserId(authId);
       await db.gateAccount.updateMany({
         where: { userId, chain, address, registerToken: token },
-        data: { registerToken: null, registerPendingUntil: null },
+        data: settled ? { registerToken: null, registerPendingUntil: null } : { registerToken: null },
       });
     },
-    async release(authId, chain, address, now) {
+    async release(authId, chain, address, now, token) {
       return withUserLock(authId, async (tx, userId) => {
         const released = await tx.gateAccount.deleteMany({
-          where: {
-            userId, chain, address, registeredAt: null,
-            OR: [{ registerPendingUntil: null }, { registerPendingUntil: { lte: now } }],
-          },
+          where: token
+            ? { userId, chain, address, registeredAt: null, registerToken: token }
+            : {
+              userId, chain, address, registeredAt: null,
+              OR: [{ registerPendingUntil: null }, { registerPendingUntil: { lte: now } }],
+            },
         });
         return released.count > 0;
       });
@@ -115,10 +122,8 @@ export const gateAccountDeps = {
   configured: isBrokerConfigured,
   client: () => {
     try {
-      return new GateBrokerClient({
-        syncClock: true,
-        fetch: (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(8000) }),
-      });
+      // The client enforces its own request deadline (BROKER_REQUEST_TIMEOUT_MS).
+      return new GateBrokerClient({ syncClock: true, requestTimeoutMs: 8000 });
     } catch {
       throw gateNotConfigured();
     }
