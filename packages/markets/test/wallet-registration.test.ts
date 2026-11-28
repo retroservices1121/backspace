@@ -85,6 +85,22 @@ class MemoryStore implements GateAccountStore {
     return null;
   }
 
+  async reserve(authId: string, chain: 'evm', address: string) {
+    const owner = [...this.rows].find(([, row]) => row.address === address)?.[0];
+    const existing = this.rows.get(authId);
+    if ((owner && owner !== authId) || (existing?.registeredAt && existing.address !== address)) {
+      throw new GateAccountError(409, 'gate_wallet_conflict', 'Wallet conflict');
+    }
+    if (existing?.address !== address) {
+      this.rows.set(authId, { ...registeredRow(address), chain, registeredAt: null, active: false });
+    }
+  }
+
+  async release(authId: string, _chain: 'evm', address: string) {
+    const existing = this.rows.get(authId);
+    if (existing?.address === address && !existing.registeredAt) this.rows.delete(authId);
+  }
+
   async save(authId: string, record: GateAccountRecord) { this.rows.set(authId, record); return record; }
 }
 
@@ -161,6 +177,7 @@ test('accountRequest maps Gate failures to fixed client-safe errors', async () =
   const leak = 'SIGN=deadbeef';
   const { client } = gate({
     'GET /api/v4/broker/prediction/assets': () => ({ status: 403, body: { label: leak, message: leak } }),
+    'GET /api/v4/broker/prediction/orders': () => ({ status: 409, body: { label: 'USER_NOT_FOUND' } }),
     'GET /api/v4/broker/prediction/positions': () => ({ status: 400, body: { label: 'BALANCE_NOT_ENOUGH', message: leak } }),
   });
   await assert.rejects(accountRequest({ store, configured: () => true, client }, 'did:privy:a', 'prediction', 'assets'), (error: unknown) => {
@@ -169,6 +186,7 @@ test('accountRequest maps Gate failures to fixed client-safe errors', async () =
     assert.ok(!e.message.includes('SIGN'));
     return true;
   });
+  await assert.rejects(accountRequest({ store, configured: () => true, client }, 'did:privy:a', 'prediction', 'orders'), { status: 422, code: 'gate_rejected' });
   await assert.rejects(accountRequest({ store, configured: () => true, client }, 'did:privy:a', 'prediction', 'positions'), (error: unknown) => {
     const e = error as GateAccountError;
     assert.equal(e.code, 'gate_balance_not_enough');
@@ -255,7 +273,7 @@ test('a wallet linked to another Backspace user cannot be registered again', asy
   assert.equal(calls.length, 0);
 });
 
-test('registration is not persisted when Gate resolve does not confirm it', async () => {
+test('unconfirmed registration keeps its reservation and can retry the same wallet', async () => {
   const store = new MemoryStore();
   const { client } = registrationGate({ registered: false, broker_id: 'b' });
   await assert.rejects(
@@ -264,7 +282,13 @@ test('registration is not persisted when Gate resolve does not confirm it', asyn
     }),
     (error: unknown) => error instanceof GateAccountError && error.code === 'gate_registration_unconfirmed',
   );
-  assert.equal(store.rows.size, 0);
+  assert.equal(await store.ownerOfAddress('evm', ADDRESS_0), 'did:privy:a');
+  assert.equal(await resolveRegisteredWallet(store, 'did:privy:a'), null);
+  const retry = registrationGate();
+  await completeRegistration({ store, configured: () => true, client: retry.client, now: () => TS }, 'did:privy:a', {
+    address: ADDRESS_0, message: MESSAGE, signature: SIG_BY_0, timestamp: TS,
+  });
+  assert.equal(await resolveRegisteredWallet(store, 'did:privy:a'), ADDRESS_0);
 });
 
 test('an already-registered wallet re-registers (Gate re-verifies) and keeps its first registeredAt', async () => {
@@ -305,6 +329,44 @@ test('Gate registration rejections surface as a fixed registration error', async
       return true;
     },
   );
+  assert.equal(await store.ownerOfAddress('evm', ADDRESS_0), null);
+  const retry = registrationGate();
+  const record = await completeRegistration({ store, configured: () => true, client: retry.client, now: () => TS }, 'did:privy:a', {
+    address: ADDRESS_1, message: MESSAGE, signature: SIG_BY_1, timestamp: TS,
+  });
+  assert.equal(record.address, ADDRESS_1);
+});
+
+test('a new challenge releases an old incomplete address without reserving an unsigned wallet', async () => {
+  const store = new MemoryStore();
+  const { client } = registrationGate();
+  const deps = { store, configured: () => true, client, now: () => TS };
+  await store.reserve('a', 'evm', ADDRESS_0);
+  await assert.rejects(registrationChallenge(deps, 'b', ADDRESS_0), { code: 'gate_wallet_in_use' });
+  await registrationChallenge(deps, 'a', ADDRESS_1);
+  assert.equal(await store.ownerOfAddress('evm', ADDRESS_0), null);
+  assert.equal(await store.ownerOfAddress('evm', ADDRESS_1), null);
+  await store.save('a', registeredRow(ADDRESS_0));
+  await assert.rejects(registrationChallenge(deps, 'a', ADDRESS_1), { code: 'gate_wallet_already_bound' });
+  await store.release('a', 'evm', ADDRESS_0);
+  assert.equal(await resolveRegisteredWallet(store, 'a'), ADDRESS_0);
+});
+
+test('ambiguous registration failure preserves the reservation and a new verified wallet can replace it', async () => {
+  const store = new MemoryStore();
+  const { client } = gate({
+    'POST /api/v4/dexbuilder/users/register': () => ({ status: 502, body: {} }),
+  });
+  const deps = { store, configured: () => true, client, now: () => TS };
+  const input = { address: ADDRESS_0, message: MESSAGE, signature: SIG_BY_0, timestamp: TS };
+  await assert.rejects(completeRegistration(deps, 'a', input), { code: 'gate_unavailable' });
+  assert.equal(await store.ownerOfAddress('evm', ADDRESS_0), 'a');
+  await assert.rejects(completeRegistration(deps, 'b', input), { code: 'gate_wallet_in_use' });
+  const retry = registrationGate();
+  await completeRegistration({ ...deps, client: retry.client }, 'a', { ...input, address: ADDRESS_1, signature: SIG_BY_1 });
+  assert.equal(await store.ownerOfAddress('evm', ADDRESS_0), null);
+  assert.equal(await resolveRegisteredWallet(store, 'a'), ADDRESS_1);
+  await assert.rejects(completeRegistration(deps, 'a', input), { code: 'gate_wallet_already_bound' });
 });
 
 test('a concurrent binding conflict stops registration before the Gate request', async () => {

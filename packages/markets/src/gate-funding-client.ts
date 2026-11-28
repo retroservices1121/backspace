@@ -7,7 +7,7 @@ import type {
 export type { PreparedDeposit, PreparedEvmTransaction, WithdrawConfirmation };
 
 export type GateApi = <T>(path: string, body?: unknown, idempotencyKey?: string) => Promise<T>;
-export type GateTradingAccount = { configured: boolean; registered: boolean; address: string | null };
+export type GateTradingAccount = { configured: boolean; brokerConfigured: boolean; walletAuthConfigured: boolean; registered: boolean; address: string | null };
 export type GateFundingOptions = {
   networks: FundingNetwork[];
   recommended: FundingNetworkChoice;
@@ -34,12 +34,93 @@ export function assertGateWallet(wallet: GateWalletSigner, bound: string) {
   }
 }
 
-export async function signGateWithdrawal(api: GateApi, wallet: GateWalletSigner, confirmation: WithdrawConfirmation) {
+export type GateWithdrawPreview = { confirmation: WithdrawConfirmation; previewToken: string; expiresAt: number };
+
+export async function signGateWithdrawal(api: GateApi, wallet: GateWalletSigner, { confirmation, previewToken }: GateWithdrawPreview) {
   assertGateWallet(wallet, confirmation.destination);
-  const input = { confirmation, confirm: true as const };
+  const input = { confirmation, previewToken, confirm: true as const };
   const { typedData, timestamp } = await api<{ typedData: Eip712TypedData; timestamp: number }>('/funding/withdraw/sign_data', input);
   const signature = await wallet.signTypedData(typedData);
   return { ...input, timestamp, signature };
+}
+
+export type GateWithdrawalAttempt = {
+  input: Awaited<ReturnType<typeof signGateWithdrawal>>;
+  key: string;
+  expiresAt: number;
+  eventId?: string;
+};
+
+export type GatePendingWithdrawal = { event_id: string; status: number; amount?: string; asset?: string; network?: string };
+
+export type GateWithdrawalStorage = {
+  get: () => Promise<string | null>;
+  set: (value: string) => Promise<void>;
+  remove: () => Promise<void>;
+};
+
+export async function reconcileGateWithdrawal(api: GateApi, storage: GateWithdrawalStorage) {
+  const stored = await storage.get();
+  let attempt = stored ? JSON.parse(stored) as GateWithdrawalAttempt : null;
+  if (attempt?.eventId) {
+    const { status } = await api<{ status: number }>(`/funding/withdraw/status?event_id=${encodeURIComponent(attempt.eventId)}`);
+    if (status === 20 || status === 30) {
+      await storage.remove();
+      attempt = null;
+    } else {
+      return { attempt, pending: { event_id: attempt.eventId, status } as GatePendingWithdrawal };
+    }
+  }
+  const { pending } = await api<{ pending: GatePendingWithdrawal | null }>('/funding/withdraw/pending');
+  return { attempt, pending };
+}
+
+export async function renewGateWithdrawal(api: GateApi, attempt: GateWithdrawalAttempt, now = Date.now()): Promise<GateWithdrawalAttempt> {
+  if (attempt.expiresAt > now) return attempt;
+  const { confirmation } = attempt.input;
+  const preview = await api<GateWithdrawPreview>('/funding/withdraw/preview', {
+    amount: confirmation.amount, network: confirmation.network,
+  });
+  const fields = Object.keys(preview.confirmation) as Array<keyof WithdrawConfirmation>;
+  if (fields.some((field) => confirmation[field] !== preview.confirmation[field])) {
+    throw new Error('Withdrawal terms changed while the signed attempt was unresolved.');
+  }
+  return {
+    ...attempt,
+    expiresAt: preview.expiresAt,
+    input: { ...attempt.input, previewToken: preview.previewToken },
+  };
+}
+
+export async function submitGateWithdrawal(api: GateApi, storage: GateWithdrawalStorage, attempt: GateWithdrawalAttempt, firstSubmit = false) {
+  // Persist before sending so a lost response can only replay this signed attempt.
+  await storage.set(JSON.stringify(attempt));
+  let result: { event_id?: string; success: boolean };
+  try {
+    result = await api('/funding/withdraw/submit', attempt.input, attempt.key);
+  } catch (error) {
+    const code = (error as { code?: string } | null)?.code;
+    // These errors occur before sending to Gate. A replay's earlier outcome may still be unknown.
+    if (firstSubmit && code && [
+      'confirmation_changed', 'invalid_withdraw_preview', 'invalid_withdrawal', 'invalid_network',
+      'withdraw_disabled', 'invalid_amount', 'below_minimum', 'above_limit', 'above_daily_limit',
+      'destination_not_bound_wallet',
+    ].includes(code)) {
+      await storage.remove();
+    }
+    throw error;
+  }
+  if (result.event_id) await storage.set(JSON.stringify({ ...attempt, eventId: result.event_id }));
+  if (!result.success || !result.event_id) {
+    throw new Error('Gate did not confirm acceptance. Check the status before retrying this withdrawal.');
+  }
+  return result.event_id;
+}
+
+export function pendingWithdrawalMessage(pending: GatePendingWithdrawal) {
+  const status = pending.status === 11 ? 'confirming' : pending.status === 10 ? 'pending' : 'awaiting status';
+  const details = [pending.amount, pending.asset, pending.network].filter(Boolean).join(' ');
+  return `Withdrawal ${status}. Event ${pending.event_id}${details ? ` · ${details}` : ''}`;
 }
 
 export async function waitForGateApproval(rpcUrl: string, hash: string) {
@@ -76,15 +157,36 @@ export function gateAttemptKey() {
 }
 
 export function reviewGateDeposit(details: PreparedDeposit) {
-  return { details, approvalKey: gateAttemptKey(), depositKey: gateAttemptKey() };
+  return { details, approvalKey: gateAttemptKey(), resetKey: gateAttemptKey(), depositKey: gateAttemptKey() };
 }
 
 export async function sendGateDeposit(wallet: GateWalletSigner, review: ReturnType<typeof reviewGateDeposit>) {
-  const { details: deposit, approvalKey, depositKey } = review;
+  const { details: deposit, approvalKey, resetKey, depositKey } = review;
   assertGateWallet(wallet, deposit.walletAddress);
   const [approval, transaction] = deposit.transactions;
   if (!approval || !transaction || !deposit.rpcUrl) throw new Error('Gate deposit data is incomplete.');
-  const hash = await wallet.sendTransaction(deposit, approval, approvalKey);
-  await waitForGateApproval(deposit.rpcUrl, hash);
+  const rpcUrl = deposit.rpcUrl;
+  async function readAllowance() {
+    const { to, data } = deposit.allowanceCall;
+    const response = await fetch(rpcUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_call', params: [{ to, data }, 'latest'] }),
+    });
+    const body: { result?: string } = response.ok ? await response.json() : {};
+    const result = body.result;
+    if (typeof result !== 'string' || !/^0x[0-9a-f]{64}$/i.test(result)) throw new Error('Could not read token allowance.');
+    return BigInt(result);
+  }
+  const required = BigInt(deposit.amountUnits);
+  const allowance = await readAllowance();
+  if (allowance < required) {
+    if (allowance > BigInt(0)) {
+      const reset = { ...approval, data: `${approval.data.slice(0, -64)}${'0'.repeat(64)}` };
+      await waitForGateApproval(rpcUrl, await wallet.sendTransaction(deposit, reset, resetKey));
+    }
+    await waitForGateApproval(rpcUrl, await wallet.sendTransaction(deposit, approval, approvalKey));
+    if (await readAllowance() < required) throw new Error('Token allowance is too low after approval.');
+  }
   return wallet.sendTransaction(deposit, transaction, depositKey);
 }

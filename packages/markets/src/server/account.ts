@@ -51,6 +51,8 @@ export interface GateAccountStore {
   ownerOfAddress(chain: GateWalletChain, address: string): Promise<string | null>;
   /** Reserve the verified binding before contacting Gate when the store supports it. */
   reserve?(authId: string, chain: GateWalletChain, address: string): Promise<void>;
+  /** Release this address only when it is still an incomplete reservation. */
+  release?(authId: string, chain: GateWalletChain, address: string): Promise<void>;
   /** Insert or update the user's mapping for record.chain. */
   save(authId: string, record: GateAccountRecord): Promise<GateAccountRecord>;
 }
@@ -105,6 +107,9 @@ export function mapGateError(error: unknown, context: GateErrorContext = 'accoun
   }
   if (error.status === 429) {
     return new GateAccountError(429, 'gate_rate_limited', 'Gate is rate limiting requests. Try again shortly.');
+  }
+  if (context === 'account' && error.status === 409) {
+    return new GateAccountError(422, 'gate_rejected', 'Gate rejected the request.');
   }
   if (error.status >= 400 && error.status < 500) {
     const label = error.label;
@@ -203,7 +208,7 @@ async function assertAddressAvailable(store: GateAccountStore, authId: string, a
     throw new GateAccountError(409, 'gate_wallet_in_use', 'This wallet is already linked to another Backspace account.');
   }
   const existing = await store.findByAuthId(authId, 'evm');
-  if (existing && existing.address !== address) {
+  if (existing?.registeredAt && existing.address !== address) {
     // Changing the bound wallet would strand funds in the old wallet's Vault.
     throw new GateAccountError(409, 'gate_wallet_already_bound', 'Your account already has a registered trading wallet.');
   }
@@ -220,7 +225,7 @@ function requireAddress(raw: unknown): string {
 export async function registrationChallenge(deps: RegistrationDeps, authId: string, rawAddress: unknown): Promise<RegistrationChallenge> {
   if (!deps.configured()) throw gateNotConfigured();
   const address = requireAddress(rawAddress);
-  await assertAddressAvailable(deps.store, authId, address);
+  const existing = await assertAddressAvailable(deps.store, authId, address);
   const client = buildClient(deps);
   let result: SignMessage;
   try {
@@ -233,6 +238,7 @@ export async function registrationChallenge(deps: RegistrationDeps, authId: stri
   if (!message || !Number.isFinite(timestamp)) {
     throw new GateAccountError(502, 'gate_unavailable', 'Gate returned an unreadable signing message. Try again shortly.');
   }
+  if (existing && existing.address !== address) await deps.store.release?.(authId, 'evm', existing.address);
   return { chain: 'evm', address, message, timestamp };
 }
 
@@ -283,6 +289,15 @@ export async function completeRegistration(deps: RegistrationDeps, authId: strin
       idempotencyKey: registrationIdempotencyKey(authId, address, timestamp),
       deviceType: deps.deviceType,
     });
+  } catch (error) {
+    // Conflict and transient responses can leave the outcome of a prior attempt unknown.
+    if (isGateBrokerError(error) && error.status >= 400 && error.status < 500
+      && ![408, 409, 425, 429].includes(error.status)) {
+      await deps.store.release?.(authId, 'evm', address);
+    }
+    throw mapGateError(error, 'register');
+  }
+  try {
     resolved = await client.platform<ResolveResult>('users/resolve', { query: [['chain', 'evm'], ['address', address]], deviceType: deps.deviceType });
   } catch (error) {
     throw mapGateError(error, 'register');
@@ -315,7 +330,7 @@ export async function completeRegistration(deps: RegistrationDeps, authId: strin
  */
 export async function refreshRegistration(deps: RegistrationDeps, authId: string): Promise<GateAccountRecord | null> {
   const existing = await deps.store.findByAuthId(authId, 'evm');
-  if (!existing || !deps.configured()) return existing;
+  if (!existing?.registeredAt || !deps.configured()) return existing;
   const client = buildClient(deps);
   let resolved: ResolveResult;
   try {

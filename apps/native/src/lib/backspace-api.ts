@@ -29,8 +29,8 @@ export async function authorizedJson<T>(path: string, getToken: () => Promise<st
     ...init,
     headers: { Accept: 'application/json', 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, 'x-perp-device-type': Platform.OS === 'ios' ? '2' : Platform.OS === 'android' ? '1' : '3', ...init?.headers },
   });
-  const body = await response.json().catch(() => ({})) as { error?: string; message?: string };
-  if (!response.ok) throw new ApiError(response.status, body.message || body.error || 'Request failed.');
+  const body = await response.json().catch(() => ({})) as { error?: string; message?: string; code?: string };
+  if (!response.ok) throw new ApiError(response.status, body.message || body.error || 'Request failed.', body.code);
   return body as T;
 }
 
@@ -41,4 +41,4 @@ export function placeOrder(input: PlaceOrderInput, getToken: () => Promise<strin
   // status PROCESSING means Gate accepted the order; it is not a fill.
   return authorizedJson<{ orderId: string; status: string; accepted?: boolean; filled?: boolean }>('/native/markets/orders', getToken, { method: 'POST', body: JSON.stringify(input) });
 }
-export class ApiError extends Error { constructor(public status: number, message: string) { super(message); } }
+export class ApiError extends Error { constructor(public status: number, message: string, public code?: string) { super(message); } }

@@ -46,7 +46,7 @@ export default function TradeTicket({ authId, tokenId, outcome, product }: {
     <h2 className="text-lg font-semibold">Trade through Gate</h2>
     {!authId && <Link href="/auth/login?next=%2Fmarkets"><a className="text-brand-2">Sign in to trade</a></Link>}
     {authId && <Link href="/portfolio"><a className="text-brand-2">Trading wallet and funding</a></Link>}
-    {account.data?.configured && account.data.registered && tokenId && <form className="space-y-3" onSubmit={(event) => {
+    {account.data?.brokerConfigured && account.data.registered && tokenId && <form className="space-y-3" onSubmit={(event) => {
       event.preventDefault(); void placeOrder();
     }}>
       <label className="block">Buy {outcome} · Spend (USDT)

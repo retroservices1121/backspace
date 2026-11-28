@@ -11,8 +11,9 @@ export const webGateApi: GateApi = async (path, body, idempotencyKey) => {
     });
     return data;
   } catch (error) {
-    const response = error as { response?: { data?: { error?: string } } };
-    throw new Error(response.response?.data?.error || 'The trading request could not be completed.');
+    const response = error as { response?: { data?: { error?: string; code?: string } } };
+    const data = response.response?.data;
+    throw Object.assign(new Error(data?.error || 'The trading request could not be completed.'), { code: data?.code });
   }
 };
 
@@ -25,7 +26,7 @@ export async function openGateCdpWallet(): Promise<GateWalletSigner> {
     customAuth: { getJwt: async () => (await webGateApi<{ token: string }>('/cdp/token')).token },
   });
   const { user } = await cdp.authenticateWithJWT();
-  const evmAccount = user.evmAccountObjects?.[0]?.address as `0x${string}` | undefined;
+  const evmAccount = user.evmAccountObjects?.[0]?.address;
   if (!evmAccount) throw new Error('Your embedded EVM wallet is unavailable.');
   return {
     address: evmAccount,

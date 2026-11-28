@@ -3,6 +3,10 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import {
+  reconcileGateWithdrawal, renewGateWithdrawal, sendGateDeposit, submitGateWithdrawal,
+  type GateApi, type GateWithdrawalAttempt,
+} from '../src/gate-funding-client';
 
 import {
   buildWithdrawConfirmation,
@@ -11,6 +15,9 @@ import {
   erc20ApproveCalldata,
   feesForNetwork,
   lzFeeToMicros,
+  issueWithdrawPreview,
+  verifyWithdrawPreview,
+  matchesWithdrawTypedData,
   normalizeFundingNetworks,
   parseAmount,
   prepareDeposit,
@@ -75,9 +82,11 @@ test('never uses Solana and never invents a network', () => {
   assert.deepEqual(choice.baseUnavailable, { reason: 'not_listed', chosen: null });
 });
 
-test('bsc is used only when nothing else is enabled, and is flagged as not broadcastable from the embedded wallet', () => {
+test('BSC remains visible for withdrawals and is excluded from in-app deposit recommendations', () => {
   const rows = normalizeFundingNetworks([row('bsc', '56', USDT_ETH), row('arbitrum', '42161', USDT_ARB, { deposit_enabled: false })]);
-  const choice = selectFundingNetwork(rows, 'deposit');
+  assert.equal(selectFundingNetwork(rows, 'deposit').network, null);
+  assert.equal(selectFundingNetwork(rows, 'deposit', 'bsc').network, null);
+  const choice = selectFundingNetwork(rows, 'withdraw', 'bsc');
   assert.equal(choice.network?.network, 'bsc');
   assert.equal(choice.network?.walletBroadcastSupported, false);
   assert.equal(choice.network?.nativeGasSymbol, 'BNB');
@@ -220,4 +229,152 @@ test('withdraw sign_data is decoded from UTF-8 hex TypedData and validated', () 
   assert.deepEqual(decodeTypedDataHex(hex), typed);
   assert.throws(() => decodeTypedDataHex('0x7b7d'), /EIP-712/);
   assert.throws(() => decodeTypedDataHex('not hex'), /hex/);
+});
+
+test('withdraw preview authenticates all displayed fields, the user and expiry', () => {
+  const reviewed = confirmation('10');
+  const { previewToken, expiresAt } = issueWithdrawPreview('test-key', 'user-a', reviewed, 1000);
+  const verify = (terms: WithdrawConfirmation, token = previewToken, user = 'user-a', now = 1001) =>
+    verifyWithdrawPreview('test-key', user, terms, token, now);
+  assert.equal(verify(reviewed), true);
+  for (const field of ['minWithdraw', 'maxPerWithdrawal', 'maxPerDay', 'fee', 'amount'] as const) {
+    const altered = { ...reviewed, [field]: '999' };
+    assert.equal(verify(altered), false);
+    assert.equal(checkWithdrawEcho({ confirm: true, confirmation: altered }, reviewed).ok, false);
+  }
+  assert.equal(verify({ ...reviewed, destination: VAULT }), false);
+  assert.equal(verify(reviewed, previewToken, 'user-b'), false);
+  assert.equal(verify(reviewed, previewToken, 'user-a', expiresAt), false);
+  assert.equal(verify(reviewed, previewToken.replace(/^\d+/, String(expiresAt + 1))), false);
+});
+
+test('withdraw typed data must actually sign the reviewed amount, token, recipient and chain', () => {
+  const network = normalizeFundingNetworks(ALL).find((item) => item.network === 'base')!;
+  const reviewed = confirmation('10');
+  const data = {
+    domain: { chainId: 8453, verifyingContract: VAULT },
+    types: { Withdraw: [
+      { name: 'token_amount', type: 'uint256' }, { name: 'token_address', type: 'address' }, { name: 'to', type: 'address' },
+    ] },
+    primaryType: 'Withdraw',
+    message: { token_amount: '10000000', token_address: USDT_BASE, to: WALLET },
+  };
+  const matches = (typed: typeof data) => matchesWithdrawTypedData(typed, reviewed, network);
+  assert.equal(matches(data), true);
+  for (const [key, value] of Object.entries({ token_amount: '1', token_address: USDT_ARB, to: VAULT })) {
+    assert.equal(matches({ ...data, message: { ...data.message, [key]: value } }), false);
+  }
+  assert.equal(matches({ ...data, domain: { ...data.domain, chainId: 1 } }), false);
+  assert.equal(matches({ ...data, types: { Withdraw: data.types.Withdraw.slice(0, 2) } }), false);
+});
+
+test('deposit reads allowance, skips unnecessary approvals, and verifies zero-reset approvals', async () => {
+  const network = normalizeFundingNetworks(ALL).find((item) => item.network === 'base')!;
+  const details = prepareDeposit(network, WALLET, '10', {}, { contract_address: VAULT, data: '0x1234' });
+  const review = { details, approvalKey: 'approve', resetKey: 'reset', depositKey: 'deposit' };
+  const original = globalThis.fetch;
+  try {
+    for (const scenario of [
+      { allowances: [10000000], keys: ['deposit'] },
+      { allowances: [0, 10000000], keys: ['approve', 'deposit'] },
+      { allowances: [1, 10000000], keys: ['reset', 'approve', 'deposit'] },
+      { allowances: [1, 1], keys: ['reset', 'approve'] },
+    ]) {
+      const keys: string[] = [];
+      globalThis.fetch = async (_url, init) => {
+        const { method, params } = JSON.parse(String(init?.body));
+        if (method === 'eth_getTransactionReceipt') return new Response(JSON.stringify({ result: { status: '0x1' } }));
+        assert.equal(method, 'eth_call');
+        assert.deepEqual(params, [{ to: details.tokenAddress, data: details.allowanceCall.data }, 'latest']);
+        const next = scenario.allowances.shift();
+        assert.notEqual(next, undefined);
+        return new Response(JSON.stringify({ result: `0x${next!.toString(16).padStart(64, '0')}` }));
+      };
+      const sent = sendGateDeposit({
+        address: WALLET,
+        signMessage: async () => '',
+        signTypedData: async () => '',
+        sendTransaction: async (_deposit, tx, key) => {
+          keys.push(key);
+          if (key === 'reset') assert.equal(tx.data, erc20ApproveCalldata(VAULT, BigInt(0)));
+          return key;
+        },
+      }, review);
+      if (scenario.keys.includes('deposit')) assert.equal(await sent, 'deposit');
+      else await assert.rejects(sent, /allowance is too low/);
+      assert.deepEqual(keys, scenario.keys);
+      assert.deepEqual(scenario.allowances, []);
+    }
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test('a lost withdrawal response persists and replays the original attempt, then polls to completion', async () => {
+  const reviewed = issueWithdrawPreview('test-key', 'user-a', confirmation('10'));
+  const attempt: GateWithdrawalAttempt = {
+    input: { confirmation: reviewed.confirmation, previewToken: reviewed.previewToken, confirm: true, timestamp: 123, signature: 'signed' },
+    key: 'attempt-id', expiresAt: reviewed.expiresAt,
+  };
+  let stored: string | null = null;
+  const storage = {
+    get: async () => stored,
+    set: async (value: string) => { stored = value; },
+    remove: async () => { stored = null; },
+  };
+  let submits = 0;
+  let status = 11;
+  const api: GateApi = async <T>(path: string, body?: unknown, key?: string): Promise<T> => {
+    if (path === '/funding/withdraw/submit') {
+      assert.ok(stored);
+      assert.deepEqual(body, attempt.input);
+      assert.equal(key, attempt.key);
+      if (submits++ === 0) throw new Error('Lost response');
+      return { success: true, event_id: 'event-1' } as T;
+    }
+    if (path === '/funding/withdraw/status?event_id=event-1') return { status } as T;
+    assert.equal(path, '/funding/withdraw/pending');
+    return { pending: null } as T;
+  };
+  await assert.rejects(submitGateWithdrawal(api, storage, attempt), /Lost response/);
+  const resumed = await reconcileGateWithdrawal(api, storage);
+  assert.deepEqual(resumed, { attempt, pending: null });
+  assert.equal(await submitGateWithdrawal(api, storage, resumed.attempt!), 'event-1');
+  assert.equal((await reconcileGateWithdrawal(api, storage)).pending?.status, 11);
+  status = 20;
+  assert.deepEqual(await reconcileGateWithdrawal(api, storage), { attempt: null, pending: null });
+  assert.equal(stored, null);
+});
+
+test('pending Gate history can block new reviews after local storage is lost', async () => {
+  const pending = { event_id: 'event-1', status: 10 };
+  const api: GateApi = async <T>(path: string) => {
+    assert.equal(path, '/funding/withdraw/pending');
+    return { pending } as T;
+  };
+  assert.deepEqual(await reconcileGateWithdrawal(api, {
+    get: async () => null,
+    set: async () => assert.fail('unexpected write'),
+    remove: async () => assert.fail('unexpected removal'),
+  }), { attempt: null, pending });
+});
+
+test('an expired signed attempt can renew its preview only for unchanged terms', async () => {
+  const reviewed = issueWithdrawPreview('test-key', 'user-a', confirmation('10'), 1000);
+  const attempt: GateWithdrawalAttempt = {
+    input: { confirmation: reviewed.confirmation, previewToken: reviewed.previewToken, confirm: true, timestamp: 123, signature: 'signed' },
+    key: 'attempt-id', expiresAt: reviewed.expiresAt,
+  };
+  const renewed = issueWithdrawPreview('test-key', 'user-a', reviewed.confirmation, reviewed.expiresAt);
+  const api: GateApi = async <T>(path: string, body?: unknown) => {
+    assert.equal(path, '/funding/withdraw/preview');
+    assert.deepEqual(body, { amount: '10', network: 'base' });
+    return renewed as T;
+  };
+  assert.equal(await renewGateWithdrawal(api, attempt, 1001), attempt);
+  assert.deepEqual(await renewGateWithdrawal(api, attempt, reviewed.expiresAt), {
+    ...attempt, expiresAt: renewed.expiresAt, input: { ...attempt.input, previewToken: renewed.previewToken },
+  });
+  renewed.confirmation = { ...renewed.confirmation, maxPerDay: '111' };
+  await assert.rejects(renewGateWithdrawal(api, attempt, reviewed.expiresAt), /terms changed/);
 });

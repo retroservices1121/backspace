@@ -9,7 +9,8 @@
 //
 // Keep TypeScript 4.6 compatible: apps/web compiles this file.
 
-import { erc20AllowanceCalldata, erc20ApproveCalldata, normalizeEvmAddress } from './evm';
+import { createHmac, timingSafeEqual } from 'crypto';
+import { type Eip712TypedData, hexToBytes, erc20AllowanceCalldata, erc20ApproveCalldata, normalizeEvmAddress } from './evm';
 
 /** Funding network ids from the DexBuilder OpenAPI `OpenAPIChainId` enum. */
 export type GateFundingNetworkId = 'base' | 'bsc' | 'ethereum' | 'solana' | 'arbitrum';
@@ -92,7 +93,7 @@ export type FundingAction = 'deposit' | 'withdraw';
 export type FundingNetworkChoice = {
   action: FundingAction;
   requested: GateFundingNetworkId;
-  /** The chosen network, or null when no EVM network has this action enabled. */
+  /** The chosen network, or null when no in-app network supports this action. */
   network: FundingNetwork | null;
   /** True when `requested` was not listed or not enabled for this action. */
   fallback: boolean;
@@ -142,13 +143,13 @@ export function normalizeFundingNetworks(rows: unknown, asset = 'USDT'): Funding
 }
 
 function enabledFor(network: FundingNetwork, action: FundingAction): boolean {
-  return action === 'deposit' ? network.depositEnabled : network.withdrawEnabled;
+  return action === 'deposit' ? network.depositEnabled && network.walletBroadcastSupported : network.withdrawEnabled;
 }
 
 /**
  * Pick the funding network for an action.
  *   1. `requested` (default Base) when Gate lists it with the action enabled.
- *   2. Otherwise the first enabled of arbitrum, ethereum, then bsc.
+ *   2. Otherwise the first enabled of arbitrum and ethereum, then BSC for withdrawals.
  * Never invents a network that /networks did not return.
  */
 export function selectFundingNetwork(
@@ -483,7 +484,7 @@ export function buildWithdrawConfirmation(
   };
 }
 
-const ECHOED_FIELDS: Array<keyof WithdrawConfirmation> = ['asset', 'network', 'chainId', 'tokenAddress', 'amount', 'destination', 'fee'];
+const ECHOED_FIELDS: Array<keyof WithdrawConfirmation> = ['asset', 'network', 'chainId', 'tokenAddress', 'amount', 'destination', 'fee', 'minWithdraw', 'maxPerWithdrawal', 'maxPerDay'];
 
 /**
  * Check the client's echoed confirmation against a freshly built one. The
@@ -500,7 +501,7 @@ export function checkWithdrawEcho(input: unknown, expected: WithdrawConfirmation
     return { ok: false, code: 'destination_not_bound_wallet', error: 'Withdrawals can only go to your own trading wallet.' };
   }
   for (const field of ECHOED_FIELDS) {
-    const left = field === 'destination' ? destination : field === 'tokenAddress' ? normalizeEvmAddress(echoed[field]) : echoed[field] === undefined ? null : echoed[field];
+    const left = field === 'destination' ? destination : field === 'tokenAddress' ? normalizeEvmAddress(echoed[field]) : echoed[field];
     const right = expected[field];
     if (field === 'amount' && typeof left === 'string' && typeof right === 'string' && DECIMAL.test(left) && compareAmounts(left, right) === 0) continue;
     if (left !== right) {
@@ -508,6 +509,74 @@ export function checkWithdrawEcho(input: unknown, expected: WithdrawConfirmation
     }
   }
   return { ok: true };
+}
+
+const WITHDRAW_PREVIEW_TTL_MS = 10 * 60 * 1000;
+
+function previewMac(secret: string, authId: string, confirmation: WithdrawConfirmation, expiresAt: number) {
+  return createHmac('sha256', secret).update(JSON.stringify([
+    'gate-withdraw-preview-v1', authId, expiresAt, ECHOED_FIELDS.map((field) => confirmation[field]),
+  ])).digest();
+}
+
+export function issueWithdrawPreview(secret: string, authId: string, confirmation: WithdrawConfirmation, now = Date.now()) {
+  const expiresAt = now + WITHDRAW_PREVIEW_TTL_MS;
+  return { confirmation, expiresAt, previewToken: `${expiresAt}.${previewMac(secret, authId, confirmation, expiresAt).toString('hex')}` };
+}
+
+export function verifyWithdrawPreview(secret: string, authId: string, confirmation: WithdrawConfirmation, token: unknown, now = Date.now()) {
+  if (typeof token !== 'string' || !/^\d{1,16}\.[a-f0-9]{64}$/.test(token)) return false;
+  const [expiry, mac] = token.split('.');
+  if (!mac) return false;
+  const expiresAt = Number(expiry);
+  return Number.isSafeInteger(expiresAt) && expiresAt > now
+    && timingSafeEqual(Uint8Array.from(previewMac(secret, authId, confirmation, expiresAt)), hexToBytes(`0x${mac}`));
+}
+
+function matchesUint(value: unknown, expected: bigint): boolean {
+  if (typeof value === 'number') return Number.isSafeInteger(value) && value >= 0 && BigInt(value) === expected;
+  return typeof value === 'string' && /^(?:[0-9]+|0x[0-9a-f]+)$/i.test(value) && BigInt(value) === expected;
+}
+
+/**
+ * Gate documents the request terms and the EIP-712 encoding, but does not
+ * publish the inner type layout. Require recognizable, declared signed fields
+ * for each reviewed term. An unsupported layout must fail before signing.
+ */
+export function matchesWithdrawTypedData(data: Eip712TypedData, confirmation: WithdrawConfirmation, network: FundingNetwork): boolean {
+  if (data.primaryType === 'EIP712Domain') return false;
+  const fields = data.types[data.primaryType] || [];
+  if (fields.some((field) => !field || typeof field.name !== 'string' || typeof field.type !== 'string')) return false;
+  if (new Set(fields.map((field) => field.name)).size !== fields.length) return false;
+  const pick = (names: string[]) => fields.filter(({ name }) => names.includes(name.replace(/_/g, '').toLowerCase()));
+  const matchesAddress = (field: { name: string; type: string }, address: string) =>
+    (field.type === 'address' || field.type === 'string') && normalizeEvmAddress(data.message[field.name]) === address;
+  const amounts = pick(['amount', 'tokenamount']);
+  const tokens = pick(['token', 'tokenaddress']);
+  const symbols = pick(['asset', 'symbol', 'tokensymbol']);
+  const recipients = pick(['to', 'toaddress', 'destination', 'recipient', 'receiver', 'recipientaddress']);
+  const wallets = pick(['address', 'wallet', 'walletaddress']);
+  const chains = pick(['chain', 'network', 'chainid']);
+  const domainChain = data.domain.chainId;
+  const domainFields = data.types.EIP712Domain;
+  const signedDomainChain = domainChain !== undefined
+    && (!domainFields || domainFields.some((field) => field?.name === 'chainId' && /^uint\d*$/.test(field.type)));
+  const chainId = BigInt(confirmation.chainId);
+
+  return amounts.length > 0 && amounts.every(({ name, type }) => {
+    const value = data.message[name];
+    if (/^uint\d*$/.test(type)) return matchesUint(value, toUnits(confirmation.amount, network.decimals));
+    return type === 'string' && typeof value === 'string' && DECIMAL.test(value) && compareAmounts(value, confirmation.amount) === 0;
+  }) && tokens.length > 0 && tokens.every((field) => matchesAddress(field, confirmation.tokenAddress))
+    && symbols.every(({ name, type }) => type === 'string' && data.message[name] === confirmation.asset)
+    && (recipients.length > 0 || wallets.length > 0)
+    && [...recipients, ...wallets].every((field) => matchesAddress(field, confirmation.destination))
+    && (signedDomainChain || chains.length > 0)
+    && (domainChain === undefined || matchesUint(domainChain, chainId))
+    && chains.every(({ name, type }) => type === 'string'
+      ? data.message[name] === confirmation.network
+      : /^uint\d*$/.test(type) && matchesUint(data.message[name], chainId))
+    && (data.domain.verifyingContract === undefined || normalizeEvmAddress(data.domain.verifyingContract) === network.vaultAddress);
 }
 
 export function withdrawSignDataBody(confirmation: WithdrawConfirmation) {
