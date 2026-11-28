@@ -484,6 +484,38 @@ test('a stuck unconfirmed attempt becomes discardable only after its replay wind
   assert.equal((await startWithdrawPreview(h.deps(), terms('3'))).attemptId, 'attempt-2');
 });
 
+test('history captured before the settlement deadline cannot authorize discard', async () => {
+  const h = harness();
+  const { bound, submit } = await previewAndSign(h);
+  h.gate.submit = () => { throw new Error('socket hang up'); };
+  await assert.rejects(submitBoundWithdrawal(h.deps(), submit), code('gate_unavailable'));
+
+  const deadline = bound.expiresAt + WITHDRAW_SEND_SETTLE_MS;
+  h.advance(deadline - h.at() - 1);
+  const platform = h.gate.platform;
+  h.gate.platform = async <T>(path: string, options?: BrokerRequestOptions): Promise<T> => {
+    const response = await platform<T>(path, options);
+    if (path === 'withdraw/history' && h.at() < deadline) {
+      h.advance(2);
+      h.gate.history = [{
+        event_id: 'event-late', status: 10, amount: '10', asset: 'USDT', network: 'base', created_at: Math.floor(T0 / 1000),
+      }];
+    }
+    return response;
+  };
+
+  await assert.rejects(discardWithdrawAttempt(h.deps(), submit), code('withdraw_not_discardable'));
+  assert.equal(h.at(), deadline + 1);
+  assert.equal((await h.store.findActive('user-a'))?.id, submit.attemptId);
+
+  h.gate.statuses['event-late'] = 10;
+  await assert.rejects(discardWithdrawAttempt(h.deps(), submit), code('withdraw_not_discardable'));
+  const active = await h.store.findActive('user-a');
+  assert.equal(active?.id, submit.attemptId);
+  assert.equal(active?.eventId, 'event-late');
+  await assert.rejects(startWithdrawPreview(h.deps(), terms()), code('withdraw_pending'));
+});
+
 test('an unsigned review open on another device can be discarded, and then cannot be signed', async () => {
   const h = harness();
   const preview = await startWithdrawPreview(h.deps(), terms());

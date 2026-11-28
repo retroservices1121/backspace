@@ -318,6 +318,7 @@ async function settle(deps: WithdrawFlowDeps, record: WithdrawAttemptRecord, eve
  * attempts that were never sent to Gate once they expire.
  */
 async function reconcile(deps: WithdrawFlowDeps): Promise<Reconciled> {
+  const historyStartedAt = await deps.store.readClock();
   const history = await readWithdrawHistory(deps.platform);
   const pendingRow = history.find((row) => typeof row.status === 'number' && PENDING_STATUSES.includes(row.status));
   let pending = pendingRow ? pendingView(pendingRow) : null;
@@ -371,10 +372,10 @@ async function reconcile(deps: WithdrawFlowDeps): Promise<Reconciled> {
 
   // Unconfirmed without a known event: discardable only once the signed
   // payload can no longer be replayed, every claimed send (first or replay)
-  // has settled, and Gate shows nothing in flight.
+  // has settled before the history request, and Gate shows nothing in flight.
   const lastSent = lastSendStart(record)!;
   const settledAt = record.bindingExpiresAt === null ? lastSent : Math.max(record.bindingExpiresAt, lastSent);
-  const quiet = record.state === 'unconfirmed' && settledAt + WITHDRAW_SEND_SETTLE_MS <= now;
+  const quiet = record.state === 'unconfirmed' && settledAt + WITHDRAW_SEND_SETTLE_MS <= historyStartedAt;
   return { record, pending, discardable: quiet && !pending };
 }
 
