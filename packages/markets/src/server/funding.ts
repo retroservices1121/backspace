@@ -639,44 +639,71 @@ function matchesDecimalField(type: string, value: unknown, expected: string | nu
   return type === 'string' && typeof value === 'string' && DECIMAL.test(value) && compareAmounts(value, expected) === 0;
 }
 
-type TypedField = { name: string; type: string; value: unknown };
+type TypedField = { name: string; type: string; value: unknown; depth: number };
+
+type TypedDataWalk = {
+  /** Primitive values, each under its own (innermost) field name. */
+  leaves: TypedField[];
+  /** Names of fields whose type is a struct or an array. */
+  containers: string[];
+};
 
 /**
  * Every primitive field of `value` (of struct type `rootType`) at any nesting
  * level, following the same type graph the EIP-712 encoder hashes (structs
- * and arrays of either). Returns null when a value does not fit its declared
- * type.
+ * and arrays of either), plus the names of the struct and array fields on
+ * the way. Leaf `depth` is 1 for a direct field of the root struct. Returns
+ * null when a value does not fit its declared type.
  */
-function typedDataLeaves(data: Eip712TypedData, rootType: string, rootValue: unknown): TypedField[] | null {
+function walkTypedData(data: Eip712TypedData, rootType: string, rootValue: unknown): TypedDataWalk | null {
   const leaves: TypedField[] = [];
+  const containers: string[] = [];
   const walk = (name: string, type: string, value: unknown, depth: number): boolean => {
     if (depth > 16) return false;
     const array = /^(.*)\[(\d*)\]$/.exec(type);
     if (array) {
-      return Array.isArray(value) && value.every((item) => walk(name, array[1]!, item, depth + 1));
+      containers.push(name);
+      return Array.isArray(value) && value.every((item) => walk(name, array[1]!, item, depth));
     }
     const fields = data.types[type];
     if (fields) {
+      if (depth > 0) containers.push(name);
       if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
       const record = value as Record<string, unknown>;
       return fields.every((field) => Boolean(field) && typeof field.name === 'string' && typeof field.type === 'string'
         && walk(field.name, field.type, record[field.name], depth + 1));
     }
-    leaves.push({ name, type, value });
+    leaves.push({ name, type, value, depth });
     return true;
   };
   if (!data.types[rootType] || !walk('', rootType, rootValue, 0)) return null;
-  return leaves;
+  return { leaves, containers };
 }
+
+const termKey = (name: string) => name.replace(/_/g, '').toLowerCase();
+
+const FEE_TERMS = ['fee', 'withdrawfee', 'feeamount'];
+const MIN_TERMS = ['minwithdraw', 'minamount'];
+const ONCE_TERMS = ['maxperwithdrawal', 'once', 'oncelimit', 'maxwithdraw', 'maxamount'];
+const DAY_TERMS = ['maxperday', 'day', 'daylimit', 'dailylimit'];
+const TIME_TERMS = ['timestamp', 'ts', 'time'];
+const RECOGNIZED_TERMS = [...FEE_TERMS, ...MIN_TERMS, ...ONCE_TERMS, ...DAY_TERMS, ...TIME_TERMS];
+const STANDARD_DOMAIN_FIELDS = ['name', 'version', 'chainId', 'verifyingContract', 'salt'];
 
 /**
  * Gate's typed-data schema is not fully published. When it does carry a fee,
  * a limit or a timestamp, at any nesting level of the signed message or of
  * an explicitly declared (and so hashed) EIP712Domain, each must agree with
  * the reviewed terms and with the timestamp sign_data returned. Absent
- * fields are allowed. A declared domain whose values do not fit its types
- * cannot be checked and is rejected. Without a declared EIP712Domain only
- * the standard domain fields are hashed, and none of them carry these terms.
+ * fields are allowed. Without a declared EIP712Domain only the standard
+ * domain fields are hashed, and none of them carry these terms.
+ *
+ * Shapes that cannot be checked are rejected: a field named as one of these
+ * terms must be a scalar (never a struct or array), and a declared domain
+ * may only hash the standard domain fields at its top level plus recognized
+ * term scalars (at any depth). A declared domain whose values do not fit its
+ * types is rejected too. Unknown message fields are allowed: Gate's message
+ * layout is unpublished, and the reviewed terms are checked separately.
  */
 export function matchesWithdrawTypedDataExtras(
   data: Eip712TypedData,
@@ -684,20 +711,27 @@ export function matchesWithdrawTypedDataExtras(
   network: FundingNetwork,
   timestamp: number,
 ): boolean {
-  const messageLeaves = typedDataLeaves(data, data.primaryType, data.message);
-  if (!messageLeaves) return false;
-  const leaves = [...messageLeaves];
+  const message = walkTypedData(data, data.primaryType, data.message);
+  if (!message) return false;
+  const leaves = [...message.leaves];
+  const containers = [...message.containers];
   if (data.types.EIP712Domain) {
-    const domainLeaves = typedDataLeaves(data, 'EIP712Domain', data.domain);
-    if (!domainLeaves) return false;
-    leaves.push(...domainLeaves);
+    const domain = walkTypedData(data, 'EIP712Domain', data.domain);
+    if (!domain) return false;
+    const checkable = domain.leaves.every(({ name, depth }) => RECOGNIZED_TERMS.includes(termKey(name))
+      || (depth === 1 && STANDARD_DOMAIN_FIELDS.includes(name)));
+    if (!checkable) return false;
+    leaves.push(...domain.leaves);
+    containers.push(...domain.containers);
   }
-  const named = (names: string[]) => leaves.filter(({ name }) => names.includes(name.replace(/_/g, '').toLowerCase()));
+  // A recognized term wrapped in a struct or array would be hashed under another name.
+  if (containers.some((name) => RECOGNIZED_TERMS.includes(termKey(name)))) return false;
+  const named = (names: string[]) => leaves.filter(({ name }) => names.includes(termKey(name)));
   const decimalTerms: Array<[string[], string | null]> = [
-    [['fee', 'withdrawfee', 'feeamount'], confirmation.fee],
-    [['minwithdraw', 'minamount'], confirmation.minWithdraw],
-    [['maxperwithdrawal', 'once', 'oncelimit', 'maxwithdraw', 'maxamount'], confirmation.maxPerWithdrawal],
-    [['maxperday', 'day', 'daylimit', 'dailylimit'], confirmation.maxPerDay],
+    [FEE_TERMS, confirmation.fee],
+    [MIN_TERMS, confirmation.minWithdraw],
+    [ONCE_TERMS, confirmation.maxPerWithdrawal],
+    [DAY_TERMS, confirmation.maxPerDay],
   ];
   for (const [names, expected] of decimalTerms) {
     if (!named(names).every(({ type, value }) => matchesDecimalField(type, value, expected, network.decimals))) return false;
@@ -705,7 +739,7 @@ export function matchesWithdrawTypedDataExtras(
   const expectedTimes = [BigInt(timestamp)];
   // Accept the same instant in seconds when sign_data reported milliseconds.
   if (timestamp >= 1e12) expectedTimes.push(BigInt(Math.floor(timestamp / 1000)));
-  return named(['timestamp', 'ts', 'time']).every(({ type, value }) => {
+  return named(TIME_TERMS).every(({ type, value }) => {
     if (type === 'string') return typeof value === 'string' && expectedTimes.some((time) => value === time.toString());
     return /^uint\d*$/.test(type) && expectedTimes.some((time) => matchesUint(value, time));
   });

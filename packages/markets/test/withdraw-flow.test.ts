@@ -905,3 +905,78 @@ test('sign_data is refused when a signed domain fee disagrees', async () => {
   }), code('gate_withdraw_terms_mismatch'));
   assert.equal((await h.store.findActive('user-a'))?.state, 'previewed');
 });
+
+test('a recognized term wrapped in a struct or array is rejected, in the domain or the message', () => {
+  const reviewed = terms();
+  const check = (data: Eip712TypedData) => matchesWithdrawTypedData(data, reviewed, NETWORK)
+    && matchesWithdrawTypedDataExtras(data, reviewed, NETWORK, GATE_TS);
+  // Domain `Fee fee` with `Fee { uint256 value }`: hashed, but `fee` would never be checked.
+  const feeStruct = (value: string) => withDomain(
+    reviewed, [{ name: 'fee', type: 'Fee' }], { fee: { value } }, { Fee: [{ name: 'value', type: 'uint256' }] },
+  );
+  assert.equal(check(feeStruct('2000000')), false);
+  assert.equal(check(feeStruct('1000000')), false);
+  assert.notEqual(bytesToHex(hashTypedData(feeStruct('1000000'))), bytesToHex(hashTypedData(feeStruct('2000000'))));
+  // Arrays of a term are not a checkable scalar either.
+  assert.equal(check(withDomain(reviewed, [{ name: 'timestamp', type: 'uint64[]' }], { timestamp: [GATE_TS] })), false);
+  // The same holds for message fields named as a term.
+  const base = withdrawTypedData(reviewed);
+  assert.equal(check({
+    ...base,
+    types: { Withdraw: [...base.types.Withdraw!, { name: 'withdraw_fee', type: 'Amount' }], Amount: [{ name: 'value', type: 'uint256' }] },
+    message: { ...base.message, withdraw_fee: { value: '1000000' } },
+  }), false);
+  assert.equal(check({
+    ...base,
+    types: { Withdraw: [...base.types.Withdraw!, { name: 'fee', type: 'uint256[]' }] },
+    message: { ...base.message, fee: ['1000000'] },
+  }), false);
+  // Unknown message fields (Gate's message layout is unpublished) are still allowed.
+  assert.equal(check({
+    ...base,
+    types: { Withdraw: [...base.types.Withdraw!, { name: 'nonce', type: 'uint256' }, { name: 'extra', type: 'Extra' }], Extra: [{ name: 'value', type: 'uint256' }] },
+    message: { ...base.message, nonce: '7', extra: { value: '1' } },
+  }), true);
+});
+
+test('a declared domain that hashes leaves which are neither standard domain fields nor recognized terms is rejected', () => {
+  const reviewed = terms();
+  const check = (data: Eip712TypedData) => matchesWithdrawTypedData(data, reviewed, NETWORK)
+    && matchesWithdrawTypedDataExtras(data, reviewed, NETWORK, GATE_TS);
+  assert.equal(check(withDomain(
+    reviewed, [{ name: 'extra', type: 'Extra' }], { extra: { value: '1' } }, { Extra: [{ name: 'value', type: 'uint256' }] },
+  )), false);
+  assert.equal(check(withDomain(reviewed, [{ name: 'nonce', type: 'uint256' }], { nonce: '1' })), false);
+  // A standard field name nested inside a domain struct is not a standard domain field.
+  assert.equal(check(withDomain(
+    reviewed, [{ name: 'meta', type: 'DomainMeta' }], { meta: { name: 'Vault' } }, { DomainMeta: [{ name: 'name', type: 'string' }] },
+  )), false);
+  // Standard fields (including salt and version) and recognized term scalars, at any depth, still pass.
+  assert.equal(check(withDomain(
+    reviewed,
+    [{ name: 'version', type: 'string' }, { name: 'salt', type: 'bytes32' }, { name: 'meta', type: 'DomainMeta' }],
+    { version: '1', salt: `0x${'00'.repeat(32)}`, meta: { fee: '1000000', ts: GATE_TS } },
+    { DomainMeta: [{ name: 'fee', type: 'uint256' }, { name: 'ts', type: 'uint256' }] },
+  )), true);
+});
+
+test('sign_data is refused (no sign token) when a domain fee struct hides a mismatched value', async () => {
+  const h = harness();
+  const reviewed = terms();
+  const data = withDomain(reviewed, [{ name: 'fee', type: 'Fee' }], { fee: { value: '9000000' } }, { Fee: [{ name: 'value', type: 'uint256' }] });
+  const platform = h.gate.platform;
+  const deps = (): WithdrawFlowDeps => ({
+    ...h.deps(),
+    platform: async <T>(path: string, options?: BrokerRequestOptions) => (path === 'withdraw/sign_data'
+      ? { data: `0x${Buffer.from(JSON.stringify(data), 'utf8').toString('hex')}`, timestamp: GATE_TS } as T
+      : platform<T>(path, options)),
+  });
+  const preview = await startWithdrawPreview(deps(), reviewed);
+  await assert.rejects(bindWithdrawSignData(deps(), NETWORK, reviewed, {
+    attemptId: preview.attemptId, confirm: true, confirmation: preview.confirmation, previewToken: preview.previewToken,
+  }), code('gate_withdraw_terms_mismatch'));
+  const record = await h.store.findActive('user-a');
+  assert.equal(record?.state, 'previewed');
+  assert.equal(record?.typedDataHash, null);
+  assert.equal(record?.bindingExpiresAt, null);
+});
