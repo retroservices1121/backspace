@@ -1,6 +1,6 @@
 import {
   type BrokerRequestOptions, type GateAccountProduct, type GateAccountRecord, type GateAccountStore,
-  accountRequest, GateAccountError, GateBrokerClient, gateNotConfigured, isBrokerConfigured,
+  accountRequest, BROKER_REQUEST_TIMEOUT_MS, GateAccountError, GateBrokerClient, gateNotConfigured, isBrokerConfigured,
   isGateAccountError, normalizeEvmAddress, REGISTRATION_IN_FLIGHT_SECONDS, resolveRegisteredWallet,
 } from '@backspace/markets/server';
 import prisma from '@src/api2/prisma';
@@ -45,6 +45,11 @@ async function withUserLock<T>(authId: string, action: (tx: Tx, userId: bigint) 
   }
 }
 
+async function registrationClock(db: Pick<Tx, '$queryRaw'>): Promise<number> {
+  const [sample] = await db.$queryRaw<Array<{ at: Date }>>`SELECT date_trunc('milliseconds', clock_timestamp() AT TIME ZONE 'UTC') AS "at"`;
+  return sample.at.getTime();
+}
+
 function accountStore(db: typeof prisma): GateAccountStore {
   async function findUserId(authId: string) {
     const user = await db.user.findUnique({ where: { authId }, select: { id: true } });
@@ -63,8 +68,9 @@ function accountStore(db: typeof prisma): GateAccountStore {
       });
       return row?.user.authId ?? null;
     },
+    registrationClock: () => registrationClock(db),
     // Committed before users/register is sent.
-    async reserve(authId, chain, address, token, now) {
+    async reserve(authId, chain, address, token) {
       return withUserLock(authId, async (tx, userId) => {
         const where = { userId_chain: { userId, chain } };
         const existing = await tx.gateAccount.findUnique({ where });
@@ -73,7 +79,7 @@ function accountStore(db: typeof prisma): GateAccountStore {
           // The caller reconciles with Gate and releases a confirmed-unregistered wallet first.
           throw bindingConflict();
         }
-        const at = now();
+        const at = await registrationClock(tx);
         const pending = existing?.registerPendingUntil?.getTime() ?? 0;
         const open = pending > at;
         // Another request still owns an open lease: it may be in flight, so never replace its token.
@@ -86,6 +92,20 @@ function accountStore(db: typeof prisma): GateAccountStore {
         return { inherited: open, until };
       });
     },
+    async registerDispatchBudget(authId, chain, address, token, registered) {
+      return withUserLock(authId, async (tx, userId) => {
+        // Also lock the account row against finishRegister and save.
+        const [row] = await tx.$queryRaw<Array<{ registerPendingUntil: Date | null }>>`
+          SELECT "registerPendingUntil" FROM "GateAccount"
+          WHERE "userId" = ${userId} AND chain = ${chain} AND address = ${address}
+            AND "registerToken" = ${token} AND ("registeredAt" IS NOT NULL) = ${registered}
+          FOR NO KEY UPDATE
+        `;
+        if (!row?.registerPendingUntil) return null;
+        const at = await registrationClock(tx);
+        return row.registerPendingUntil.getTime() - at - 2 * BROKER_REQUEST_TIMEOUT_MS;
+      });
+    },
     async finishRegister(authId, chain, address, token, settled) {
       const userId = await findUserId(authId);
       await db.gateAccount.updateMany({
@@ -93,11 +113,12 @@ function accountStore(db: typeof prisma): GateAccountStore {
         data: settled ? { registerToken: null, registerPendingUntil: null } : { registerToken: null },
       });
     },
-    async release(authId, chain, address, now, guard) {
+    async release(authId, chain, address, guard) {
       return withUserLock(authId, async (tx, userId) => {
         const base = { userId, chain, address, registeredAt: null };
         // A wallet switch only releases the generation it reconciled, once that window has lapsed.
-        if ('generation' in guard && guard.generation.registerPendingUntil && guard.generation.registerPendingUntil > now) return false;
+        if ('generation' in guard && guard.generation.registerPendingUntil
+          && guard.generation.registerPendingUntil.getTime() > await registrationClock(tx)) return false;
         const released = await tx.gateAccount.deleteMany({
           where: 'token' in guard
             // The owning request, after Gate definitively rejected its own register.

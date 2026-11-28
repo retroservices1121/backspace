@@ -306,6 +306,8 @@ export type BrokerRequestOptions = {
    * with BrokerDispatchDeadlineError; nothing reached Gate in that case.
    */
   dispatchDeadline?: BrokerDispatchDeadline;
+  /** Store-verified time remaining to dispatch, or null if dispatch is denied. */
+  dispatchBudget?: () => Promise<number | null>;
 };
 
 export type BrokerDispatchDeadline = {
@@ -507,6 +509,13 @@ export class GateBrokerClient {
       await this.syncClock(signal).catch(() => { this.clockSyncedAt = this.now(); });
     }
     const prepared = this.prepare(path, options);
+    if (options.dispatchBudget) {
+      if (state.timedOut || signal?.aborted || performance.now() >= state.expiresAt) throw requestTimedOut();
+      // Include time spent waiting for the store in the elapsed budget.
+      const startedAt = performance.now();
+      const budget = await options.dispatchBudget();
+      if (budget === null || performance.now() - startedAt >= budget) throw new BrokerDispatchDeadlineError();
+    }
     const dispatch = options.dispatchDeadline;
     const dispatchExpired = dispatch && (dispatch.now || Date.now)() >= dispatch.at;
     // Clock sync can resume when the deadline has passed but the timer callback
