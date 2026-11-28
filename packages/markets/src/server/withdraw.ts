@@ -66,6 +66,11 @@ export type WithdrawAttemptRecord = {
   gateStatus: number | null;
   /** Epoch ms of the first submit. */
   submittedAt: number | null;
+  /**
+   * Epoch ms at which the latest send (first or replay) was claimed. That
+   * send may be outstanding until `lastSendAt + WITHDRAW_SEND_SETTLE_MS`.
+   */
+  lastSendAt: number | null;
   createdAt: number;
 };
 
@@ -79,8 +84,8 @@ export interface WithdrawAttemptStore {
   create(authId: string, record: WithdrawAttemptRecord): Promise<WithdrawAttemptRecord>;
   /**
    * Compare-and-set: apply `patch` only when the attempt is still in one of
-   * `from` (and, with `guard.noEvent`, still has no Gate event id). Returns
-   * the updated record, or null when the condition did not hold.
+   * `from` and every condition in `guard` holds (see WithdrawTransitionGuard).
+   * Returns the updated record, or null when the condition did not hold.
    * A terminal `patch.state` frees the user's active slot.
    */
   transition(
@@ -88,7 +93,14 @@ export interface WithdrawAttemptStore {
   ): Promise<WithdrawAttemptRecord | null>;
 }
 
-export type WithdrawTransitionGuard = { noEvent?: boolean };
+export type WithdrawTransitionGuard = {
+  /** Still has no Gate event id. */
+  noEvent?: boolean;
+  /** Epoch ms: the sign binding is still live then (`bindingExpiresAt > liveAt`). Used when claiming a send. */
+  liveAt?: number;
+  /** Epoch ms: no send was claimed after it (`lastSendAt` is null or `<= quietSince`). */
+  quietSince?: number;
+};
 
 export type WithdrawPlatform = <T>(path: string, options?: BrokerRequestOptions) => Promise<T>;
 
@@ -143,6 +155,12 @@ export type WithdrawAttemptView = {
 export type WithdrawActivity = { attempt: WithdrawAttemptView | null; pending: GatePendingWithdrawal | null };
 
 const PENDING_STATUSES = [10, 11];
+
+/** Latest time a send for this attempt may have started. */
+function lastSendStart(record: WithdrawAttemptRecord): number | null {
+  const times = [record.submittedAt, record.lastSendAt].filter((time): time is number => time !== null);
+  return times.length ? Math.max(...times) : null;
+}
 /**
  * Clock skew tolerated between our first-submit time and Gate's row time
  * (also covers Gate reporting whole seconds). Anything older is a different,
@@ -166,6 +184,12 @@ const attemptClosed = () => new GateAccountError(
   409,
   'withdraw_attempt_closed',
   'This withdrawal is no longer active. Check its status or review a new withdrawal.',
+);
+
+const bindingExpired = () => new GateAccountError(
+  409,
+  'withdraw_binding_expired',
+  'This signed withdrawal can no longer be sent. Check its status, then discard it to review a new one.',
 );
 
 const invalid = (code: string, message: string) => new GateAccountError(400, code, message);
@@ -315,21 +339,24 @@ async function reconcile(deps: WithdrawFlowDeps): Promise<Reconciled> {
     return { record, pending, discardable: true };
   }
 
-  const submittedAt = record.submittedAt;
+  const sentAt = lastSendStart(record)!;
   if (record.state === 'submitted') {
     // A first send with no event id is in flight. Only once it can no longer
     // be outstanding is it treated as lost and moved to unconfirmed; it is
     // never discardable from here.
-    if (now - submittedAt < WITHDRAW_SEND_SETTLE_MS) return { record, pending, discardable: false };
-    const lost = await deps.store.transition(deps.authId, record.id, ['submitted'], { state: 'unconfirmed' }, { noEvent: true });
+    if (now - sentAt < WITHDRAW_SEND_SETTLE_MS) return { record, pending, discardable: false };
+    const lost = await deps.store.transition(
+      deps.authId, record.id, ['submitted'], { state: 'unconfirmed' }, { noEvent: true, quietSince: now - WITHDRAW_SEND_SETTLE_MS },
+    );
     if (!lost) return reconcile(deps);
     record = lost;
   }
 
   // Unconfirmed without a known event: discardable only once the signed
-  // payload can no longer be replayed, any replay started before that has
-  // finished, and Gate shows nothing in flight.
-  const settledAt = record.bindingExpiresAt === null ? submittedAt : Math.max(record.bindingExpiresAt, submittedAt);
+  // payload can no longer be replayed, every claimed send (first or replay)
+  // has settled, and Gate shows nothing in flight.
+  const lastSent = lastSendStart(record)!;
+  const settledAt = record.bindingExpiresAt === null ? lastSent : Math.max(record.bindingExpiresAt, lastSent);
   const quiet = record.state === 'unconfirmed' && settledAt + WITHDRAW_SEND_SETTLE_MS <= now;
   return { record, pending, discardable: quiet && !pending };
 }
@@ -367,6 +394,7 @@ export async function startWithdrawPreview(deps: WithdrawFlowDeps, confirmation:
     eventId: null,
     gateStatus: null,
     submittedAt: null,
+    lastSendAt: null,
     createdAt: now,
   });
   return { ...preview, attemptId: record.id };
@@ -475,9 +503,7 @@ export async function submitBoundWithdrawal(deps: WithdrawFlowDeps, input: Withd
     typedDataHash: record.typedDataHash, expiresAt: record.bindingExpiresAt,
   };
   if (!verifyWithdrawSignToken(deps.secret, deps.authId, binding, input.signToken, now)) {
-    if (record.bindingExpiresAt <= now) {
-      throw new GateAccountError(409, 'withdraw_binding_expired', 'This signed withdrawal can no longer be sent. Check its status, then discard it to review a new one.');
-    }
+    if (record.bindingExpiresAt <= now) throw bindingExpired();
     throw invalid('invalid_withdraw_binding', 'This withdrawal signature request is invalid. Review the withdrawal again.');
   }
   if (input.timestamp !== record.gateTimestamp) throw invalid('invalid_withdrawal', 'The timestamp does not match the signed withdrawal.');
@@ -499,12 +525,26 @@ export async function submitBoundWithdrawal(deps: WithdrawFlowDeps, input: Withd
   // First send: the only send whose definitive rejection may close the attempt.
   // A replay (after a send whose outcome is unknown) first marks the attempt
   // unconfirmed, so a rejection racing in from an earlier send cannot fail it.
+  //
+  // The claim re-checks the binding at claim time, not against the clock
+  // sampled when this request started: a request admitted just before expiry
+  // must not start a send after it, when discard may already treat the
+  // attempt as quiet. A successful claim records `lastSendAt`, so discard and
+  // reconcile treat this send as outstanding until it settles.
   const first = record.state === 'signed' && record.submittedAt === null;
+  const claimAt = nowMs(deps);
+  if (record.bindingExpiresAt <= claimAt) throw bindingExpired();
+  const claim = { noEvent: true, liveAt: claimAt };
   const sending = first
-    ? await deps.store.transition(deps.authId, record.id, ['signed'], { state: 'submitted', signatureHash: sigHash, submittedAt: now }, { noEvent: true })
-    : await deps.store.transition(deps.authId, record.id, ['submitted', 'unconfirmed'], { state: 'unconfirmed', signatureHash: sigHash }, { noEvent: true });
+    ? await deps.store.transition(deps.authId, record.id, ['signed'], {
+      state: 'submitted', signatureHash: sigHash, submittedAt: claimAt, lastSendAt: claimAt,
+    }, claim)
+    : await deps.store.transition(deps.authId, record.id, ['submitted', 'unconfirmed'], {
+      state: 'unconfirmed', signatureHash: sigHash, lastSendAt: claimAt,
+    }, claim);
   if (!sending) {
     // Another request moved the attempt first (e.g. a concurrent first send): retry as a replay.
+    // The retry re-verifies the binding, so an expired one is refused there without a send.
     if (first) return submitBoundWithdrawal(deps, input);
     throw attemptClosed();
   }
@@ -567,8 +607,10 @@ export async function discardWithdrawAttempt(deps: WithdrawFlowDeps, input: { at
       { details: activity(reconciled, nowMs(deps)) },
     );
   }
-  // Never close an attempt that gained a Gate event id since it was checked.
-  const closed = await deps.store.transition(deps.authId, record.id, [record.state], { state: 'discarded' }, { noEvent: true });
+  // Never close an attempt that gained a Gate event id, or whose latest send
+  // could still be outstanding, since it was checked.
+  const quietSince = nowMs(deps) - WITHDRAW_SEND_SETTLE_MS;
+  const closed = await deps.store.transition(deps.authId, record.id, [record.state], { state: 'discarded' }, { noEvent: true, quietSince });
   if (!closed) throw withdrawPending(activity(await reconcile(deps), nowMs(deps)));
   return activity(await reconcile(deps), nowMs(deps));
 }

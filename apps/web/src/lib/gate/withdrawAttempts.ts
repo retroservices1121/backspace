@@ -20,6 +20,7 @@ function record(row: Row): WithdrawAttemptRecord {
     eventId: row.eventId,
     gateStatus: row.gateStatus,
     submittedAt: time(row.submittedAt),
+    lastSendAt: time(row.lastSendAt),
     createdAt: row.createdAt.getTime(),
   };
 }
@@ -38,6 +39,7 @@ function columns(patch: Partial<WithdrawAttemptRecord>) {
     eventId: patch.eventId,
     gateStatus: patch.gateStatus,
     submittedAt: date(patch.submittedAt),
+    lastSendAt: date(patch.lastSendAt),
   };
 }
 
@@ -85,7 +87,14 @@ export const gateWithdrawAttemptStore: WithdrawAttemptStore = {
     const id = await userId(authId);
     const terminal = patch.state !== undefined && isTerminalWithdrawState(patch.state);
     const updated = await prisma.gateWithdrawalAttempt.updateMany({
-      where: { id: attemptId, userId: id, activeUserId: id, state: { in: from }, ...(guard?.noEvent ? { eventId: null } : {}) },
+      where: {
+        id: attemptId, userId: id, activeUserId: id, state: { in: from },
+        ...(guard?.noEvent ? { eventId: null } : {}),
+        // Claiming a send: the binding must still be live at claim time.
+        ...(guard?.liveAt !== undefined ? { bindingExpiresAt: { gt: new Date(guard.liveAt) } } : {}),
+        // No send may still be within its settle window.
+        ...(guard?.quietSince !== undefined ? { OR: [{ lastSendAt: null }, { lastSendAt: { lte: new Date(guard.quietSince) } }] } : {}),
+      },
       data: { ...columns(patch), ...(terminal ? { activeUserId: null } : {}) },
     });
     if (!updated.count) return null;

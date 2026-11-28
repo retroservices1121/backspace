@@ -179,6 +179,8 @@ class MemoryAttempts implements WithdrawAttemptStore {
   async transition(authId: string, id: string, from: WithdrawAttemptState[], patch: Partial<WithdrawAttemptRecord>, guard?: WithdrawTransitionGuard) {
     const row = this.rows.find((item) => item.id === id && item.authId === authId && item.active);
     if (!row || !from.includes(row.state) || (guard?.noEvent && row.eventId !== null)) return null;
+    if (guard?.liveAt !== undefined && (row.bindingExpiresAt === null || row.bindingExpiresAt <= guard.liveAt)) return null;
+    if (guard?.quietSince !== undefined && row.lastSendAt !== null && row.lastSendAt > guard.quietSince) return null;
     Object.assign(row, patch);
     if (isTerminalWithdrawState(row.state)) row.active = false;
     return this.strip(row);
@@ -688,6 +690,135 @@ test('a first send lost mid-flight is reconciled to unconfirmed only after it ca
   h.advance(WITHDRAW_SEND_SETTLE_MS);
   assert.equal((await withdrawActivity(h.deps())).attempt?.discardable, true);
   assert.deepEqual(await discardWithdrawAttempt(h.deps(), { attemptId: 'attempt-1' }), { attempt: null, pending: null });
+});
+
+/** A store whose reads take `delay` ms of the harness clock (a slow database), once armed. */
+class SlowReadAttempts extends MemoryAttempts {
+  delay = 0;
+
+  onRead: (ms: number) => void = () => undefined;
+
+  async findActive(authId: string) {
+    const row = await super.findActive(authId);
+    if (this.delay) {
+      this.onRead(this.delay);
+      this.delay = 0;
+    }
+    return row;
+  }
+}
+
+function slowHarness() {
+  const h = harness();
+  const store = new SlowReadAttempts();
+  store.onRead = h.advance;
+  const deps = (): WithdrawFlowDeps => ({ ...h.deps(), store });
+  return { ...h, store, deps };
+}
+
+async function signWith(deps: () => WithdrawFlowDeps) {
+  const preview = await startWithdrawPreview(deps(), terms());
+  const input = { attemptId: preview.attemptId, confirm: true, confirmation: preview.confirmation, previewToken: preview.previewToken };
+  const bound = await bindWithdrawSignData(deps(), NETWORK, terms(), input);
+  return { bound, submit: { ...input, signToken: bound.signToken, timestamp: bound.timestamp, signature: sign(hashTypedData(bound.typedData)) } };
+}
+
+test('a replay admitted just before expiry whose send would be claimed after expiry never calls Gate', async () => {
+  const h = slowHarness();
+  const { bound, submit } = await signWith(h.deps);
+  h.gate.submit = () => { throw new Error('socket hang up'); };
+  await assert.rejects(submitBoundWithdrawal(h.deps(), submit), code('gate_unavailable'));
+  const firstSend = (await h.store.findActive('user-a'))!;
+  assert.equal(firstSend.state, 'unconfirmed');
+  assert.equal(firstSend.lastSendAt, T0);
+
+  // Admitted 1 ms before expiry; the database read takes until after the assumed quiet period.
+  h.advance(bound.expiresAt - 1 - h.at());
+  h.store.delay = WITHDRAW_SEND_SETTLE_MS + 1_000;
+  h.gate.submit = () => { throw new Error('replay must not be sent'); };
+  await assert.rejects(submitBoundWithdrawal(h.deps(), submit), code('withdraw_binding_expired'));
+  assert.equal(h.gate.count('withdraw/submit'), 1);
+  // Nothing was claimed at the early clock sample: no new send marker, state unchanged.
+  const after = (await h.store.findActive('user-a'))!;
+  assert.equal(after.state, 'unconfirmed');
+  assert.equal(after.lastSendAt, T0);
+});
+
+test('a first send admitted just before expiry but claimed after it stays unsent and expires', async () => {
+  const h = slowHarness();
+  const { bound, submit } = await signWith(h.deps);
+  h.advance(bound.expiresAt - 1 - h.at());
+  h.store.delay = 5;
+  await assert.rejects(submitBoundWithdrawal(h.deps(), submit), code('withdraw_binding_expired'));
+  assert.equal(h.gate.count('withdraw/submit'), 0);
+  const record = h.store.rows[0]!;
+  assert.equal(record.state, 'signed');
+  assert.equal(record.submittedAt, null);
+  assert.equal(record.lastSendAt, null);
+  // Never sent, so the usual expiry of unsent attempts applies.
+  assert.deepEqual(await withdrawActivity(h.deps()), { attempt: null, pending: null });
+  assert.equal(record.state, 'expired');
+});
+
+test('a claimed replay keeps discard blocked until its send settles, and its late success still stores the event id', async () => {
+  const h = harness();
+  const { bound, submit } = await previewAndSign(h);
+  h.gate.submit = () => { throw new Error('socket hang up'); };
+  await assert.rejects(submitBoundWithdrawal(h.deps(), submit), code('gate_unavailable'));
+
+  // Replay claimed 1 ms before expiry; Gate's answer is outstanding.
+  h.advance(bound.expiresAt - 1 - h.at());
+  let answer: (value: unknown) => void = () => undefined;
+  h.gate.submit = () => new Promise((resolve) => { answer = resolve; });
+  const replay = submitBoundWithdrawal(h.deps(), submit);
+  while (h.gate.count('withdraw/submit') < 2) await new Promise((resolve) => setImmediate(resolve));
+  const claimed = (await h.store.findActive('user-a'))!;
+  assert.equal(claimed.lastSendAt, bound.expiresAt - 1);
+  assert.equal(claimed.submittedAt, T0);
+
+  // The binding and replay window have expired, but the send may still be outstanding.
+  h.advance(WITHDRAW_SEND_SETTLE_MS - 1_000);
+  const view = await withdrawActivity(h.deps());
+  assert.equal(view.attempt?.replayable, false);
+  assert.equal(view.attempt?.discardable, false);
+  await assert.rejects(discardWithdrawAttempt(h.deps(), { attemptId: 'attempt-1' }), code('withdraw_not_discardable'));
+
+  answer({ success: true, event_id: 'event-late' });
+  assert.equal((await replay).event_id, 'event-late');
+  const record = (await h.store.findActive('user-a'))!;
+  assert.equal(record.eventId, 'event-late');
+  assert.equal(record.state, 'submitted');
+  await assert.rejects(startWithdrawPreview(h.deps(), terms('3')), code('withdraw_pending'));
+});
+
+test('the discard compare-and-set refuses while the latest claimed send is within its settle window', async () => {
+  // Another server claimed a send (recording lastSendAt) after this discard checked the attempt.
+  class LateSendStore extends MemoryAttempts {
+    sendAt: () => number = () => 0;
+
+    async transition(authId: string, id: string, from: WithdrawAttemptState[], patch: Partial<WithdrawAttemptRecord>, guard?: WithdrawTransitionGuard) {
+      if (patch.state === 'discarded') this.rows[0]!.lastSendAt = this.sendAt();
+      return super.transition(authId, id, from, patch, guard);
+    }
+  }
+  const h = harness();
+  const store = new LateSendStore();
+  store.sendAt = () => h.at() - 1;
+  const deps = (): WithdrawFlowDeps => ({ ...h.deps(), store });
+  const { submit } = await signWith(deps);
+  h.gate.submit = () => { throw new Error('socket hang up'); };
+  await assert.rejects(submitBoundWithdrawal(deps(), submit), code('gate_unavailable'));
+  h.advance(16 * 60 * 1000);
+  assert.equal((await withdrawActivity(deps())).attempt?.discardable, true);
+
+  await assert.rejects(discardWithdrawAttempt(deps(), { attemptId: 'attempt-1' }), code('withdraw_pending'));
+  assert.ok(!store.rows.some((row) => row.state === 'discarded'));
+  // Reconcile now sees the outstanding send: not discardable until it settles.
+  assert.equal((await withdrawActivity(deps())).attempt?.discardable, false);
+  h.advance(WITHDRAW_SEND_SETTLE_MS);
+  store.sendAt = () => store.rows[0]!.lastSendAt!;
+  assert.equal((await withdrawActivity(deps())).attempt?.discardable, true);
+  assert.deepEqual(await discardWithdrawAttempt(deps(), { attemptId: 'attempt-1' }), { attempt: null, pending: null });
 });
 
 test('a same-amount, same-time history row missing asset or network never settles an eventless attempt', async () => {

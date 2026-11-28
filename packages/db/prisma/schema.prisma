@@ -1030,6 +1030,8 @@ model GateWithdrawalAttempt {
   eventId          String?
   gateStatus       Int?
   submittedAt      DateTime?
+  /// When the latest send (first or replay) was claimed; it may be outstanding until the send settle window after this.
+  lastSendAt       DateTime?
   createdAt        DateTime  @default(now())
   updatedAt        DateTime  @updatedAt
 
