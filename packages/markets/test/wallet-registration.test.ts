@@ -793,3 +793,38 @@ test('the Broker client enforces its own request deadline, whatever fetch is inj
   await assert.rejects(deaf.platform('users/resolve'), { status: 504 });
   assert.ok(REGISTRATION_IN_FLIGHT_SECONDS * 1000 > 2 * BROKER_REQUEST_TIMEOUT_MS);
 });
+
+test('a Broker request that times out during a stalled clock sync never dispatches afterwards, even to a deaf fetch', async () => {
+  const calls: string[] = [];
+  let releaseSync: (() => void) | undefined;
+  const client = new GateBrokerClient({
+    config: { apiKey: 'test-broker-key', apiSecret: 'test-broker-secret', baseUrl: 'https://example.invalid' },
+    now: () => TS,
+    syncClock: true,
+    requestTimeoutMs: 20,
+    // Ignores the abort signal entirely.
+    fetch: (url) => {
+      calls.push(url);
+      if (url.endsWith('/api/v4/prediction/time')) {
+        return new Promise((resolve) => {
+          releaseSync = () => resolve({ ok: true, status: 200, text: async () => JSON.stringify({ server_time: TS }) });
+        });
+      }
+      return Promise.resolve({ ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { success: true } }) });
+    },
+  });
+  await assert.rejects(
+    client.platform('users/register', { method: 'POST', body: { wallet_address: ADDRESS_0 }, idempotencyKey: 'k', walletAddress: ADDRESS_0 }),
+    (error: unknown) => {
+      assert.equal((error as { name?: string }).name, 'GateBrokerError');
+      assert.equal((error as { status?: number }).status, 504);
+      return true;
+    },
+  );
+  assert.deepEqual(calls, ['https://example.invalid/api/v4/prediction/time']);
+  // Releasing the stalled sync after the caller saw 504 must not lead to a POST.
+  assert.ok(releaseSync);
+  releaseSync();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(calls, ['https://example.invalid/api/v4/prediction/time']);
+});

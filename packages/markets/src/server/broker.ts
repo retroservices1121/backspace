@@ -314,6 +314,10 @@ export type BrokerDispatchDeadline = {
   now?: () => number;
 };
 
+function requestTimedOut(): GateBrokerError {
+  return new GateBrokerError(504, null, 'Gate request timed out.');
+}
+
 /** The request was not sent: its dispatch deadline had passed before `fetch`. */
 export class BrokerDispatchDeadlineError extends Error {
   constructor() {
@@ -468,25 +472,34 @@ export class GateBrokerClient {
   /**
    * Signed request. Returns the parsed JSON body (Platform: unwrapped `data`).
    * Rejects with a 504 GateBrokerError once the request deadline passes, and
-   * aborts the underlying fetch.
+   * aborts the underlying fetch. Once the deadline has passed the request is
+   * never dispatched, even if pre-fetch work (clock sync) is still running
+   * and the injected fetch ignores the abort signal.
    */
   async request<T>(path: string, options: BrokerRequestOptions = {}): Promise<T> {
     const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const state = { timedOut: false };
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
+        state.timedOut = true;
         if (controller) controller.abort();
-        reject(new GateBrokerError(504, null, 'Gate request timed out.'));
+        reject(requestTimedOut());
       }, this.requestTimeoutMs);
     });
     try {
-      return await Promise.race([this.send<T>(path, options, controller ? controller.signal : undefined), deadline]);
+      return await Promise.race([this.send<T>(path, options, controller ? controller.signal : undefined, state), deadline]);
     } finally {
       if (timer !== undefined) clearTimeout(timer);
     }
   }
 
-  private async send<T>(path: string, options: BrokerRequestOptions, signal: AbortSignal | undefined): Promise<T> {
+  private async send<T>(
+    path: string,
+    options: BrokerRequestOptions,
+    signal: AbortSignal | undefined,
+    state: { timedOut: boolean },
+  ): Promise<T> {
     if (this.shouldSyncClock && (this.clockSyncedAt === 0 || this.now() - this.clockSyncedAt > CLOCK_SYNC_TTL_SECONDS)) {
       // Skew correction is best effort; a failure leaves the local clock.
       await this.syncClock(signal).catch(() => { this.clockSyncedAt = this.now(); });
@@ -494,6 +507,9 @@ export class GateBrokerClient {
     const prepared = this.prepare(path, options);
     const dispatch = options.dispatchDeadline;
     if (dispatch && (dispatch.now || Date.now)() >= dispatch.at) throw new BrokerDispatchDeadlineError();
+    // The caller may already have been rejected with 504 while the clock sync
+    // ran. Never dispatch after that: a transport may ignore the abort signal.
+    if (state.timedOut || (signal && signal.aborted)) throw requestTimedOut();
     const res = await this.fetchImpl(prepared.url, {
       method: prepared.method,
       headers: prepared.headers,

@@ -692,7 +692,7 @@ const RECOGNIZED_TERMS = [...FEE_TERMS, ...MIN_TERMS, ...ONCE_TERMS, ...DAY_TERM
 const STANDARD_DOMAIN_TYPES: Record<string, (type: string) => boolean> = {
   name: (type) => type === 'string',
   version: (type) => type === 'string',
-  chainId: (type) => /^uint\d*$/.test(type),
+  chainId: (type) => type === 'uint256',
   verifyingContract: (type) => type === 'address',
   salt: (type) => type === 'bytes32',
 };

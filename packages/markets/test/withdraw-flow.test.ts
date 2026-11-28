@@ -1146,8 +1146,9 @@ test('a declared domain is checked by its type graph: standard names only as can
   )), true);
 });
 
-test('sign_data is refused (no sign token) for a declared domain with `uint256[] name` or an empty unknown array', async () => {
+test('sign_data is refused (no sign token) for a declared domain with a noncanonical standard field or an empty unknown array', async () => {
   for (const data of [
+    withDomainFields(terms(), [{ name: 'chainId', type: 'uint16' }, { name: 'verifyingContract', type: 'address' }], { chainId: 8453 }),
     withDomainFields(terms(), [{ name: 'name', type: 'uint256[]' }, ...CHAIN_AND_VAULT], { name: ['1'] }),
     withDomain(terms(), [{ name: 'unknownTerms', type: 'uint256[]' }], { unknownTerms: [] }),
   ]) {
