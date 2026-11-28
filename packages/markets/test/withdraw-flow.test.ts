@@ -21,6 +21,7 @@ import {
   hexToBytes,
   isTerminalWithdrawState,
   issueWithdrawSignToken,
+  matchesAttemptRow,
   matchesWithdrawTypedData,
   matchesWithdrawTypedDataExtras,
   normalizeFundingNetworks,
@@ -30,6 +31,8 @@ import {
   verifyWithdrawSignToken,
   withdrawActivity,
   withdrawIdempotencyKey,
+  WITHDRAW_SEND_SETTLE_MS,
+  WITHDRAW_SIGN_TTL_MS,
   type BrokerRequestOptions,
   type Eip712TypedData,
   type WithdrawAttemptRecord,
@@ -589,6 +592,175 @@ test('sign_data is refused when a nested typed-data fee disagrees', async () => 
     types: { Withdraw: [...base.types.Withdraw!, { name: 'cost', type: 'Cost' }], Cost: [{ name: 'fee', type: 'uint256' }] },
     message: { ...base.message, cost: { fee: '3000000' } },
   };
+  const platform = h.gate.platform;
+  const deps = (): WithdrawFlowDeps => ({
+    ...h.deps(),
+    platform: async <T>(path: string, options?: BrokerRequestOptions) => (path === 'withdraw/sign_data'
+      ? { data: `0x${Buffer.from(JSON.stringify(data), 'utf8').toString('hex')}`, timestamp: GATE_TS } as T
+      : platform<T>(path, options)),
+  });
+  const preview = await startWithdrawPreview(deps(), reviewed);
+  await assert.rejects(bindWithdrawSignData(deps(), NETWORK, reviewed, {
+    attemptId: preview.attemptId, confirm: true, confirmation: preview.confirmation, previewToken: preview.previewToken,
+  }), code('gate_withdraw_terms_mismatch'));
+  assert.equal((await h.store.findActive('user-a'))?.state, 'previewed');
+});
+
+// ---------------------------------------------------------------------------
+// Discard races, history matching and signed-domain checks
+// ---------------------------------------------------------------------------
+
+test('discard never closes an attempt that gained a Gate event id after it was checked', async () => {
+  class LateEventStore extends MemoryAttempts {
+    async transition(authId: string, id: string, from: WithdrawAttemptState[], patch: Partial<WithdrawAttemptRecord>, guard?: WithdrawTransitionGuard) {
+      // A submit response stores Gate's event id on the row without changing its state.
+      if (patch.state === 'discarded') Object.assign(this.rows[0]!, { eventId: 'event-late', gateStatus: 10 });
+      return super.transition(authId, id, from, patch, guard);
+    }
+  }
+  const h = harness();
+  const store = new LateEventStore();
+  const deps = (): WithdrawFlowDeps => ({ ...h.deps(), store });
+  const preview = await startWithdrawPreview(deps(), terms());
+  const input = { attemptId: preview.attemptId, confirm: true, confirmation: preview.confirmation, previewToken: preview.previewToken };
+  const bound = await bindWithdrawSignData(deps(), NETWORK, terms(), input);
+  const submit = { ...input, signToken: bound.signToken, timestamp: bound.timestamp, signature: sign(hashTypedData(bound.typedData)) };
+  h.gate.submit = () => { throw new Error('socket hang up'); };
+  await assert.rejects(submitBoundWithdrawal(deps(), submit), code('gate_unavailable'));
+  h.advance(16 * 60 * 1000);
+  assert.equal((await withdrawActivity(deps())).attempt?.discardable, true);
+
+  await assert.rejects(discardWithdrawAttempt(deps(), { attemptId: 'attempt-1' }), code('withdraw_pending'));
+  // Still active; the reconcile after the refused discard links it to the event.
+  const record = await store.findActive('user-a');
+  assert.equal(record?.state, 'submitted');
+  assert.equal(record?.eventId, 'event-late');
+  assert.ok(!store.rows.some((row) => row.state === 'discarded'));
+  // With an event id it is settled by status, never discarded.
+  const view = await withdrawActivity(deps());
+  assert.equal(view.attempt?.discardable, false);
+  assert.equal(view.pending?.event_id, 'event-late');
+  await assert.rejects(startWithdrawPreview(deps(), terms('3')), code('withdraw_pending'));
+});
+
+test('an in-flight first send is not discardable, even after the replay window expires', async () => {
+  const h = harness();
+  const { submit } = await previewAndSign(h);
+  // Send just before the binding expires and keep Gate's answer outstanding.
+  h.advance(WITHDRAW_SIGN_TTL_MS - 5_000);
+  let answer: (value: unknown) => void = () => undefined;
+  h.gate.submit = () => new Promise((resolve) => { answer = resolve; });
+  const sending = submitBoundWithdrawal(h.deps(), submit);
+  while (h.store.rows[0]!.state !== 'submitted') await new Promise((resolve) => setImmediate(resolve));
+
+  h.advance(10_000);
+  const view = await withdrawActivity(h.deps());
+  assert.equal(view.attempt?.state, 'submitted');
+  assert.equal(view.attempt?.replayable, false);
+  assert.equal(view.attempt?.discardable, false);
+  await assert.rejects(discardWithdrawAttempt(h.deps(), { attemptId: 'attempt-1' }), code('withdraw_not_discardable'));
+  assert.equal(h.store.rows[0]?.state, 'submitted');
+
+  // Gate answers with an event id: settled by status, still not discardable.
+  answer({ success: true, event_id: 'event-3' });
+  assert.equal((await sending).event_id, 'event-3');
+  h.advance(WITHDRAW_SEND_SETTLE_MS);
+  assert.equal((await withdrawActivity(h.deps())).attempt?.discardable, false);
+  await assert.rejects(discardWithdrawAttempt(h.deps(), { attemptId: 'attempt-1' }), code('withdraw_not_discardable'));
+});
+
+test('a first send lost mid-flight is reconciled to unconfirmed only after it can no longer be outstanding', async () => {
+  const h = harness();
+  const { submit } = await previewAndSign(h);
+  h.advance(WITHDRAW_SIGN_TTL_MS - 5_000);
+  // The process handling the send died: the row stays `submitted` with no event id.
+  h.gate.submit = () => new Promise(() => undefined);
+  void submitBoundWithdrawal(h.deps(), submit);
+  while (h.store.rows[0]!.state !== 'submitted') await new Promise((resolve) => setImmediate(resolve));
+
+  h.advance(WITHDRAW_SEND_SETTLE_MS - 1_000);
+  assert.equal((await withdrawActivity(h.deps())).attempt?.state, 'submitted');
+  h.advance(2_000);
+  const view = await withdrawActivity(h.deps());
+  assert.equal(view.attempt?.state, 'unconfirmed');
+  assert.equal(view.attempt?.discardable, false);
+  // A replay started just before expiry may still be outstanding until the settle window after expiry.
+  h.advance(WITHDRAW_SEND_SETTLE_MS);
+  assert.equal((await withdrawActivity(h.deps())).attempt?.discardable, true);
+  assert.deepEqual(await discardWithdrawAttempt(h.deps(), { attemptId: 'attempt-1' }), { attempt: null, pending: null });
+});
+
+test('a same-amount, same-time history row missing asset or network never settles an eventless attempt', async () => {
+  const h = harness();
+  const { submit } = await previewAndSign(h);
+  h.gate.submit = () => ({ success: true });
+  assert.equal((await submitBoundWithdrawal(h.deps(), submit)).state, 'unconfirmed');
+  const record = (await h.store.findActive('user-a'))!;
+  const at = Math.floor(record.submittedAt! / 1000);
+  const rows = [
+    { event_id: 'no-asset', status: 20, amount: '10', network: 'base', created_at: at },
+    { event_id: 'no-network', status: 20, amount: '10', asset: 'USDT', created_at: at },
+    { event_id: 'neither', status: 20, amount: '10', created_at: at },
+    { event_id: 'empty', status: 20, amount: '10', asset: '', network: '', created_at: at },
+    { event_id: 'other-network', status: 20, amount: '10', asset: 'USDT', network: 'arbitrum', created_at: at },
+  ];
+  for (const row of rows) assert.equal(matchesAttemptRow(row, record), false, row.event_id);
+  h.gate.history = rows;
+  for (const row of rows) h.gate.statuses[row.event_id] = 20;
+  const view = await withdrawActivity(h.deps());
+  assert.equal(view.attempt?.state, 'unconfirmed');
+  assert.equal(h.store.rows[0]?.eventId, null);
+  // Uses the chain alias and is case-insensitive when both are present.
+  assert.equal(matchesAttemptRow({ event_id: 'ok', status: 20, token_amount: '10', token_symbol: 'usdt', chain: 'BASE', created_at: at }, record), true);
+});
+
+function withDomain(reviewed: WithdrawConfirmation, extraFields: Array<{ name: string; type: string }>, extraValues: Record<string, unknown>, more: Record<string, Array<{ name: string; type: string }>> = {}): Eip712TypedData {
+  const base = withdrawTypedData(reviewed);
+  return {
+    ...base,
+    types: {
+      EIP712Domain: [
+        { name: 'name', type: 'string' }, { name: 'chainId', type: 'uint256' }, { name: 'verifyingContract', type: 'address' },
+        ...extraFields,
+      ],
+      ...base.types,
+      ...more,
+    },
+    domain: { ...base.domain, ...extraValues },
+  };
+}
+
+test('fee, limit and timestamp fields in a declared EIP712Domain (or nested domain structs) must agree', () => {
+  const reviewed = terms();
+  const check = (data: Eip712TypedData) => matchesWithdrawTypedData(data, reviewed, NETWORK)
+    && matchesWithdrawTypedDataExtras(data, reviewed, NETWORK, GATE_TS);
+  // Standard domain fields alone are unaffected.
+  assert.equal(check(withDomain(reviewed, [], {})), true);
+  assert.equal(check(withDomain(reviewed, [{ name: 'fee', type: 'uint256' }], { fee: '1000000' })), true);
+  assert.equal(check(withDomain(reviewed, [{ name: 'fee', type: 'uint256' }], { fee: '2000000' })), false);
+  assert.equal(check(withDomain(reviewed, [{ name: 'timestamp', type: 'uint64' }], { timestamp: GATE_TS + 1 })), false);
+  assert.equal(check(withDomain(reviewed, [{ name: 'max_per_day', type: 'string' }], { max_per_day: '1' })), false);
+  // Nested domain struct.
+  const nested = (meta: Record<string, unknown>) => withDomain(
+    reviewed, [{ name: 'meta', type: 'DomainMeta' }], { meta },
+    { DomainMeta: [{ name: 'fee', type: 'uint256' }, { name: 'ts', type: 'uint256' }] },
+  );
+  assert.equal(check(nested({ fee: '1000000', ts: GATE_TS })), true);
+  assert.equal(check(nested({ fee: '3000000', ts: GATE_TS })), false);
+  assert.equal(check(nested({ fee: '1000000', ts: 1 })), false);
+  // A hashed domain value that does not fit its declared type cannot be checked.
+  assert.equal(check(nested('oops' as unknown as Record<string, unknown>)), false);
+  // The digest really does hash the declared domain field, so it must be checked.
+  assert.notEqual(
+    bytesToHex(hashTypedData(withDomain(reviewed, [{ name: 'fee', type: 'uint256' }], { fee: '1000000' }))),
+    bytesToHex(hashTypedData(withDomain(reviewed, [{ name: 'fee', type: 'uint256' }], { fee: '2000000' }))),
+  );
+});
+
+test('sign_data is refused when a signed domain fee disagrees', async () => {
+  const h = harness();
+  const reviewed = terms();
+  const data = withDomain(reviewed, [{ name: 'fee', type: 'uint256' }], { fee: '9000000' });
   const platform = h.gate.platform;
   const deps = (): WithdrawFlowDeps => ({
     ...h.deps(),

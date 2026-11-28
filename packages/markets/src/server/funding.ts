@@ -642,11 +642,12 @@ function matchesDecimalField(type: string, value: unknown, expected: string | nu
 type TypedField = { name: string; type: string; value: unknown };
 
 /**
- * Every primitive field of the message at any nesting level, following the
- * same type graph the EIP-712 encoder hashes (structs and arrays of either).
- * Returns null when a value does not fit its declared type.
+ * Every primitive field of `value` (of struct type `rootType`) at any nesting
+ * level, following the same type graph the EIP-712 encoder hashes (structs
+ * and arrays of either). Returns null when a value does not fit its declared
+ * type.
  */
-function typedDataLeaves(data: Eip712TypedData): TypedField[] | null {
+function typedDataLeaves(data: Eip712TypedData, rootType: string, rootValue: unknown): TypedField[] | null {
   const leaves: TypedField[] = [];
   const walk = (name: string, type: string, value: unknown, depth: number): boolean => {
     if (depth > 16) return false;
@@ -664,15 +665,18 @@ function typedDataLeaves(data: Eip712TypedData): TypedField[] | null {
     leaves.push({ name, type, value });
     return true;
   };
-  if (!data.types[data.primaryType] || !walk('', data.primaryType, data.message, 0)) return null;
+  if (!data.types[rootType] || !walk('', rootType, rootValue, 0)) return null;
   return leaves;
 }
 
 /**
  * Gate's typed-data schema is not fully published. When it does carry a fee,
- * a limit or a timestamp, at any nesting level of the signed message, each
- * must agree with the reviewed terms and with the timestamp sign_data
- * returned. Absent fields are allowed.
+ * a limit or a timestamp, at any nesting level of the signed message or of
+ * an explicitly declared (and so hashed) EIP712Domain, each must agree with
+ * the reviewed terms and with the timestamp sign_data returned. Absent
+ * fields are allowed. A declared domain whose values do not fit its types
+ * cannot be checked and is rejected. Without a declared EIP712Domain only
+ * the standard domain fields are hashed, and none of them carry these terms.
  */
 export function matchesWithdrawTypedDataExtras(
   data: Eip712TypedData,
@@ -680,8 +684,14 @@ export function matchesWithdrawTypedDataExtras(
   network: FundingNetwork,
   timestamp: number,
 ): boolean {
-  const leaves = typedDataLeaves(data);
-  if (!leaves) return false;
+  const messageLeaves = typedDataLeaves(data, data.primaryType, data.message);
+  if (!messageLeaves) return false;
+  const leaves = [...messageLeaves];
+  if (data.types.EIP712Domain) {
+    const domainLeaves = typedDataLeaves(data, 'EIP712Domain', data.domain);
+    if (!domainLeaves) return false;
+    leaves.push(...domainLeaves);
+  }
   const named = (names: string[]) => leaves.filter(({ name }) => names.includes(name.replace(/_/g, '').toLowerCase()));
   const decimalTerms: Array<[string[], string | null]> = [
     [['fee', 'withdrawfee', 'feeamount'], confirmation.fee],
