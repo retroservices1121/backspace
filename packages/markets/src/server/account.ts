@@ -48,7 +48,27 @@ export type GateAccountRecord = {
    * still be in flight: it must not be released or replaced.
    */
   registerPendingUntil?: Date | null;
+  /**
+   * Server-internal: the request that currently owns the register lease, if
+   * any. Used only to tie a release to the reservation generation that was
+   * reconciled. Never return it on an HTTP API or client-facing view.
+   */
+  registerToken?: string | null;
 };
+
+/** The reservation generation a wallet switch reconciled with Gate. */
+export type GateRegisterGeneration = { registerToken: string | null; registerPendingUntil: Date | null };
+
+/**
+ * What a release must still match at delete time:
+ * - `{ token }`: the owning request releasing after Gate definitively
+ *   rejected its own register (the token must still own the reservation).
+ * - `{ generation }`: a wallet switch releasing a reservation it reconciled.
+ *   The stored token and `registerPendingUntil` must equal the snapshot (a
+ *   later request that took a new token or renewed the window wins), and the
+ *   window must have lapsed at `now`.
+ */
+export type GateReleaseGuard = { token: string } | { generation: GateRegisterGeneration };
 
 /**
  * In-flight marker committed with a reservation before users/register.
@@ -90,13 +110,11 @@ export interface GateAccountStore {
    */
   finishRegister?(authId: string, chain: GateWalletChain, address: string, token: string, settled: boolean): Promise<void>;
   /**
-   * Release this address only while it is an incomplete reservation. Without
-   * `token`: only when no register window is open at `now`. With `token`:
-   * only when that token still owns the reservation (an owner releasing
-   * after Gate definitively rejected its own register). Returns whether it
-   * was released.
+   * Release this address only while it is an incomplete reservation that
+   * still matches `guard` (see GateReleaseGuard), checked atomically with the
+   * delete. Returns whether it was released.
    */
-  release?(authId: string, chain: GateWalletChain, address: string, now: Date, token?: string): Promise<boolean>;
+  release?(authId: string, chain: GateWalletChain, address: string, now: Date, guard: GateReleaseGuard): Promise<boolean>;
   /** Insert or update the user's mapping for record.chain. */
   save(authId: string, record: GateAccountRecord): Promise<GateAccountRecord>;
 }
@@ -346,6 +364,12 @@ async function persistRegistered(
  * reports it as not registered. If Gate reports it registered, the binding is
  * persisted and the switch is refused. If Gate cannot be asked, the
  * reservation stays and the switch fails closed.
+ *
+ * An "unregistered" answer only counts if the resolve started after the
+ * reconciled lease had already lapsed: while it is open a register may land
+ * at Gate after Gate's observation, even if the answer arrives later. The
+ * release is tied to the snapshotted generation, so a request that took a
+ * new token or renewed the window since keeps the reservation.
  */
 async function settleOtherReservation(
   deps: RegistrationDeps,
@@ -356,19 +380,27 @@ async function settleOtherReservation(
 ): Promise<void> {
   if (!existing || existing.address === address) return;
   if (existing.registeredAt) throw walletAlreadyBound();
+  const generation: GateRegisterGeneration = {
+    registerToken: existing.registerToken ?? null,
+    registerPendingUntil: existing.registerPendingUntil ?? null,
+  };
+  // Sampled before Gate is asked: whether this observation can be post-expiry.
+  const resolveStart = new Date(nowSeconds(deps) * 1000);
+  const openAtStart = Boolean(generation.registerPendingUntil && generation.registerPendingUntil > resolveStart);
   const outcome = await resolveAddress(client, existing.address, deps.deviceType);
   if (outcome.state === 'registered') {
     // Gate accepted it, even if a register is still in flight: keep the first binding.
     await persistRegistered(deps, authId, existing.address, outcome, existing);
     throw walletAlreadyBound();
   }
-  const now = new Date(nowSeconds(deps) * 1000);
-  // Not registered *yet* is not final while a register may still land.
-  if (existing.registerPendingUntil && existing.registerPendingUntil > now) throw registrationInProgress();
+  // Not registered *yet* is not final while a register may still land; a
+  // lease that lapses while this resolve is in flight needs a fresh resolve.
+  if (openAtStart) throw registrationInProgress();
   if (outcome.state !== 'unregistered') throw registrationUnconfirmed();
   if (!deps.store.release) throw registrationUnconfirmed();
   // The store re-checks atomically: a register that started since we read it keeps the reservation.
-  if (!await deps.store.release(authId, 'evm', existing.address, now)) throw registrationInProgress();
+  const now = new Date(nowSeconds(deps) * 1000);
+  if (!await deps.store.release(authId, 'evm', existing.address, now, { generation })) throw registrationInProgress();
 }
 
 /** Step 1: Gate's sign-message for the user's wallet. */
@@ -474,7 +506,7 @@ export async function completeRegistration(deps: RegistrationDeps, authId: strin
         // free it, but only while this request still owns the reservation.
         // An inherited window (an earlier register may still land) and
         // conflict or transient statuses keep it; a later switch reconciles.
-        finished = await deps.store.release(authId, 'evm', address, new Date(nowSeconds(deps) * 1000), lease.token);
+        finished = await deps.store.release(authId, 'evm', address, new Date(nowSeconds(deps) * 1000), { token: lease.token });
       }
       throw mapGateError(error, 'register');
     }

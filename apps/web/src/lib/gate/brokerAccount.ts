@@ -7,10 +7,16 @@ import prisma from '@src/api2/prisma';
 
 export { parseAccountProduct } from '@backspace/markets/server';
 
+/**
+ * Store record for the markets package. `registerToken` is server-internal
+ * (it ties a wallet-switch release to the reconciled generation) and is only
+ * included for findByAuthId; HTTP routes pick their own client-safe fields.
+ */
 function accountRecord({
-  chain, address, gateUserId, brokerUid, projectId, registeredAt, resolvedAt, active, signerProvider, registerPendingUntil,
-}: GateAccountRecord): GateAccountRecord {
-  return { chain, address, gateUserId, brokerUid, projectId, registeredAt, resolvedAt, active, signerProvider, registerPendingUntil };
+  chain, address, gateUserId, brokerUid, projectId, registeredAt, resolvedAt, active, signerProvider, registerPendingUntil, registerToken,
+}: GateAccountRecord, withToken = false): GateAccountRecord {
+  const record: GateAccountRecord = { chain, address, gateUserId, brokerUid, projectId, registeredAt, resolvedAt, active, signerProvider, registerPendingUntil };
+  return withToken ? { ...record, registerToken: registerToken ?? null } : record;
 }
 
 function bindingConflict() {
@@ -47,7 +53,7 @@ function accountStore(db: typeof prisma): GateAccountStore {
   return {
     async findByAuthId(authId, chain) {
       const row = await db.gateAccount.findFirst({ where: { user: { authId }, chain } });
-      return row ? accountRecord({ ...row, chain }) : null;
+      return row ? accountRecord({ ...row, chain }, true) : null;
     },
     async ownerOfAddress(chain, address) {
       const row = await db.gateAccount.findUnique({
@@ -84,15 +90,16 @@ function accountStore(db: typeof prisma): GateAccountStore {
         data: settled ? { registerToken: null, registerPendingUntil: null } : { registerToken: null },
       });
     },
-    async release(authId, chain, address, now, token) {
+    async release(authId, chain, address, now, guard) {
       return withUserLock(authId, async (tx, userId) => {
+        const base = { userId, chain, address, registeredAt: null };
+        // A wallet switch only releases the generation it reconciled, once that window has lapsed.
+        if ('generation' in guard && guard.generation.registerPendingUntil && guard.generation.registerPendingUntil > now) return false;
         const released = await tx.gateAccount.deleteMany({
-          where: token
-            ? { userId, chain, address, registeredAt: null, registerToken: token }
-            : {
-              userId, chain, address, registeredAt: null,
-              OR: [{ registerPendingUntil: null }, { registerPendingUntil: { lte: now } }],
-            },
+          where: 'token' in guard
+            // The owning request, after Gate definitively rejected its own register.
+            ? { ...base, registerToken: guard.token }
+            : { ...base, registerToken: guard.generation.registerToken, registerPendingUntil: guard.generation.registerPendingUntil },
         });
         return released.count > 0;
       });
@@ -101,8 +108,8 @@ function accountStore(db: typeof prisma): GateAccountStore {
       const userId = await findUserId(authId);
       const address = normalizeEvmAddress(record.address);
       if (!address) throw new GateAccountError(400, 'invalid_wallet_address', 'A valid EVM wallet address is required.');
-      // The in-flight marker is only changed by reserve/finishRegister.
-      const { registeredAt, registerPendingUntil: _pending, ...data } = { ...record, address };
+      // The in-flight marker is only changed by reserve/finishRegister/release.
+      const { registeredAt, registerPendingUntil: _pending, registerToken: _token, ...data } = { ...record, address };
       const where = { userId, chain: record.chain, address };
       const completed = registeredAt && await db.gateAccount.updateMany({
         where: { ...where, registeredAt: null }, data: { ...data, registeredAt },

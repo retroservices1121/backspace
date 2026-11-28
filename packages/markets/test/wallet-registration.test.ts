@@ -26,6 +26,7 @@ import {
   type GateAccountRecord,
   type GateAccountStore,
   type GateRegisterLease,
+  type GateReleaseGuard,
   REGISTRATION_IN_FLIGHT_SECONDS,
   BROKER_REQUEST_TIMEOUT_MS,
 } from '../src/server';
@@ -81,7 +82,10 @@ test('splitSignature normalizes v to 27/28', () => {
 class MemoryStore implements GateAccountStore {
   rows = new Map<string, GateAccountRecord>();
 
-  async findByAuthId(authId: string) { return this.rows.get(authId) || null; }
+  async findByAuthId(authId: string): Promise<GateAccountRecord | null> {
+    const row = this.rows.get(authId);
+    return row ? { ...row, registerToken: this.tokens.get(authId) ?? null } : null;
+  }
 
   async ownerOfAddress(_chain: 'evm', address: string) {
     for (const [authId, row] of this.rows) if (row.address === address) return authId;
@@ -121,13 +125,18 @@ class MemoryStore implements GateAccountStore {
     }
   }
 
-  async release(authId: string, _chain: 'evm', address: string, now: Date = new Date(8.64e15), token?: string) {
+  async release(authId: string, _chain: 'evm', address: string, now: Date, guard: GateReleaseGuard) {
     const existing = this.rows.get(authId);
     if (existing?.address !== address || existing.registeredAt) return false;
-    if (token !== undefined) {
-      if (this.tokens.get(authId) !== token) return false;
-    } else if (existing.registerPendingUntil && existing.registerPendingUntil > now) {
-      return false;
+    const token = this.tokens.get(authId) ?? null;
+    if ('token' in guard) {
+      if (token !== guard.token) return false;
+    } else {
+      const { registerToken, registerPendingUntil } = guard.generation;
+      const pending = existing.registerPendingUntil ?? null;
+      if (token !== registerToken) return false;
+      if ((pending ? pending.getTime() : null) !== (registerPendingUntil ? registerPendingUntil.getTime() : null)) return false;
+      if (pending && pending > now) return false;
     }
     this.rows.delete(authId);
     this.tokens.delete(authId);
@@ -136,7 +145,7 @@ class MemoryStore implements GateAccountStore {
   }
 
   async save(authId: string, record: GateAccountRecord) {
-    const { registerPendingUntil: _pending, ...data } = record;
+    const { registerPendingUntil: _pending, registerToken: _token, ...data } = record;
     const pending = this.rows.get(authId)?.registerPendingUntil ?? null;
     const saved = { ...data, registerPendingUntil: pending };
     this.rows.set(authId, saved);
@@ -400,7 +409,7 @@ test('a new challenge releases an old incomplete address without reserving an un
   assert.equal(await store.ownerOfAddress('evm', ADDRESS_1), null);
   await store.save('a', registeredRow(ADDRESS_0));
   await assert.rejects(registrationChallenge(deps, 'a', ADDRESS_1), { code: 'gate_wallet_already_bound' });
-  await store.release('a', 'evm', ADDRESS_0);
+  await store.release('a', 'evm', ADDRESS_0, new Date(8.64e15), { generation: { registerToken: null, registerPendingUntil: null } });
   assert.equal(await resolveRegisteredWallet(store, 'a'), ADDRESS_0);
 });
 
@@ -594,12 +603,79 @@ test('a wallet switch is refused while a register may still be in flight, even i
 
 test('release re-checks the in-flight marker atomically', async () => {
   const store = new MemoryStore();
-  await store.reserve('a', 'evm', ADDRESS_0, { token: 't1', until: new Date((TS + 60) * 1000) });
-  assert.equal(await store.release('a', 'evm', ADDRESS_0, new Date(TS * 1000)), false);
+  const until = new Date((TS + 60) * 1000);
+  await store.reserve('a', 'evm', ADDRESS_0, { token: 't1', until });
+  const held = { generation: { registerToken: 't1', registerPendingUntil: until } };
+  assert.equal(await store.release('a', 'evm', ADDRESS_0, new Date(TS * 1000), held), false);
   await store.finishRegister('a', 'evm', ADDRESS_0, 'other-token');
-  assert.equal(await store.release('a', 'evm', ADDRESS_0, new Date(TS * 1000)), false);
+  assert.equal(await store.release('a', 'evm', ADDRESS_0, new Date(TS * 1000), held), false);
   await store.finishRegister('a', 'evm', ADDRESS_0, 't1');
-  assert.equal(await store.release('a', 'evm', ADDRESS_0, new Date(TS * 1000)), true);
+  const settled = { generation: { registerToken: null, registerPendingUntil: null } };
+  assert.equal(await store.release('a', 'evm', ADDRESS_0, new Date(TS * 1000), settled), true);
+});
+
+test('a wallet-switch release fails once a later request took a new token or renewed the window', async () => {
+  const store = new MemoryStore();
+  const firstUntil = new Date((TS + 60) * 1000);
+  await store.reserve('a', 'evm', ADDRESS_0, { token: 't1', until: firstUntil }, new Date(TS * 1000));
+  await store.finishRegister('a', 'evm', ADDRESS_0, 't1', false);
+  // The switch reconciled this generation: no token, window lapsing at TS + 60.
+  const reconciled = { generation: { registerToken: null, registerPendingUntil: firstUntil } };
+  const afterExpiry = new Date((TS + 61) * 1000);
+
+  // A later request took a new token (and a new window) before the delete.
+  await store.reserve('a', 'evm', ADDRESS_0, { token: 't2', until: new Date((TS + 121) * 1000) }, afterExpiry);
+  assert.equal(await store.release('a', 'evm', ADDRESS_0, new Date((TS + 200) * 1000), reconciled), false);
+  // Even matching the new token, a stale pending-until does not match.
+  assert.equal(await store.release('a', 'evm', ADDRESS_0, new Date((TS + 200) * 1000), {
+    generation: { registerToken: 't2', registerPendingUntil: firstUntil },
+  }), false);
+  // A matching token with a renewed window does not match the old generation either.
+  await store.finishRegister('a', 'evm', ADDRESS_0, 't2', false);
+  assert.equal(await store.release('a', 'evm', ADDRESS_0, new Date((TS + 200) * 1000), reconciled), false);
+  assert.equal(await store.ownerOfAddress('evm', ADDRESS_0), 'a');
+  // The current generation, once lapsed, may be released.
+  assert.equal(await store.release('a', 'evm', ADDRESS_0, new Date((TS + 200) * 1000), {
+    generation: { registerToken: null, registerPendingUntil: new Date((TS + 121) * 1000) },
+  }), true);
+});
+
+test('an unregistered answer from a resolve that started while the lease was open never releases it', async () => {
+  const store = new MemoryStore();
+  // An earlier register's outcome is unknown: its window is open until TS + IN_FLIGHT.
+  const lost = registrationGate(UNREGISTERED, () => ({ status: 504, body: {} }));
+  const input = { address: ADDRESS_0, message: MESSAGE, signature: SIG_BY_0, timestamp: TS };
+  await assert.rejects(completeRegistration({ store, configured: () => true, client: lost.client, now: () => TS }, 'a', input), { code: 'gate_unavailable' });
+  const until = store.rows.get('a')?.registerPendingUntil?.getTime();
+  assert.equal(until, (TS + REGISTRATION_IN_FLIGHT_SECONDS) * 1000);
+
+  // The switch's resolve starts while the lease is open, Gate observes "unregistered",
+  // and the answer only arrives after the lease has lapsed (the clock jumps meanwhile).
+  let clock = TS + REGISTRATION_IN_FLIGHT_SECONDS - 1;
+  const calls: string[] = [];
+  const client = () => new GateBrokerClient({
+    config: { apiKey: 'test-broker-key', apiSecret: 'test-broker-secret', baseUrl: 'https://example.invalid' },
+    now: () => TS,
+    fetch: async (url: string) => {
+      const path = new URL(url).pathname;
+      calls.push(path);
+      if (path.endsWith('/users/resolve')) {
+        clock = TS + REGISTRATION_IN_FLIGHT_SECONDS + 5;
+        return { ok: true, status: 200, text: async () => JSON.stringify(ok(UNREGISTERED).body) };
+      }
+      if (path.endsWith('/users/sign-message')) return { ok: true, status: 200, text: async () => JSON.stringify(ok({ message: MESSAGE, timestamp: TS }).body) };
+      throw new Error(`unexpected ${path}`);
+    },
+  });
+  const deps = { store, configured: () => true, client, now: () => clock };
+  await assert.rejects(registrationChallenge(deps, 'a', ADDRESS_1), { code: 'gate_registration_in_progress' });
+  assert.equal(await store.ownerOfAddress('evm', ADDRESS_0), 'a');
+  assert.ok(!store.log.some((entry) => entry.startsWith('release')));
+  assert.ok(!calls.some((path) => path.endsWith('/users/sign-message')));
+
+  // A fresh resolve that starts after expiry may release it.
+  await registrationChallenge(deps, 'a', ADDRESS_1);
+  assert.equal(await store.ownerOfAddress('evm', ADDRESS_0), null);
 });
 
 test('a definitive rejection confirmed unregistered clears the marker and releases the reservation', async () => {
@@ -653,7 +729,7 @@ test('a concurrent register for the same wallet never takes over or releases an 
   assert.equal(await store.ownerOfAddress('evm', ADDRESS_0), 'a');
 
   // Even if a superseded request's late definitive 4xx tried to release, it does not own the lease.
-  assert.equal(await store.release('a', 'evm', ADDRESS_0, new Date(TS * 1000), 'superseded-token'), false);
+  assert.equal(await store.release('a', 'evm', ADDRESS_0, new Date(TS * 1000), { token: 'superseded-token' }), false);
   assert.equal(await store.ownerOfAddress('evm', ADDRESS_0), 'a');
 
   // The owner's own definitive rejection, confirmed unregistered, may release it.
