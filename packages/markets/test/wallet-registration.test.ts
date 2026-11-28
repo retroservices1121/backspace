@@ -1,0 +1,325 @@
+// Gate wallet registration, wallet resolution and account requests.
+// Run with `pnpm --filter @backspace/markets test` (Node >= 18, CommonJS build).
+//
+// Signature fixtures were produced once with ethers v5 `Wallet.signMessage`
+// (an independent secp256k1 / keccak implementation) using the well-known
+// public Hardhat development keys #0 and #1. They hold no funds and are not
+// secrets. Never call live Gate from these tests: every request goes through
+// an injected fetch.
+
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import {
+  GateAccountError,
+  GateBrokerClient,
+  accountRequest,
+  completeRegistration,
+  hashPersonalMessage,
+  bytesToHex,
+  recoverPersonalSignAddress,
+  refreshRegistration,
+  registrationChallenge,
+  resolveRegisteredWallet,
+  splitSignature,
+  verifyPersonalSign,
+  type GateAccountRecord,
+  type GateAccountStore,
+} from '../src/server';
+
+const ADDRESS_0 = '0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266';
+const ADDRESS_0_CHECKSUM = '0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266';
+const ADDRESS_1 = '0x70997970c51812dc3a010c7d01b50e0d17dc79c8';
+const MESSAGE = 'Welcome to DexBuilder\nAddress: 0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266\nTimestamp: 1700000000';
+const MESSAGE_DIGEST = '0xedfa4628df94bca0a617c46affa53af801d16c18ce60c77ad2732f02930ea7ed';
+const SIG_BY_0 = '0xfeb6db434fd3d5a74d97ce803bb7fb64e065ccf907919f05307e2a27f3ae0da0147b6c32ddc33ad142fa238909b974488f6d05c83ba62d0fe44fb1920ab52fbe1b';
+const SIG_BY_1 = '0xa1836ca02a951c6db7222682356a5a6ce7d665060d78e60e36017bbdd0d63b5d693ea2d0729ba6347a924d5137a4c23dcbdc59cbc7797f696a0333f83cba46e21c';
+const TS = 1700000000;
+
+// ---------------------------------------------------------------------------
+// EIP-191
+// ---------------------------------------------------------------------------
+
+test('personal_sign digest matches the EIP-191 reference', () => {
+  assert.equal(bytesToHex(hashPersonalMessage(MESSAGE)), MESSAGE_DIGEST);
+});
+
+test('recovers the signer of a personal_sign signature', () => {
+  assert.equal(recoverPersonalSignAddress(MESSAGE, SIG_BY_0), ADDRESS_0);
+  assert.equal(recoverPersonalSignAddress(MESSAGE, SIG_BY_1), ADDRESS_1);
+  assert.equal(verifyPersonalSign(MESSAGE, SIG_BY_0, ADDRESS_0_CHECKSUM), true);
+});
+
+test('rejects a signature from a different wallet, a changed message, or malformed input', () => {
+  assert.equal(verifyPersonalSign(MESSAGE, SIG_BY_1, ADDRESS_0), false);
+  assert.equal(verifyPersonalSign(`${MESSAGE} `, SIG_BY_0, ADDRESS_0), false);
+  assert.equal(verifyPersonalSign(MESSAGE, SIG_BY_0.slice(0, -2), ADDRESS_0), false);
+  assert.equal(verifyPersonalSign(MESSAGE, `${SIG_BY_0.slice(0, -2)}05`, ADDRESS_0), false);
+  assert.equal(verifyPersonalSign(MESSAGE, 'not-hex', ADDRESS_0), false);
+  assert.equal(verifyPersonalSign(MESSAGE, SIG_BY_0, 'not-an-address'), false);
+});
+
+test('splitSignature normalizes v to 27/28', () => {
+  const split = splitSignature(SIG_BY_0);
+  assert.ok(split);
+  assert.equal(split.v, 27);
+  assert.equal(split.r, SIG_BY_0.slice(0, 66));
+  assert.equal(split.s, `0x${SIG_BY_0.slice(66, 130)}`);
+  const zeroV = splitSignature(`${SIG_BY_0.slice(0, -2)}00`);
+  assert.equal(zeroV && zeroV.v, 27);
+  // v = 0 form still recovers the same signer.
+  assert.equal(recoverPersonalSignAddress(MESSAGE, `${SIG_BY_0.slice(0, -2)}00`), ADDRESS_0);
+});
+
+// ---------------------------------------------------------------------------
+// Fixtures: in-memory store and a scripted Gate
+// ---------------------------------------------------------------------------
+
+class MemoryStore implements GateAccountStore {
+  rows = new Map<string, GateAccountRecord>();
+
+  async findByAuthId(authId: string) { return this.rows.get(authId) || null; }
+
+  async ownerOfAddress(_chain: 'evm', address: string) {
+    for (const [authId, row] of this.rows) if (row.address === address) return authId;
+    return null;
+  }
+
+  async save(authId: string, record: GateAccountRecord) { this.rows.set(authId, record); return record; }
+}
+
+type Call = { url: URL; method: string; headers: Record<string, string>; body?: string };
+
+function gate(routes: Record<string, (call: Call) => { status?: number; body: unknown }>) {
+  const calls: Call[] = [];
+  const fetch = async (url: string, init: { method: string; headers: Record<string, string>; body?: string }) => {
+    const call = { url: new URL(url), method: init.method, headers: init.headers, body: init.body };
+    calls.push(call);
+    const route = routes[`${init.method} ${call.url.pathname}`];
+    if (!route) throw new Error(`unexpected ${init.method} ${call.url.pathname}`);
+    const result = route(call);
+    const status = result.status || 200;
+    return { ok: status < 400, status, text: async () => JSON.stringify(result.body) };
+  };
+  const client = () => new GateBrokerClient({
+    config: { apiKey: 'test-broker-key', apiSecret: 'test-broker-secret', baseUrl: 'https://example.invalid' },
+    now: () => TS,
+    fetch,
+  });
+  return { calls, client };
+}
+
+const registeredRow = (address = ADDRESS_0): GateAccountRecord => ({
+  chain: 'evm', address, gateUserId: 'u-1', brokerUid: '42', projectId: 'p-1',
+  registeredAt: new Date(TS * 1000), resolvedAt: new Date(TS * 1000), active: true, signerProvider: 'cdp',
+});
+
+const ok = (data: unknown) => ({ body: { code: 0, message: 'success', data } });
+
+// ---------------------------------------------------------------------------
+// resolveRegisteredWallet + accountRequest
+// ---------------------------------------------------------------------------
+
+test('resolveRegisteredWallet returns the persisted lowercase address only for active registrations', async () => {
+  const store = new MemoryStore();
+  assert.equal(await resolveRegisteredWallet(store, 'did:privy:a'), null);
+  await store.save('did:privy:a', { ...registeredRow(), address: ADDRESS_0_CHECKSUM });
+  assert.equal(await resolveRegisteredWallet(store, 'did:privy:a'), ADDRESS_0);
+  await store.save('did:privy:a', { ...registeredRow(), active: false });
+  assert.equal(await resolveRegisteredWallet(store, 'did:privy:a'), null);
+  await store.save('did:privy:a', { ...registeredRow(), registeredAt: null });
+  assert.equal(await resolveRegisteredWallet(store, 'did:privy:a'), null);
+  assert.equal(await resolveRegisteredWallet(store, ''), null);
+});
+
+test('accountRequest: 503 without Broker keys, 409 gate_registration_required when unregistered', async () => {
+  const store = new MemoryStore();
+  const { calls, client } = gate({});
+  await assert.rejects(
+    accountRequest({ store, configured: () => false, client }, 'did:privy:a', 'prediction', 'assets'),
+    (error: unknown) => error instanceof GateAccountError && error.status === 503 && error.code === 'gate_broker_not_configured',
+  );
+  await assert.rejects(
+    accountRequest({ store, configured: () => true, client }, 'did:privy:a', 'prediction', 'assets'),
+    (error: unknown) => error instanceof GateAccountError && error.status === 409 && error.code === 'gate_registration_required',
+  );
+  assert.equal(calls.length, 0, 'Gate is never called for an unregistered user');
+});
+
+test('accountRequest sends the registered wallet header for a registered user', async () => {
+  const store = new MemoryStore();
+  await store.save('did:privy:a', registeredRow());
+  const { calls, client } = gate({ 'GET /api/v4/broker/prediction/assets': () => ({ body: { fund_total: '10' } }) });
+  const assets = await accountRequest<{ fund_total: string }>({ store, configured: () => true, client }, 'did:privy:a', 'prediction', 'assets');
+  assert.equal(assets.fund_total, '10');
+  assert.equal(calls[0]?.headers['X-User-Wallet-Address'], ADDRESS_0);
+});
+
+test('accountRequest maps Gate failures to fixed client-safe errors', async () => {
+  const store = new MemoryStore();
+  await store.save('did:privy:a', registeredRow());
+  const leak = 'SIGN=deadbeef';
+  const { client } = gate({
+    'GET /api/v4/broker/prediction/assets': () => ({ status: 403, body: { label: leak, message: leak } }),
+    'GET /api/v4/broker/prediction/positions': () => ({ status: 400, body: { label: 'BALANCE_NOT_ENOUGH', message: leak } }),
+  });
+  await assert.rejects(accountRequest({ store, configured: () => true, client }, 'did:privy:a', 'prediction', 'assets'), (error: unknown) => {
+    const e = error as GateAccountError;
+    assert.equal(e.code, 'gate_broker_rejected');
+    assert.ok(!e.message.includes('SIGN'));
+    return true;
+  });
+  await assert.rejects(accountRequest({ store, configured: () => true, client }, 'did:privy:a', 'prediction', 'positions'), (error: unknown) => {
+    const e = error as GateAccountError;
+    assert.equal(e.code, 'gate_balance_not_enough');
+    assert.equal(e.message, 'Insufficient balance on Gate for this order.');
+    return true;
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Registration
+// ---------------------------------------------------------------------------
+
+function registrationGate(resolveData: unknown = { registered: true, broker_id: 'b', user_id: 'u-1', broker_uid: 42, activite: true }) {
+  return gate({
+    'GET /api/v4/dexbuilder/users/sign-message': () => ok({ message: MESSAGE, timestamp: TS }),
+    'POST /api/v4/dexbuilder/users/register': () => ok({ user_id: 'u-1', broker_uid: 42, created: true, bound: true, project_id: 'p-1', bound_at: TS * 1000 }),
+    'GET /api/v4/dexbuilder/users/resolve': () => ok(resolveData),
+  });
+}
+
+test('challenge asks Gate for the evm sign-message of the lowercased address', async () => {
+  const store = new MemoryStore();
+  const { calls, client } = registrationGate();
+  const challenge = await registrationChallenge({ store, configured: () => true, client }, 'did:privy:a', ADDRESS_0_CHECKSUM);
+  assert.deepEqual(challenge, { chain: 'evm', address: ADDRESS_0, message: MESSAGE, timestamp: TS });
+  assert.equal(calls[0]?.url.search, `?chain=evm&address=${ADDRESS_0}`);
+});
+
+test('registration verifies the signature, registers with an Idempotency-Key, resolves, then persists', async () => {
+  const store = new MemoryStore();
+  const { calls, client } = registrationGate();
+  const record = await completeRegistration({ store, configured: () => true, client, now: () => TS + 30 }, 'did:privy:a', {
+    address: ADDRESS_0_CHECKSUM, message: MESSAGE, signature: SIG_BY_0, timestamp: TS,
+  });
+  assert.equal(record.address, ADDRESS_0);
+  assert.equal(record.gateUserId, 'u-1');
+  assert.equal(record.brokerUid, '42');
+  assert.equal(record.projectId, 'p-1');
+  assert.equal(record.active, true);
+  assert.equal(record.signerProvider, 'cdp');
+  const register = calls.find((call) => call.url.pathname.endsWith('/users/register'));
+  assert.ok(register);
+  assert.ok((register.headers['Idempotency-Key'] || '').length > 0);
+  assert.deepEqual(JSON.parse(register.body || '{}'), { chain: 'evm', address: ADDRESS_0, sign: SIG_BY_0, timestamp: TS });
+  assert.ok(calls.some((call) => call.url.pathname.endsWith('/users/resolve')));
+  assert.equal(await resolveRegisteredWallet(store, 'did:privy:a'), ADDRESS_0);
+});
+
+test('registration rejects a signature that does not recover to the claimed address, before calling Gate', async () => {
+  const store = new MemoryStore();
+  const { calls, client } = registrationGate();
+  await assert.rejects(
+    completeRegistration({ store, configured: () => true, client, now: () => TS }, 'did:privy:a', {
+      address: ADDRESS_0, message: MESSAGE, signature: SIG_BY_1, timestamp: TS,
+    }),
+    (error: unknown) => error instanceof GateAccountError && error.status === 400 && error.code === 'gate_signature_mismatch',
+  );
+  assert.equal(calls.length, 0);
+  assert.equal(store.rows.size, 0);
+});
+
+test('registration rejects stale signing messages', async () => {
+  const store = new MemoryStore();
+  const { calls, client } = registrationGate();
+  await assert.rejects(
+    completeRegistration({ store, configured: () => true, client, now: () => TS + 3600 }, 'did:privy:a', {
+      address: ADDRESS_0, message: MESSAGE, signature: SIG_BY_0, timestamp: TS,
+    }),
+    (error: unknown) => error instanceof GateAccountError && error.code === 'gate_signing_message_expired',
+  );
+  assert.equal(calls.length, 0);
+});
+
+test('a wallet linked to another Backspace user cannot be registered again', async () => {
+  const store = new MemoryStore();
+  await store.save('did:privy:other', registeredRow());
+  const { calls, client } = registrationGate();
+  await assert.rejects(
+    completeRegistration({ store, configured: () => true, client, now: () => TS }, 'did:privy:a', {
+      address: ADDRESS_0, message: MESSAGE, signature: SIG_BY_0, timestamp: TS,
+    }),
+    (error: unknown) => error instanceof GateAccountError && error.status === 409 && error.code === 'gate_wallet_in_use',
+  );
+  assert.equal(calls.length, 0);
+});
+
+test('registration is not persisted when Gate resolve does not confirm it', async () => {
+  const store = new MemoryStore();
+  const { client } = registrationGate({ registered: false, broker_id: 'b' });
+  await assert.rejects(
+    completeRegistration({ store, configured: () => true, client, now: () => TS }, 'did:privy:a', {
+      address: ADDRESS_0, message: MESSAGE, signature: SIG_BY_0, timestamp: TS,
+    }),
+    (error: unknown) => error instanceof GateAccountError && error.code === 'gate_registration_unconfirmed',
+  );
+  assert.equal(store.rows.size, 0);
+});
+
+test('an already-registered wallet re-registers (Gate re-verifies) and keeps its first registeredAt', async () => {
+  const store = new MemoryStore();
+  const first = new Date((TS - 86400) * 1000);
+  await store.save('did:privy:a', { ...registeredRow(), registeredAt: first, active: false });
+  const { calls, client } = registrationGate();
+  const record = await completeRegistration({ store, configured: () => true, client, now: () => TS }, 'did:privy:a', {
+    address: ADDRESS_0, message: MESSAGE, signature: SIG_BY_0, timestamp: TS,
+  });
+  assert.ok(calls.some((call) => call.url.pathname.endsWith('/users/register')));
+  assert.equal(record.registeredAt && record.registeredAt.getTime(), first.getTime());
+  assert.equal(record.active, true);
+});
+
+test('refreshRegistration deactivates a mapping Gate no longer reports as registered', async () => {
+  const store = new MemoryStore();
+  await store.save('did:privy:a', registeredRow());
+  const { client } = registrationGate({ registered: false, broker_id: 'b' });
+  const record = await refreshRegistration({ store, configured: () => true, client, now: () => TS }, 'did:privy:a');
+  assert.equal(record && record.active, false);
+  assert.equal(await resolveRegisteredWallet(store, 'did:privy:a'), null);
+});
+
+test('Gate registration rejections surface as a fixed registration error', async () => {
+  const store = new MemoryStore();
+  const { client } = gate({
+    'POST /api/v4/dexbuilder/users/register': () => ({ status: 400, body: { label: 'SOMETHING_NEW', message: 'raw upstream text' } }),
+  });
+  await assert.rejects(
+    completeRegistration({ store, configured: () => true, client, now: () => TS }, 'did:privy:a', {
+      address: ADDRESS_0, message: MESSAGE, signature: SIG_BY_0, timestamp: TS,
+    }),
+    (error: unknown) => {
+      const e = error as GateAccountError;
+      assert.equal(e.code, 'gate_registration_rejected');
+      assert.ok(!e.message.includes('raw upstream'));
+      return true;
+    },
+  );
+});
+
+test('a concurrent binding conflict stops registration before the Gate request', async () => {
+  class ConflictingStore extends MemoryStore {
+    async reserve() {
+      throw new GateAccountError(409, 'gate_wallet_conflict', 'A different trading wallet is already linked.');
+    }
+  }
+  const store = new ConflictingStore();
+  const { calls, client } = gate({});
+  await assert.rejects(
+    completeRegistration({ store, configured: () => true, client, now: () => TS }, 'did:privy:a', {
+      address: ADDRESS_0, message: MESSAGE, signature: SIG_BY_0, timestamp: TS,
+    }),
+    (error: unknown) => error instanceof GateAccountError && error.code === 'gate_wallet_conflict',
+  );
+  assert.equal(calls.length, 0);
+});

@@ -1,0 +1,542 @@
+// Gate DexBuilder funding: network choice, deposit instructions, and
+// withdrawal confirmation. Pure functions over Gate's Platform responses so
+// they can be unit-tested without the network.
+//
+// Non-custodial by construction: every transaction or signature this module
+// prepares is signed (and, for deposits, broadcast) by the user's own
+// embedded wallet on the client. Backspace never moves funds itself, and
+// withdrawals can only go to the user's bound wallet (a Gate rule).
+//
+// Keep TypeScript 4.6 compatible: apps/web compiles this file.
+
+import { erc20AllowanceCalldata, erc20ApproveCalldata, normalizeEvmAddress } from './evm';
+
+/** Funding network ids from the DexBuilder OpenAPI `OpenAPIChainId` enum. */
+export type GateFundingNetworkId = 'base' | 'bsc' | 'ethereum' | 'solana' | 'arbitrum';
+
+/** EVM networks used for the first release, in fallback order after Base. */
+export const PREFERRED_FUNDING_NETWORK: GateFundingNetworkId = 'base';
+export const EVM_FUNDING_FALLBACK_ORDER: GateFundingNetworkId[] = ['arbitrum', 'ethereum', 'bsc'];
+
+/** Expected EIP-155 chain ids. A Gate row whose chain_id disagrees is ignored. */
+export const EVM_CHAIN_IDS: Record<string, number> = {
+  base: 8453,
+  arbitrum: 42161,
+  ethereum: 1,
+  bsc: 56,
+};
+
+/**
+ * CDP embedded-wallet `sendEvmTransaction` network names. BSC is not a CDP
+ * send network, so a BSC deposit cannot be broadcast from the embedded
+ * wallet in this release; it is still listed (flagged) when it is the only
+ * enabled EVM network.
+ */
+export const CDP_SEND_NETWORK: Record<string, 'base' | 'arbitrum' | 'ethereum' | undefined> = {
+  base: 'base',
+  arbitrum: 'arbitrum',
+  ethereum: 'ethereum',
+};
+
+/**
+ * Public JSON-RPC endpoints the client may use for read-only calls
+ * (ERC-20 allowance, receipt polling). No keys, no writes.
+ */
+export const PUBLIC_RPC_URL: Record<string, string | undefined> = {
+  base: 'https://mainnet.base.org',
+  arbitrum: 'https://arb1.arbitrum.io/rpc',
+  ethereum: 'https://ethereum-rpc.publicnode.com',
+  bsc: 'https://bsc-dataseed.bnbchain.org',
+};
+
+export const NATIVE_GAS_SYMBOL: Record<string, string> = {
+  base: 'ETH',
+  arbitrum: 'ETH',
+  ethereum: 'ETH',
+  bsc: 'BNB',
+};
+
+/** GET /api/v4/dexbuilder/networks row (raw, untrusted). */
+export type GateNetworkRow = {
+  asset?: unknown;
+  network?: unknown;
+  chain_id?: unknown;
+  vm?: unknown;
+  token_address?: unknown;
+  vault_address?: unknown;
+  decimals?: unknown;
+  deposit_enabled?: unknown;
+  withdraw_enabled?: unknown;
+  min_deposit?: unknown;
+  min_withdraw?: unknown;
+};
+
+export type FundingNetwork = {
+  asset: string;
+  network: GateFundingNetworkId;
+  chainId: number;
+  tokenAddress: string;
+  vaultAddress: string;
+  decimals: number;
+  depositEnabled: boolean;
+  withdrawEnabled: boolean;
+  minDeposit: string | null;
+  minWithdraw: string | null;
+  /** CDP embedded wallet can sign and broadcast on this network. */
+  walletBroadcastSupported: boolean;
+  nativeGasSymbol: string;
+};
+
+export type FundingAction = 'deposit' | 'withdraw';
+
+export type FundingNetworkChoice = {
+  action: FundingAction;
+  requested: GateFundingNetworkId;
+  /** The chosen network, or null when no EVM network has this action enabled. */
+  network: FundingNetwork | null;
+  /** True when `requested` was not listed or not enabled for this action. */
+  fallback: boolean;
+  /** Present when Base was requested but not available; never a made-up address. */
+  baseUnavailable: null | {
+    reason: 'not_listed' | 'disabled';
+    chosen: GateFundingNetworkId | null;
+  };
+};
+
+const DECIMAL = /^\d+(\.\d+)?$/;
+
+/** Normalize Gate's /networks rows to EVM funding networks. Solana and malformed rows are dropped. */
+export function normalizeFundingNetworks(rows: unknown, asset = 'USDT'): FundingNetwork[] {
+  if (!Array.isArray(rows)) return [];
+  const out: FundingNetwork[] = [];
+  for (const raw of rows as GateNetworkRow[]) {
+    if (!raw || typeof raw !== 'object') continue;
+    const network = typeof raw.network === 'string' ? raw.network.trim().toLowerCase() : '';
+    const expectedChainId = EVM_CHAIN_IDS[network];
+    if (!expectedChainId) continue; // solana or unknown: not part of the EVM funding path
+    if (raw.vm !== undefined && raw.vm !== 'evm') continue;
+    const rowAsset = typeof raw.asset === 'string' ? raw.asset.trim().toUpperCase() : '';
+    if (rowAsset && rowAsset !== asset.toUpperCase()) continue;
+    const chainId = Number(typeof raw.chain_id === 'string' || typeof raw.chain_id === 'number' ? raw.chain_id : NaN);
+    if (chainId !== expectedChainId) continue;
+    const tokenAddress = normalizeEvmAddress(raw.token_address);
+    const vaultAddress = normalizeEvmAddress(raw.vault_address);
+    const decimals = typeof raw.decimals === 'number' && Number.isInteger(raw.decimals) && raw.decimals >= 0 && raw.decimals <= 36 ? raw.decimals : null;
+    if (!tokenAddress || !vaultAddress || decimals === null) continue;
+    out.push({
+      asset: rowAsset || asset.toUpperCase(),
+      network: network as GateFundingNetworkId,
+      chainId,
+      tokenAddress,
+      vaultAddress,
+      decimals,
+      depositEnabled: raw.deposit_enabled === true,
+      withdrawEnabled: raw.withdraw_enabled === true,
+      minDeposit: typeof raw.min_deposit === 'string' && DECIMAL.test(raw.min_deposit) ? raw.min_deposit : null,
+      minWithdraw: typeof raw.min_withdraw === 'string' && DECIMAL.test(raw.min_withdraw) ? raw.min_withdraw : null,
+      walletBroadcastSupported: Boolean(CDP_SEND_NETWORK[network]),
+      nativeGasSymbol: NATIVE_GAS_SYMBOL[network] || 'ETH',
+    });
+  }
+  return out;
+}
+
+function enabledFor(network: FundingNetwork, action: FundingAction): boolean {
+  return action === 'deposit' ? network.depositEnabled : network.withdrawEnabled;
+}
+
+/**
+ * Pick the funding network for an action.
+ *   1. `requested` (default Base) when Gate lists it with the action enabled.
+ *   2. Otherwise the first enabled of arbitrum, ethereum, then bsc.
+ * Never invents a network that /networks did not return.
+ */
+export function selectFundingNetwork(
+  networks: FundingNetwork[],
+  action: FundingAction,
+  requested: GateFundingNetworkId = PREFERRED_FUNDING_NETWORK,
+): FundingNetworkChoice {
+  const byId = (id: GateFundingNetworkId) => networks.find((network) => network.network === id);
+  const wanted = byId(requested);
+  if (wanted && enabledFor(wanted, action)) {
+    return { action, requested, network: wanted, fallback: false, baseUnavailable: null };
+  }
+  const order = [PREFERRED_FUNDING_NETWORK, ...EVM_FUNDING_FALLBACK_ORDER].filter((id) => id !== requested);
+  let chosen: FundingNetwork | null = null;
+  for (const id of order) {
+    const candidate = byId(id);
+    if (candidate && enabledFor(candidate, action)) { chosen = candidate; break; }
+  }
+  const base = byId('base');
+  const baseUnavailable = requested === 'base'
+    ? { reason: base ? 'disabled' as const : 'not_listed' as const, chosen: chosen ? chosen.network : null }
+    : null;
+  return { action, requested, network: chosen, fallback: true, baseUnavailable };
+}
+
+export function parseFundingNetworkId(raw: unknown): GateFundingNetworkId | null {
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  return value === 'base' || value === 'arbitrum' || value === 'ethereum' || value === 'bsc' ? value : null;
+}
+
+// ---------------------------------------------------------------------------
+// Decimal math (exact, BigInt-based; never floats for money)
+// ---------------------------------------------------------------------------
+
+/** Positive decimal string with at most `maxDecimals` fractional digits, or null. */
+export function parseAmount(raw: unknown, maxDecimals: number): string | null {
+  const text = typeof raw === 'number' && Number.isFinite(raw) ? String(raw) : typeof raw === 'string' ? raw.trim() : '';
+  if (!DECIMAL.test(text)) return null;
+  const [whole, fraction = ''] = text.split('.');
+  if (fraction.length > maxDecimals) return null;
+  const normalizedWhole = (whole || '0').replace(/^0+(?=\d)/, '');
+  const normalizedFraction = fraction.replace(/0+$/, '');
+  const normalized = normalizedFraction ? `${normalizedWhole}.${normalizedFraction}` : normalizedWhole;
+  return toUnits(normalized, maxDecimals) > BigInt(0) ? normalized : null;
+}
+
+/** Decimal string → integer units with `decimals` places. Extra digits round up. */
+export function toUnits(amount: string, decimals: number, round: 'up' | 'exact' = 'exact'): bigint {
+  if (!DECIMAL.test(amount)) throw new Error('Not a decimal string.');
+  const [whole, fraction = ''] = amount.split('.');
+  const kept = fraction.slice(0, decimals).padEnd(decimals, '0');
+  const dropped = fraction.slice(decimals);
+  if (dropped && /[1-9]/.test(dropped) && round === 'exact') throw new Error('Too many decimal places.');
+  let units = BigInt(`${whole || '0'}${kept}` || '0');
+  if (dropped && /[1-9]/.test(dropped)) units += BigInt(1);
+  return units;
+}
+
+export function compareAmounts(a: string, b: string): number {
+  const places = Math.max((a.split('.')[1] || '').length, (b.split('.')[1] || '').length);
+  const x = toUnits(a, places);
+  const y = toUnits(b, places);
+  return x === y ? 0 : x > y ? 1 : -1;
+}
+
+/**
+ * deposit/fee `lz_fee` (USDT decimal) → int64 with six decimals for
+ * deposit/sign_data, e.g. "0.5" → 500000. Rounds sub-micro dust up so the
+ * fee is never underpaid.
+ */
+export function lzFeeToMicros(lzFee: unknown): number {
+  if (lzFee === undefined || lzFee === null || lzFee === '') return 0;
+  const text = typeof lzFee === 'number' && Number.isFinite(lzFee) && lzFee >= 0 ? String(lzFee) : lzFee;
+  if (typeof text !== 'string' || !DECIMAL.test(text)) throw new Error('lz_fee is not a decimal string.');
+  const micros = toUnits(text, 6, 'up');
+  if (micros > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('lz_fee is out of range.');
+  return Number(micros);
+}
+
+/** native_fee from deposit/fee (integer smallest unit) as a non-negative integer string. */
+export function nativeFeeWei(raw: unknown): string {
+  if (raw === undefined || raw === null || raw === '') return '0';
+  if (typeof raw === 'number' && Number.isSafeInteger(raw) && raw >= 0) return String(raw);
+  if (typeof raw === 'string' && /^\d+$/.test(raw)) return raw.replace(/^0+(?=\d)/, '');
+  throw new Error('native_fee is not a non-negative integer.');
+}
+
+// ---------------------------------------------------------------------------
+// Fees (GET /dexbuilder/fee)
+// ---------------------------------------------------------------------------
+
+export type NetworkFees = { depositFee: string | null; withdrawFee: string | null };
+
+export function feesForNetwork(feeResponse: unknown, network: GateFundingNetworkId): NetworkFees {
+  const list = feeResponse && typeof feeResponse === 'object' && Array.isArray((feeResponse as { list?: unknown }).list)
+    ? (feeResponse as { list: Array<Record<string, unknown>> }).list
+    : [];
+  const row = list.find((item) => item && typeof item.network === 'string' && item.network.toLowerCase() === network);
+  const pick = (value: unknown) => (typeof value === 'string' && DECIMAL.test(value) ? value : null);
+  return { depositFee: row ? pick(row.deposit_fee) : null, withdrawFee: row ? pick(row.withdraw_fee) : null };
+}
+
+// ---------------------------------------------------------------------------
+// Deposits
+// ---------------------------------------------------------------------------
+
+export type DepositInstructions = {
+  asset: string;
+  network: GateFundingNetworkId;
+  chainId: number;
+  tokenAddress: string;
+  decimals: number;
+  vaultAddress: string;
+  walletAddress: string;
+  minDeposit: string | null;
+  depositFee: string | null;
+  walletBroadcastSupported: boolean;
+  nativeGasSymbol: string;
+  warnings: string[];
+};
+
+export function depositInstructions(network: FundingNetwork, walletAddress: string, fees: NetworkFees): DepositInstructions {
+  const chainName = network.network === 'bsc' ? 'BNB Smart Chain' : network.network[0]!.toUpperCase() + network.network.slice(1);
+  const warnings = [
+    `Send only ${network.asset} on ${chainName} (chain id ${network.chainId}) to your trading wallet. Other assets or networks can be lost.`,
+    `Your trading wallet needs a little ${network.nativeGasSymbol} on ${chainName} to pay network gas.`,
+    'Depositing to Gate is a transaction you approve and send from your own wallet. Backspace never moves your funds.',
+    `Do not send tokens directly to the Gate Vault contract address. Use the in-app deposit so the Vault credits your account.`,
+  ];
+  if (!network.walletBroadcastSupported) {
+    warnings.push(`Your Backspace wallet cannot send transactions on ${chainName} yet. Deposits on this network are not available in the app.`);
+  }
+  return {
+    asset: network.asset,
+    network: network.network,
+    chainId: network.chainId,
+    tokenAddress: network.tokenAddress,
+    decimals: network.decimals,
+    vaultAddress: network.vaultAddress,
+    walletAddress,
+    minDeposit: network.minDeposit,
+    depositFee: fees.depositFee,
+    walletBroadcastSupported: network.walletBroadcastSupported,
+    nativeGasSymbol: network.nativeGasSymbol,
+    warnings,
+  };
+}
+
+/** POST deposit/fee response (raw). */
+export type GateDepositFee = { deposit_fee?: unknown; lz_fee?: unknown; native_fee?: unknown; fee_source?: unknown };
+/** POST deposit/sign_data response (raw). */
+export type GateDepositSignData = { contract_address?: unknown; data?: unknown; token_amount?: unknown };
+
+export type PreparedEvmTransaction = {
+  kind: 'approve' | 'deposit';
+  chainId: number;
+  to: string;
+  data: string;
+  /** Wei as a decimal string. */
+  value: string;
+};
+
+export type PreparedDeposit = {
+  network: GateFundingNetworkId;
+  chainId: number;
+  cdpNetwork: 'base' | 'arbitrum' | 'ethereum';
+  rpcUrl: string | null;
+  asset: string;
+  amount: string;
+  amountUnits: string;
+  tokenAddress: string;
+  walletAddress: string;
+  fees: { depositFee: string | null; lzFee: string | null; nativeFeeWei: string; quote: 'live' | 'fallback' | 'unknown' };
+  /** eth_call the client may run to skip an unneeded approval. */
+  allowanceCall: { to: string; data: string; spender: string };
+  /** Send in order. The approval may be skipped when allowance already covers amountUnits. */
+  transactions: PreparedEvmTransaction[];
+  contractMatchesVault: boolean;
+  nativeGasSymbol: string;
+};
+
+/**
+ * Build the deposit-fee request body (field order fixed so the signed bytes
+ * are stable).
+ */
+export function depositFeeBody(network: FundingNetwork, walletAddress: string, amount: string) {
+  return {
+    address: walletAddress,
+    chain: network.network,
+    token_address: network.tokenAddress,
+    token_amount: amount,
+    token_symbol: network.asset,
+  };
+}
+
+export function depositSignDataBody(network: FundingNetwork, walletAddress: string, amount: string, fee: GateDepositFee) {
+  return {
+    address: walletAddress,
+    chain: network.network,
+    token_address: network.tokenAddress,
+    token_amount: amount,
+    token_symbol: network.asset,
+    native_fee: Number(nativeFeeWei(fee.native_fee)),
+    lz_fee: lzFeeToMicros(fee.lz_fee),
+  };
+}
+
+/**
+ * Combine Gate's deposit/fee and deposit/sign_data into the transactions the
+ * user's wallet signs and broadcasts: an exact-amount ERC-20 approval of the
+ * Vault contract, then the Vault deposit with Gate's calldata and
+ * `value = native_fee`. Throws if Gate's sign data is malformed.
+ */
+export function prepareDeposit(
+  network: FundingNetwork,
+  walletAddress: string,
+  amount: string,
+  fee: GateDepositFee,
+  signData: GateDepositSignData,
+): PreparedDeposit {
+  const cdpNetwork = CDP_SEND_NETWORK[network.network];
+  if (!cdpNetwork) throw new Error('This network is not supported by the embedded wallet.');
+  const contract = normalizeEvmAddress(signData.contract_address);
+  const data = typeof signData.data === 'string' && /^0x([0-9a-fA-F]{2})+$/.test(signData.data) ? signData.data.toLowerCase() : null;
+  if (!contract || !data) throw new Error('Gate deposit signing data is malformed.');
+  const units = toUnits(amount, network.decimals);
+  const value = nativeFeeWei(fee.native_fee);
+  const lzFee = typeof fee.lz_fee === 'string' && DECIMAL.test(fee.lz_fee) ? fee.lz_fee : null;
+  const depositFee = typeof fee.deposit_fee === 'string' && DECIMAL.test(fee.deposit_fee) ? fee.deposit_fee : null;
+  return {
+    network: network.network,
+    chainId: network.chainId,
+    cdpNetwork,
+    rpcUrl: PUBLIC_RPC_URL[network.network] || null,
+    asset: network.asset,
+    amount,
+    amountUnits: units.toString(),
+    tokenAddress: network.tokenAddress,
+    walletAddress,
+    fees: { depositFee, lzFee, nativeFeeWei: value, quote: fee.fee_source === 0 ? 'live' : fee.fee_source === 1 ? 'fallback' : 'unknown' },
+    allowanceCall: { to: network.tokenAddress, data: erc20AllowanceCalldata(walletAddress, contract), spender: contract },
+    transactions: [
+      { kind: 'approve', chainId: network.chainId, to: network.tokenAddress, data: erc20ApproveCalldata(contract, units), value: '0' },
+      { kind: 'deposit', chainId: network.chainId, to: contract, data, value },
+    ],
+    contractMatchesVault: contract === network.vaultAddress,
+    nativeGasSymbol: network.nativeGasSymbol,
+  };
+}
+
+export const DEPOSIT_STATUS: Record<number, 'not_found' | 'confirming' | 'successful' | 'failed'> = {
+  0: 'not_found', 10: 'confirming', 20: 'successful', 30: 'failed',
+};
+export const WITHDRAW_STATUS: Record<number, 'not_found' | 'pending' | 'confirming' | 'successful' | 'failed'> = {
+  0: 'not_found', 10: 'pending', 11: 'confirming', 20: 'successful', 30: 'failed',
+};
+
+export function isTxHash(raw: unknown): raw is string {
+  return typeof raw === 'string' && /^0x[0-9a-fA-F]{64}$/.test(raw);
+}
+
+// ---------------------------------------------------------------------------
+// Withdrawals
+// ---------------------------------------------------------------------------
+
+/** GET withdraw_limit response (raw). */
+export type GateWithdrawLimit = { once?: unknown; day?: unknown; min_withdraw?: unknown };
+
+export type WithdrawConfirmation = {
+  asset: string;
+  network: GateFundingNetworkId;
+  chainId: number;
+  tokenAddress: string;
+  amount: string;
+  /** Always the bound signing wallet. Gate does not allow third-party destinations. */
+  destination: string;
+  fee: string | null;
+  minWithdraw: string | null;
+  maxPerWithdrawal: string | null;
+  maxPerDay: string | null;
+};
+
+export type WithdrawCheck = { ok: true; confirmation: WithdrawConfirmation } | { ok: false; code: string; error: string };
+
+function decimalOrNull(value: unknown): string | null {
+  return typeof value === 'string' && DECIMAL.test(value) ? value : null;
+}
+
+/**
+ * Build the confirmation the user must review and echo back. Validates the
+ * amount against the network minimum and Gate's per-withdrawal limit. The
+ * daily limit is shown but Gate enforces the cumulative total.
+ */
+export function buildWithdrawConfirmation(
+  network: FundingNetwork,
+  walletAddress: string,
+  rawAmount: unknown,
+  limits: GateWithdrawLimit | null,
+  fees: NetworkFees,
+): WithdrawCheck {
+  if (!network.withdrawEnabled) return { ok: false, code: 'withdraw_disabled', error: 'Withdrawals are not enabled on this network.' };
+  const destination = normalizeEvmAddress(walletAddress);
+  if (!destination) return { ok: false, code: 'gate_registration_required', error: 'Register your trading wallet first.' };
+  const amount = parseAmount(rawAmount, Math.min(network.decimals, 6));
+  if (!amount) return { ok: false, code: 'invalid_amount', error: 'Enter a positive amount with at most 6 decimals.' };
+  const minWithdraw = decimalOrNull(limits && limits.min_withdraw) || network.minWithdraw;
+  const maxPerWithdrawal = decimalOrNull(limits && limits.once);
+  const maxPerDay = decimalOrNull(limits && limits.day);
+  if (minWithdraw && compareAmounts(amount, minWithdraw) < 0) {
+    return { ok: false, code: 'below_minimum', error: `The minimum withdrawal is ${minWithdraw} ${network.asset}.` };
+  }
+  if (maxPerWithdrawal && compareAmounts(amount, maxPerWithdrawal) > 0) {
+    return { ok: false, code: 'above_limit', error: `The maximum per withdrawal is ${maxPerWithdrawal} ${network.asset}.` };
+  }
+  if (maxPerDay && compareAmounts(amount, maxPerDay) > 0) {
+    return { ok: false, code: 'above_daily_limit', error: `The daily withdrawal limit is ${maxPerDay} ${network.asset}.` };
+  }
+  return {
+    ok: true,
+    confirmation: {
+      asset: network.asset,
+      network: network.network,
+      chainId: network.chainId,
+      tokenAddress: network.tokenAddress,
+      amount,
+      destination,
+      fee: fees.withdrawFee,
+      minWithdraw,
+      maxPerWithdrawal,
+      maxPerDay,
+    },
+  };
+}
+
+const ECHOED_FIELDS: Array<keyof WithdrawConfirmation> = ['asset', 'network', 'chainId', 'tokenAddress', 'amount', 'destination', 'fee'];
+
+/**
+ * Check the client's echoed confirmation against a freshly built one. The
+ * client must send `confirm: true` and the exact fields it showed the user;
+ * any drift (fee change, different amount, a destination that is not the
+ * bound wallet) is rejected so the user re-reviews.
+ */
+export function checkWithdrawEcho(input: unknown, expected: WithdrawConfirmation): { ok: true } | { ok: false; code: string; error: string } {
+  const body = (input && typeof input === 'object' ? input : {}) as { confirm?: unknown; confirmation?: unknown };
+  if (body.confirm !== true) return { ok: false, code: 'confirmation_required', error: 'Confirm the withdrawal details first.' };
+  const echoed = (body.confirmation && typeof body.confirmation === 'object' ? body.confirmation : {}) as Record<string, unknown>;
+  const destination = normalizeEvmAddress(echoed.destination);
+  if (destination !== expected.destination) {
+    return { ok: false, code: 'destination_not_bound_wallet', error: 'Withdrawals can only go to your own trading wallet.' };
+  }
+  for (const field of ECHOED_FIELDS) {
+    const left = field === 'destination' ? destination : field === 'tokenAddress' ? normalizeEvmAddress(echoed[field]) : echoed[field] === undefined ? null : echoed[field];
+    const right = expected[field];
+    if (field === 'amount' && typeof left === 'string' && typeof right === 'string' && DECIMAL.test(left) && compareAmounts(left, right) === 0) continue;
+    if (left !== right) {
+      return { ok: false, code: 'confirmation_changed', error: 'Withdrawal details changed. Review them again before confirming.' };
+    }
+  }
+  return { ok: true };
+}
+
+export function withdrawSignDataBody(confirmation: WithdrawConfirmation) {
+  return {
+    chain: confirmation.network,
+    token_symbol: confirmation.asset,
+    token_address: confirmation.tokenAddress,
+    token_amount: confirmation.amount,
+    to_address: confirmation.destination,
+    address: confirmation.destination,
+  };
+}
+
+export function withdrawSubmitBody(confirmation: WithdrawConfirmation, signature: { r: string; s: string; v: number }, timestamp: number) {
+  return {
+    r: signature.r,
+    v: signature.v,
+    s: signature.s,
+    chain: confirmation.network,
+    token_address: confirmation.tokenAddress,
+    address: confirmation.destination,
+    token_amount: confirmation.amount,
+    to_address: confirmation.destination,
+    timestamp,
+    token_symbol: confirmation.asset,
+  };
+}
+
+/** Idempotency keys we accept from clients: 8–128 chars of [A-Za-z0-9-_]. */
+export function isIdempotencyKey(raw: unknown): raw is string {
+  return typeof raw === 'string' && /^[A-Za-z0-9_-]{8,128}$/.test(raw);
+}

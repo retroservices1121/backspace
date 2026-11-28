@@ -25,3 +25,4 @@ export type {
   GateTrade,
   GateTradesPage,
 } from './adapters/gate';
+export * from './gate-funding-client';

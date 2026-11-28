@@ -1,10 +1,11 @@
+import { mapGateError } from '@backspace/markets/server';
 // Signed-in user's Gate account summary and positions via the Broker API.
 //   prediction (default):  GET /api/v4/broker/prediction/assets + /positions
 //   event_contracts:       GET /api/v4/broker/event_contracts/assets
 //                          + /positions (+ /balance for available funds)
 // Served live from Gate; nothing is persisted.
 
-import { gateAccountRequest, parseAccountProduct, sendGateAccountError } from '@src/lib/gate/brokerAccount';
+import { gateAccountRequest, gateDeviceType, parseAccountProduct, sendGateAccountError } from '@src/lib/gate/brokerAccount';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
 
 type Assets = {
@@ -38,12 +39,13 @@ const handler = createHandler();
 handler.use(requireAuthMiddleware).get(async (req, res) => {
   res.setHeader('Cache-Control', 'private, no-store');
   const product = parseAccountProduct(req.query.product);
+  const options = { deviceType: gateDeviceType(req.headers) };
   try {
     const [assets, positions, balance] = await Promise.all([
-      gateAccountRequest<Assets>(req.authId, product, 'assets'),
-      gateAccountRequest<Positions>(req.authId, product, 'positions'),
+      gateAccountRequest<Assets>(req.authId, product, 'assets', options),
+      gateAccountRequest<Positions>(req.authId, product, 'positions', options),
       product === 'event_contracts'
-        ? gateAccountRequest<Balance>(req.authId, product, 'balance').catch((): Balance | null => null)
+        ? gateAccountRequest<Balance>(req.authId, product, 'balance', options).catch((): Balance | null => null)
         : Promise.resolve(null as Balance | null),
     ]);
     res.status(200).json({
@@ -72,8 +74,7 @@ handler.use(requireAuthMiddleware).get(async (req, res) => {
       })),
     });
   } catch (error) {
-    if (sendGateAccountError(res, error)) return;
-    throw error;
+    sendGateAccountError(res, mapGateError(error));
   }
 });
 

@@ -15,11 +15,15 @@
     }
   },
   "scripts": {
-    "test": "node -e \"require('fs').rmSync('dist/test-build',{recursive:true,force:true})\" && tsc -p tsconfig.test.json && node --test dist/test-build/test/broker-sign.test.js dist/test-build/test/gate-catalog.test.js",
+    "test": "node -e \"require('fs').rmSync('dist/test-build',{recursive:true,force:true})\" && tsc -p tsconfig.test.json && node --test dist/test-build/test/broker-sign.test.js dist/test-build/test/gate-catalog.test.js dist/test-build/test/wallet-registration.test.js dist/test-build/test/funding.test.js dist/test-build/test/orders-and-jwt.test.js",
     "typecheck": "tsc --noEmit -p ."
   },
   "devDependencies": {
     "@types/node": "^17.0.23",
     "typescript": "^5.4.0"
+  },
+  "dependencies": {
+    "@noble/curves": "1.9.7",
+    "@noble/hashes": "1.8.0"
   }
 }
