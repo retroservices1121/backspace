@@ -10,36 +10,13 @@ Single source of truth for env vars `apps/web` needs to run end-to-end on Railwa
 | --- | --- |
 | `DATABASE_URL` | Postgres connection string. Railway-managed; same value lives in `packages/db/.env` for local migrations. |
 
-## Auth — provider selection
-
-Both providers can be configured simultaneously; the runtime selection is keyed on `NEXT_PUBLIC_CDP_PROJECT_ID`:
-
-- **CDP** when `NEXT_PUBLIC_CDP_PROJECT_ID` is set (preferred; post-migration default).
-- **Privy** when `NEXT_PUBLIC_CDP_PROJECT_ID` is unset and `NEXT_PUBLIC_PRIVY_APP_ID` is set (legacy fallback).
-
-Flipping the provider is a Railway env-var edit + redeploy — no code change.
-
-### Auth (CDP) — preferred
-
-Coinbase Developer Platform: portal.cdp.coinbase.com. Create a project, generate an API key (download the JSON), generate a wallet secret. See [[project_cdp_phase0_findings]] for SDK + CLI details.
+## Backspace sign-in (Privy)
 
 | Var | Notes |
 | --- | --- |
-| `NEXT_PUBLIC_CDP_PROJECT_ID` | Client CDP project id, embedded in browser bundle. Mounting this enables the CDP+wagmi provider path in `pages/_app.tsx`. |
-| `CDP_API_KEY_ID` | **Server-only.** Used by `@backspace/auth`'s `verifyCdpToken` (via `lib/nextconnect.ts`). UUID or `organizations/<org>/apiKeys/<key>` format. |
-| `CDP_API_KEY_SECRET` | **Server-only.** Either an Ed25519 base64 secret or an EC PEM. |
-| `CDP_WALLET_SECRET` | **Server-only.** Required only for server-wallet write endpoints — end-user token verification doesn't need it. Set when we wire any server-side CDP wallet writes. |
-| `NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID` | Optional. WalletConnect project id for the external-wallet WC connector. Without it, WC is skipped and the user can still link Coinbase Wallet + MetaMask via their native connectors. |
-
-### Auth (Privy) — legacy
-
-Kept while CDP is being validated. Once `NEXT_PUBLIC_CDP_PROJECT_ID` is set on Railway and a smoke-test sign-in succeeds, the Privy vars can be removed and Phase 1b will delete the SDK from `apps/web` and `packages/auth`.
-
-| Var | Notes |
-| --- | --- |
-| `NEXT_PUBLIC_PRIVY_APP_ID` | Client Privy app id, embedded in browser bundle. |
-| `PRIVY_APP_ID` | Same value, server-only. Used by `lib/nextconnect.ts` and `pages/api/auth/claim.ts` for token verification. |
-| `PRIVY_APP_SECRET` | **Server-only.** Privy JWT verification. |
+| `NEXT_PUBLIC_PRIVY_APP_ID` | Client Privy app ID, embedded in the browser bundle. |
+| `PRIVY_APP_ID` | Server-side Privy app ID for API token verification. |
+| `PRIVY_APP_SECRET` | Server-only Privy credential. |
 
 ## Stripe
 
@@ -108,7 +85,25 @@ Rules for the Broker credentials:
 - The key needs Prediction Markets (and Event Contracts, if used) read-write permission, plus `dex_builder` permission for Platform calls. If Gate applies an IP allowlist, the web service's egress IP must be on it.
 - Gate requires `Timestamp` within 60 seconds of its clock; the client corrects skew with `GET /api/v4/prediction/time`.
 
-**Not in this release:** Gate wallet registration, deposits, withdrawals and any funding flow. Until registration ships, private routes return HTTP 409 (`gate_registration_not_enabled`) even with Broker keys set, because no Backspace user has a registered Gate wallet yet.
+### Gate trading wallets and CDP custom auth
+
+Set these in addition to the Broker variables above. Keep the current Backspace/Privy sign-in configuration.
+
+| Var | Where | Notes |
+| --- | --- | --- |
+| `NEXT_PUBLIC_CDP_PROJECT_ID` | Web build, public | Embedded wallet project ID. |
+| `EXPO_PUBLIC_CDP_PROJECT_ID` | Native build, public | Same CDP project as web. |
+| `CDP_API_KEY_ID` | Server only | Existing CDP API key identifier. |
+| `CDP_API_KEY_SECRET` | Server only | Existing CDP API key secret. The custom wallet exchange uses the JWT settings below. |
+| `CDP_JWT_ISS` | Server only | Issuer configured in the CDP Portal. |
+| `CDP_JWT_AUD` | Server only | Audience configured in the CDP Portal. |
+| `CDP_JWT_KID` | Server only | ID for the active signing key, published in JWKS. |
+| `CDP_JWT_PRIVATE_KEY` | Server-only secret | RSA or P-256 private PEM for JWT signing. |
+| `CDP_JWT_TTL_SECONDS` | Server only, optional | JWT lifetime in seconds, default 600. |
+
+In the CDP Portal, enable custom authentication for the embedded wallet project, set the HTTPS JWKS URL to the web origin plus `/api/cdp/jwks`, configure the matching issuer and audience, and set the user ID claim to `sub`. It carries Backspace's stable `User.uuid`. Configure the web origin in the project's allowed domains. Both clients create an EVM EOA. [CDP custom authentication](https://docs.cdp.coinbase.com/wallets/authentication/custom-authentication)
+
+Gate funding and trading activate after JP configures the keys and the database has the `GateAccount` migration. The embedded wallet flow requires no `CDP_WALLET_SECRET`. Private requests return 503 without the Broker keys and 409 (`gate_registration_required`) for a user without a registered wallet. A native development build is needed for the new native crypto dependency.
 
 **Deprecated:** `GATE_ACCOUNT_GATEWAY_URL` and `GATE_ACCOUNT_GATEWAY_TOKEN` (the old account-gateway placeholder) are no longer read and can be removed from the environment.
 

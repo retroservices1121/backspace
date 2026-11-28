@@ -1,4 +1,4 @@
-# Backspace Markets: Gate DexBuilder foundation
+# Backspace Markets and Gate DexBuilder
 
 Backspace Markets lives inside the existing social product at `/markets`.
 Gate DexBuilder is the only market provider and the authority for orders,
@@ -38,25 +38,20 @@ positions, balances and fills. Backspace stores none of them.
   (plus `balance` for Event Contracts).
 - The `GATE_ACCOUNT_GATEWAY_*` placeholder gateway is removed and deprecated.
 
-## Not in this slice
+## Registration and funding
 
-- Gate wallet registration (sign-message → wallet signature → register → resolve).
-  Until it ships, private routes return 409 because no user has a registered
-  wallet; with Broker keys unset they return 503.
-- Deposits, withdrawals and any funding UI. Deposits and withdrawals are planned
-  for the first trading release; see `docs/wallet-system-design.md`.
-- Private WebSocket channels (`pred.orders`, `pred.positions`, ...), claims,
-  cancel and close-position.
+Web users open the trading wallet from Portfolio or the trade ticket. Native users open it from Portfolio. Both use a CDP embedded EOA with custom auth. Enabling trading takes one wallet signature. The funding surface shows the available Base-first route, wallet funding instructions, deposit review, and bound-wallet withdrawal confirmation. The funding API also exposes Gate status and history. Private WebSocket channels, claims, cancellation and close-position controls are future work.
 
 ## Runtime configuration
 
-- `GATE_DEXBUILDER_API_URL` (optional) overrides `https://api.dexbuilder.com` for a Gate sandbox. Must be a bare `https://` origin; plain `http://` is always rejected, including `localhost` / `127.0.0.1`. Tests stub the Broker transport through the client's injected `fetch`, not a local HTTP origin.
-- `GATE_BROKER_API_KEY`, `GATE_BROKER_API_SECRET`: server-only Broker credentials. Not set yet.
+- Server Broker credentials are `GATE_BROKER_API_KEY` and `GATE_BROKER_API_SECRET`. Optional `GATE_DEXBUILDER_API_URL` overrides the production origin with a bare HTTPS origin.
+- Set public `NEXT_PUBLIC_CDP_PROJECT_ID` for web and `EXPO_PUBLIC_CDP_PROJECT_ID` for native to the same CDP project.
+- Reuse server-only `CDP_API_KEY_ID` and `CDP_API_KEY_SECRET`.
+- Set server-only `CDP_JWT_ISS`, `CDP_JWT_AUD`, `CDP_JWT_KID`, `CDP_JWT_PRIVATE_KEY` and optionally `CDP_JWT_TTL_SECONDS` (default 600). The custom-auth flow requires no `CDP_WALLET_SECRET`.
+- In CDP Portal, set the custom-auth JWKS URL to the web origin plus `/api/cdp/jwks`, configure the matching issuer and audience, and set the user ID claim to `sub` (the stable Backspace `User.uuid`). [CDP custom authentication](https://docs.cdp.coinbase.com/wallets/authentication/custom-authentication)
+
+Nothing in this trading rollout is live until JP sets the credentials and the `GateAccount` migration is applied through the deployment process. Base availability for this Broker project remains an open launch check. See [deployment configuration](apps/web/DEPLOY.md) and [wallet design](docs/wallet-system-design.md).
 
 ## Verification
 
-- `pnpm --filter @backspace/markets test` runs the Broker signing tests
-  (dummy secret only) against the documented fixtures.
-- `packages/markets` typechecks under TypeScript 4.6, which apps/web uses.
-- This environment cannot reach Gate's production API, so the first live
-  response validation (including price-history `from`/`to` units) happens on Railway.
+Run `corepack pnpm --filter @backspace/markets test` to exercise signing, registration, funding, JWT verification and Event Contracts order routing with fixtures and mocked transport.
