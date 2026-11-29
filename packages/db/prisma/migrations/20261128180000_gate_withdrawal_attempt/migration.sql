@@ -1,4 +1,4 @@
-CREATE TABLE "GateWithdrawalAttempt" (
+CREATE TABLE IF NOT EXISTS "GateWithdrawalAttempt" (
     "id" TEXT NOT NULL,
     "userId" BIGINT NOT NULL,
     "activeUserId" BIGINT,
@@ -19,7 +19,16 @@ CREATE TABLE "GateWithdrawalAttempt" (
     CONSTRAINT "GateWithdrawalAttempt_pkey" PRIMARY KEY ("id")
 );
 
-CREATE UNIQUE INDEX "GateWithdrawalAttempt_activeUserId_key" ON "GateWithdrawalAttempt"("activeUserId");
-CREATE INDEX "GateWithdrawalAttempt_userId_createdAt_idx" ON "GateWithdrawalAttempt"("userId", "createdAt");
+CREATE UNIQUE INDEX IF NOT EXISTS "GateWithdrawalAttempt_activeUserId_key" ON "GateWithdrawalAttempt"("activeUserId");
+CREATE INDEX IF NOT EXISTS "GateWithdrawalAttempt_userId_createdAt_idx" ON "GateWithdrawalAttempt"("userId", "createdAt");
 
-ALTER TABLE "GateWithdrawalAttempt" ADD CONSTRAINT "GateWithdrawalAttempt_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'GateWithdrawalAttempt_userId_fkey'
+          AND conrelid = '"GateWithdrawalAttempt"'::regclass
+    ) THEN
+        ALTER TABLE "GateWithdrawalAttempt" ADD CONSTRAINT "GateWithdrawalAttempt_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+    END IF;
+END $$;

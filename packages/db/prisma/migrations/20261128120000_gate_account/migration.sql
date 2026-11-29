@@ -1,4 +1,4 @@
-CREATE TABLE "GateAccount" (
+CREATE TABLE IF NOT EXISTS "GateAccount" (
     "id" BIGSERIAL NOT NULL,
     "userId" BIGINT NOT NULL,
     "chain" TEXT NOT NULL,
@@ -14,8 +14,17 @@ CREATE TABLE "GateAccount" (
     CONSTRAINT "GateAccount_pkey" PRIMARY KEY ("id")
 );
 
-CREATE UNIQUE INDEX "GateAccount_chain_address_key" ON "GateAccount"("chain", "address");
-CREATE UNIQUE INDEX "GateAccount_userId_chain_key" ON "GateAccount"("userId", "chain");
-CREATE INDEX "GateAccount_userId_idx" ON "GateAccount"("userId");
+CREATE UNIQUE INDEX IF NOT EXISTS "GateAccount_chain_address_key" ON "GateAccount"("chain", "address");
+CREATE UNIQUE INDEX IF NOT EXISTS "GateAccount_userId_chain_key" ON "GateAccount"("userId", "chain");
+CREATE INDEX IF NOT EXISTS "GateAccount_userId_idx" ON "GateAccount"("userId");
 
-ALTER TABLE "GateAccount" ADD CONSTRAINT "GateAccount_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'GateAccount_userId_fkey'
+          AND conrelid = '"GateAccount"'::regclass
+    ) THEN
+        ALTER TABLE "GateAccount" ADD CONSTRAINT "GateAccount_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+    END IF;
+END $$;
