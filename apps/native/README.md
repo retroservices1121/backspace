@@ -99,16 +99,16 @@ Known gaps compared with web:
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `EXPO_PUBLIC_FEATURE_MARKETS` | `false` | `true` shows the Markets and Portfolio tabs and enables `market/[id]`. Any other value hides them, and those routes redirect to `/`. |
+| `EXPO_PUBLIC_FEATURE_MARKETS` | `false` | `true` shows the Markets and Portfolio tabs and enables `market/[id]` and `market/funding`. Any other value hides them, those routes redirect to `/`, and the Coinbase CDP wallet provider is not mounted. |
 
 Flags are read in `src/lib/flags.ts`. `EXPO_PUBLIC_*` values are inlined at bundle time, so restart Metro (or rebuild) after changing them.
 
-All Gate and market UI lives in `src/features/markets/` (screens, cards, chart, trade ticket, live socket hook, and portfolio/order API calls). The Gate REST and WebSocket client is `src/lib/gate.ts`. No social screen imports either one.
+All Gate and market UI lives in `src/features/markets/` (screens, cards, chart, trade ticket, live socket hook, trading wallet/funding screen, the Coinbase CDP embedded wallet in `gate-wallet.tsx`, and the `/native/markets/*` calls in `api.ts`, which go through the shared API client). The Gate REST and WebSocket client is `src/lib/gate.ts`. No social screen imports either one.
 
 ## Workspace packages
 
 - **`packages/shared` (`@backspace/shared`)**: brand colour, radius and spacing tokens, matching the "new design tokens" in `apps/web/tailwind.config.js`. It is source-only TypeScript and stays TS 4.6 compatible so `apps/web` can use it. `src/constants/theme.ts` re-exports it.
-- **`packages/api-client` (`@backspace/api-client`)**: `createApiClient({ baseUrl, getToken, fetch })` with `request<T>(path, { method, body, schema, auth })`, zod response schemas, and endpoints such as `getSelf` and the onboarding helpers (`completeOnboarding`, `createUser`, `createPrivate`, `createUserState`) and avatar media helpers (`createUploadUrl`, `createAvatarMedia`, `createDefaultAvatarMedia`, `MAX_AVATAR_BYTES`). It throws `ApiError(status, message, code?)` (`401` → `unauthorized`) and never logs tokens or bodies. It has no React or Expo imports.
+- **`packages/api-client` (`@backspace/api-client`)**: `createApiClient({ baseUrl, getToken, fetch })` with `request<T>(path, { method, body, schema, auth, headers })`, zod response schemas, and endpoints such as `getSelf` and the onboarding helpers (`completeOnboarding`, `createUser`, `createPrivate`, `createUserState`) and avatar media helpers (`createUploadUrl`, `createAvatarMedia`, `createDefaultAvatarMedia`, `MAX_AVATAR_BYTES`). It throws `ApiError(status, message, code?)` (`401` → `unauthorized`) and never logs tokens or bodies. It has no React or Expo imports.
 
 In the app, `src/lib/api/client.ts` builds the singleton client from `EXPO_PUBLIC_BACKSPACE_API_URL` (default `https://backspace.to/api`) and `expo/fetch`. `ApiSessionBridge` supplies the session's access token. Query keys are in `src/lib/api/query-keys.ts`. `useMe()` (`src/hooks/use-me.ts`) loads the signed-in user under the key `['me']`. `null` means the person is signed in but has not created a Backspace profile yet; that, or a profile with no `avatar`, makes the auth gate route them to onboarding. Username rules come from the `@backspace/usernames` workspace package.
 
@@ -123,7 +123,7 @@ pnpm dev:native
 
 Copy `.env.example` to `.env.local`. Create a mobile app client for the new bundle `to.backspace.app` in the Backspace identity project, then set `EXPO_PUBLIC_PRIVY_APP_ID` and `EXPO_PUBLIC_PRIVY_CLIENT_ID`.
 
-Private Gate access is deliberately routed through the web API. Configure `GATE_ACCOUNT_GATEWAY_URL` and `GATE_ACCOUNT_GATEWAY_TOKEN` on the server after Gate enables Builder user-account provisioning. The gateway must map the verified `X-Backspace-User` identity to that user's Gate account and sign Gate requests without returning API secrets to the app.
+Private Gate access is deliberately routed through the web API (`/api/native/markets/*`). The web server signs Gate DexBuilder Broker requests with the server-only `GATE_BROKER_API_KEY` and `GATE_BROKER_API_SECRET`; the app never receives a Gate key, secret or signature, and those names must never be added as `EXPO_PUBLIC_*` variables. The old `GATE_ACCOUNT_GATEWAY_URL` / `GATE_ACCOUNT_GATEWAY_TOKEN` gateway is deprecated and no longer read. The trading wallet is a Coinbase CDP embedded EOA signed in with a custom-auth JWT from `/api/native/markets/cdp/token`; set the public `EXPO_PUBLIC_CDP_PROJECT_ID` to enable it (see `MARKETS-LAUNCH.md` for the server-side CDP settings). Wallet registration, deposits and withdrawals run through `market/funding`.
 
 ## Checks
 
@@ -133,6 +133,7 @@ Run from the repository root. If pnpm fails on the corepack cache, export `COREP
 pnpm install
 pnpm --filter @backspace/native typecheck
 pnpm --filter @backspace/native lint
+pnpm --filter @backspace/native test
 (cd packages/shared && npx -p typescript@4.6 tsc --noEmit -p .)   # prefix npm_config_cache=/tmp/... if npm's cache is read-only
 (cd packages/api-client && ../../apps/native/node_modules/.bin/tsc --noEmit -p .)
 (cd apps/native && npx expo-doctor)

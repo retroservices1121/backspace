@@ -21,6 +21,8 @@ datasource db {
 }
 // General note, most structures populate out from a user
 model User {
+  gateAccounts         GateAccount[]
+  gateWithdrawalAttempts GateWithdrawalAttempt[]
   id                   BigInt          @id @unique @default(autoincrement())
   uuid                 String          @unique @default(uuid()) 
   createdAt            DateTime        @default(now())
@@ -983,4 +985,55 @@ model Report {
   resolutionNotes String?
   @@index([status, createdAt])
   @@index([targetType, status])
+}
+
+
+model GateAccount {
+  id                   BigInt    @id @default(autoincrement())
+  userId               BigInt
+  user                 User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  chain                String
+  address              String
+  gateUserId           String?
+  brokerUid            String?
+  projectId            String?
+  registeredAt         DateTime?
+  resolvedAt           DateTime?
+  active               Boolean   @default(false)
+  signerProvider       String    @default("cdp")
+  /// Set (with registerPendingUntil) before users/register is sent; cleared once Gate's outcome is known.
+  registerToken        String?
+  /// While in the future, a register may be in flight: the reservation must not be released or replaced.
+  registerPendingUntil DateTime?
+
+  @@unique([chain, address])
+  @@unique([userId, chain])
+  @@index([userId])
+}
+
+// Identity of one Gate withdrawal attempt (never balances). At most one
+// active attempt per user: activeUserId equals userId while the attempt is
+// in flight and is cleared when it reaches a terminal state.
+model GateWithdrawalAttempt {
+  id               String    @id
+  userId           BigInt
+  user             User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  activeUserId     BigInt?   @unique
+  state            String
+  network          String
+  terms            Json
+  previewExpiresAt DateTime
+  bindingExpiresAt DateTime?
+  gateTimestamp    BigInt?
+  typedDataHash    String?
+  signatureHash    String?
+  eventId          String?
+  gateStatus       Int?
+  submittedAt      DateTime?
+  /// When the latest send (first or replay) was claimed; it may be outstanding until the send settle window after this.
+  lastSendAt       DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  @@index([userId, createdAt])
 }

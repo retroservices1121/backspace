@@ -75,8 +75,9 @@ function isErrorStatus(str: string) {
   return str.startsWith('4') || str.startsWith('5');
 }
 
-export const createHandler = (options: Options<ExtReq, Res> = {}) => {
-  const handler = nc<ExtReq, Res>({ onNoMatch, onError, ...options });
+export const createHandler = (options: Options<ExtReq, Res> & { logRequestBody?: boolean } = {}) => {
+  const { logRequestBody = true, ...handlerOptions } = options;
+  const handler = nc<ExtReq, Res>({ onNoMatch, onError, ...handlerOptions });
 
   handler.use(async (req, res, next) => {
     const authHeader = req.headers.authorization;
@@ -105,7 +106,7 @@ export const createHandler = (options: Options<ExtReq, Res> = {}) => {
         console.log('\tURL: ', req.url);
         console.log('\tMETHOD: ', req.method);
         console.log('\tQUERY: ', req.query);
-        console.log('\tBODY: ', req.body);
+        if (logRequestBody) console.log('\tBODY: ', req.body);
         console.log('\tAUTHID: ', req.authId);
       });
       next();

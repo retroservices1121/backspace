@@ -34,6 +34,8 @@ export interface RequestOptions<T> {
   schema?: ZodType<T, unknown>;
   /** Sends `Authorization: Bearer <token>`. Defaults to true. */
   auth?: boolean;
+  /** Extra request headers. Cannot override Accept, Authorization or Content-Type. */
+  headers?: Record<string, string>;
 }
 
 export interface ApiClient {
@@ -46,7 +48,7 @@ export function createApiClient({ baseUrl, getToken, fetch }: ApiClientOptions):
 
   async function request<T = unknown>(path: string, options: RequestOptions<T> = {}): Promise<T> {
     const { method = 'GET', body, schema, auth = true } = options;
-    const headers: Record<string, string> = { Accept: 'application/json' };
+    const headers: Record<string, string> = { ...options.headers, Accept: 'application/json' };
 
     if (auth) {
       const token = await getToken();

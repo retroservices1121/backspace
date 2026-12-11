@@ -225,3 +225,4 @@ export function useCdpWalletProvider(): WalletProvider {
     provisionSolana,
   };
 }
+export { openGateCdpWallet } from './cdpGate';
