@@ -1,7 +1,7 @@
 import type { ApiClient } from '../client';
 import { ApiError, isApiError } from '../errors';
 import { MAX_AVATAR_BYTES, MEDIA_HOST } from '../schemas/media';
-import type { CreatePrivateBody, CreateUserBody, CreateUserStateBody, SimpleDate, UpdatePrivateBody, UpdateUserBody } from '../schemas/onboarding';
+import type { CreatePrivateBody, CreateUserBody, CreateUserStateBody, SimpleDate, UpdatePrivateBody, UpdateUserBody, UpdateUserStateBody } from '../schemas/onboarding';
 import { selfResponseSchema, type User } from '../schemas/user';
 import { createAvatarMedia, createDefaultAvatarMedia, createUploadUrl } from './media';
 
@@ -15,9 +15,12 @@ export async function createUser(client: ApiClient, body: CreateUserBody): Promi
   return user;
 }
 
-/** The `/private` routes answer 200 `{ user: undefined }` (serialised as `{}`) when Prisma rejects the write. */
-function assertPrivateRow(response: unknown, message: string, code: string): void {
-  const row = typeof response === 'object' && response !== null ? (response as { user?: unknown }).user : undefined;
+/**
+ * Only a 2xx answer carrying the saved row counts as saved. The routes answer failed writes with an error
+ * status (409 with a `code` for conflicts, 400 for invalid data, 500 otherwise); this guards the success path.
+ */
+function assertSavedRow(response: unknown, key: 'user' | 'result', message: string, code: string): void {
+  const row = typeof response === 'object' && response !== null ? (response as Record<string, unknown>)[key] : undefined;
   if (typeof row !== 'object' || row === null) throw new ApiError(500, message, code);
 }
 
@@ -27,13 +30,13 @@ function assertPrivateRow(response: unknown, message: string, code: string): voi
  */
 export async function createPrivate(client: ApiClient, body: CreatePrivateBody): Promise<void> {
   const response: unknown = await client.request('/private', { method: 'POST', body });
-  assertPrivateRow(response, 'Your private details could not be saved.', 'private_not_created');
+  assertSavedRow(response, 'user', 'Your private details could not be saved.', 'private_not_created');
 }
 
 /** PATCH /private: updates the caller's existing private row (e.g. adds a missing date of birth). */
 export async function updatePrivate(client: ApiClient, body: UpdatePrivateBody): Promise<void> {
   const response: unknown = await client.request('/private', { method: 'PATCH', body });
-  assertPrivateRow(response, 'Your private details could not be saved.', 'private_not_updated');
+  assertSavedRow(response, 'user', 'Your private details could not be saved.', 'private_not_updated');
 }
 
 /** PATCH /user: updates the caller's username and/or display name. A JSON `null` body means nothing was saved. */
@@ -43,9 +46,27 @@ export async function updateUser(client: ApiClient, body: UpdateUserBody): Promi
   return user;
 }
 
-/** POST /userstate: marks the user as onboarded. */
-export function createUserState(client: ApiClient, body: CreateUserStateBody): Promise<unknown> {
-  return client.request('/userstate', { method: 'POST', body });
+/** POST /userstate: creates the caller's UserState row. 409 `userstate_exists` when it already has one. */
+export async function createUserState(client: ApiClient, body: CreateUserStateBody): Promise<void> {
+  const response: unknown = await client.request('/userstate', { method: 'POST', body });
+  assertSavedRow(response, 'result', 'Your account could not be finished.', 'userstate_not_created');
+}
+
+/** PATCH /userstate: updates the caller's existing UserState row. */
+export async function updateUserState(client: ApiClient, body: UpdateUserStateBody): Promise<void> {
+  const response: unknown = await client.request('/userstate', { method: 'PATCH', body });
+  assertSavedRow(response, 'result', 'Your account could not be finished.', 'userstate_not_updated');
+}
+
+/** Marks the caller onboarded: PATCH when a UserState row exists, else POST (falling back to PATCH on a 409). */
+export async function markOnboarded(client: ApiClient, authId: string, userStateExists: boolean): Promise<void> {
+  if (userStateExists) return updateUserState(client, { onboarded: true });
+  try {
+    await createUserState(client, { user: { connect: { authId } }, onboarded: true });
+  } catch (error) {
+    if (!isApiError(error) || error.status !== 409 || error.code !== 'userstate_exists') throw error;
+    await updateUserState(client, { onboarded: true });
+  }
 }
 
 /**
@@ -79,6 +100,8 @@ export interface OnboardingFollowUpInput {
   avatar?: AvatarUpload | null;
   /** Date of birth. Required by the `private` and `dateOfBirth` steps, which fail without it. */
   dateOfBirth?: SimpleDate | null;
+  /** Whether the User row already has a UserState row (GET /user/self `state`); the `userstate` step then PATCHes it. */
+  userStateExists?: boolean;
 }
 
 export interface CompleteOnboardingInput extends OnboardingFollowUpInput {
@@ -94,7 +117,8 @@ export interface CompleteOnboardingInput extends OnboardingFollowUpInput {
  * - `profile`: PATCH /user with username and display name (only for a User row missing either).
  * - `private`: POST /private, the private row including the date of birth (PATCH when it already exists).
  * - `dateOfBirth`: PATCH /private with the date of birth (the private row exists without one).
- * - `userstate`: POST /userstate, the onboarded flag (best effort).
+ * - `userstate`: the onboarded flag (PATCH /userstate when the row exists, else POST). Runs last, only
+ *   once every other step has succeeded.
  */
 export type OnboardingFollowUp = 'media' | 'profile' | 'private' | 'dateOfBirth' | 'userstate';
 
@@ -158,7 +182,9 @@ function requireDateOfBirth(input: OnboardingFollowUpInput): SimpleDate {
  * Runs the writes that follow POST /user: those a new account needs by default, or only those a previous
  * attempt left outstanding. The avatar Media row goes first and gates the rest: if neither the picked
  * photo nor the default avatar can be written, nothing else runs and the full remaining list is returned.
- * After that, the other writes run in parallel and failures are reported, not thrown.
+ * After that, the profile and private writes run in parallel; the onboarded flag is written only once
+ * all of them have succeeded (otherwise it is reported as outstanding without being attempted).
+ * Failures are reported, not thrown.
  *
  * Never calls POST /user, so it is safe to retry once the User row exists.
  */
@@ -179,7 +205,7 @@ export async function runOnboardingFollowUps(
 
   const connect = { connect: { authId: input.authId } };
   const { firstName, lastName } = splitDisplayName(input.displayName);
-  const writes: Record<Exclude<OnboardingFollowUp, 'media'>, () => Promise<unknown>> = {
+  const writes: Record<Exclude<OnboardingFollowUp, 'media' | 'userstate'>, () => Promise<unknown>> = {
     profile: () => {
       if (!input.username) throw new ApiError(400, 'Add a username.', 'username_required');
       return updateUser(client, { username: input.username, name: input.displayName });
@@ -190,8 +216,8 @@ export async function runOnboardingFollowUps(
       try {
         await createPrivate(client, { user: connect, ...details, ...(input.email ? { email: input.email } : {}) });
       } catch (error) {
-        // 409: the row already exists (an earlier POST committed but its response was lost). Update it instead.
-        if (!isApiError(error) || error.status !== 409) throw error;
+        // 409 private_exists: an earlier POST committed but its response was lost. Update the row instead.
+        if (!isApiError(error) || error.status !== 409 || error.code !== 'private_exists') throw error;
         await updatePrivate(client, details);
       }
     },
@@ -199,18 +225,29 @@ export async function runOnboardingFollowUps(
       const dob = requireDateOfBirth(input);
       return updatePrivate(client, { dobYear: dob.year, dobMonth: dob.month, dobDay: dob.day });
     },
-    userstate: () => createUserState(client, { user: connect, onboarded: true }),
   };
-  const steps = remaining.filter((step): step is Exclude<OnboardingFollowUp, 'media'> => step !== 'media');
+  const steps = remaining.filter((step): step is Exclude<OnboardingFollowUp, 'media' | 'userstate'> => step !== 'media' && step !== 'userstate');
   const results = await Promise.allSettled(steps.map((step) => Promise.resolve().then(writes[step])));
-  const failedFollowUps = steps.filter((_, index) => results[index]?.status === 'rejected');
+  const failedFollowUps: OnboardingFollowUp[] = steps.filter((_, index) => results[index]?.status === 'rejected');
+  if (remaining.includes('userstate')) {
+    // The onboarded flag goes last, and only once the avatar, profile and private details are saved.
+    if (failedFollowUps.length > 0) {
+      failedFollowUps.push('userstate');
+    } else {
+      try {
+        await markOnboarded(client, input.authId, input.userStateExists === true);
+      } catch {
+        failedFollowUps.push('userstate');
+      }
+    }
+  }
   return { photoUploadFailed, failedFollowUps };
 }
 
 /**
  * Mirrors the web onboarding submit (apps/web/src/hooks/useOnboarding.ts): POST /user, then the avatar
- * Media row, then POST /private (with the required date of birth) and POST /userstate in parallel (see
- * `runOnboardingFollowUps`).
+ * Media row, then POST /private (with the required date of birth), then POST /userstate once that
+ * succeeded (see `runOnboardingFollowUps`).
  *
  * Unlike web (which writes no Media row when an upload fails), a failed photo falls back to the stock
  * default avatar, and `photoUploadFailed` is set once that default row has been written.

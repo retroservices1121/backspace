@@ -55,3 +55,8 @@ export interface CreateUserStateBody {
   user: { connect: { authId: string } };
   onboarded: boolean;
 }
+
+/** Body of PATCH /api/userstate: always the caller's own row. */
+export interface UpdateUserStateBody {
+  onboarded: boolean;
+}

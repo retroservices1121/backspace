@@ -143,7 +143,7 @@ export default function OnboardingScreen() {
   async function finish(self: User, form: { handle: string; name: string; avatar: OnboardingFollowUpInput['avatar']; dateOfBirth: SimpleDate | null }) {
     if (!session.user) return;
     const needsProfile = onboardingStepsFor(self).includes('profile');
-    const base = { authId: session.user.id, uuid: self.uuid, displayName: needsProfile ? form.name : self.name, email: session.user.email };
+    const base = { authId: session.user.id, uuid: self.uuid, displayName: needsProfile ? form.name : self.name, email: session.user.email, userStateExists: self.state != null };
     const steps = adopt(self, { user: self, base, followUps: onboardingStepsFor(self) });
     if (!steps) return;
     const result = await runOnboardingFollowUps(apiClient, { ...base, username: needsProfile ? form.handle : self.username, avatar: form.avatar, dateOfBirth: form.dateOfBirth }, steps);

@@ -10,6 +10,7 @@ import { toast } from 'react-toastify';
 import { MediaUse } from '@prisma/client';
 import settingsLayout from '@src/layouts/settingsLayout';
 import axios from '@src/lib/axios';
+import { dateOfBirthError } from '@src/lib/dateOfBirth';
 import { mediaStorage } from '@src/lib/media';
 import { CreateMediaBody } from '@src/types/requests/media';
 import { getFileExtension } from '@src/utils/common_utils';
@@ -42,19 +43,36 @@ const Account: ReactLayoutComponentType = () => {
     if (form[AccountFields.Lastname]) privateUpdate.lastName = form[AccountFields.Lastname];
     if (form[AccountFields.PhoneNumber]) privateUpdate.phone = form[AccountFields.PhoneNumber];
     const dob = form[AccountFields.DateOfBirth];
+    // Same rules as /api/private: reject before sending anything, so nothing is half saved.
+    const dobProblem = dateOfBirthError(dob);
+    if (dobProblem) {
+      toast.error(dobProblem);
+      return;
+    }
     if (dob) {
       privateUpdate.dobYear = dob.year;
       privateUpdate.dobMonth = dob.month;
       privateUpdate.dobDay = dob.day;
     }
 
+    const hasPrivateUpdate = Object.keys(privateUpdate).length > 0;
+    // Private details (incl. date of birth) are saved first, on their own: if the server rejects them,
+    // nothing else has been written yet and the reason is shown.
+    if (hasPrivateUpdate) {
+      try {
+        const { data } = await axios().patch('/private', privateUpdate);
+        if (typeof data?.user !== 'object' || data.user === null) throw new Error('No saved row');
+      } catch (error) {
+        console.error(error);
+        toast.error(`Your private details were not saved: ${serverMessage(error) ?? 'try again.'}`);
+        return;
+      }
+    }
+
     try {
       const requests: Promise<unknown>[] = [];
       if (Object.keys(userUpdate).length > 0) {
         requests.push(axios().patch('/user', userUpdate));
-      }
-      if (Object.keys(privateUpdate).length > 0) {
-        requests.push(axios().patch('/private', privateUpdate));
       }
 
       // Avatar / banner uploads — same flow as useOnboarding, with PUT
@@ -72,7 +90,7 @@ const Account: ReactLayoutComponentType = () => {
         );
       }
 
-      if (requests.length === 0) {
+      if (requests.length === 0 && !hasPrivateUpdate) {
         toast.info('No changes to save.');
         return;
       }
@@ -80,7 +98,9 @@ const Account: ReactLayoutComponentType = () => {
       toast.info('Saved');
     } catch (error) {
       console.error(error);
-      toast.error('Error saving changes.');
+      toast.error(hasPrivateUpdate
+        ? `Private details saved, but other changes failed: ${serverMessage(error) ?? 'try again.'}`
+        : 'Error saving changes.');
     }
   };
 
@@ -90,6 +110,12 @@ const Account: ReactLayoutComponentType = () => {
     </div>
   );
 };
+
+/** The `message` of an API error answer (see lib/prismaWriteError), if it has one. */
+function serverMessage(error: unknown): string | undefined {
+  const message = (error as { response?: { data?: { message?: unknown } } })?.response?.data?.message;
+  return typeof message === 'string' && message ? message : undefined;
+}
 
 // Uploads file to storage, then PUT /api/media to upsert the user's
 // avatar or banner Media row keyed by the corresponding unique relation

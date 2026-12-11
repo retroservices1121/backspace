@@ -7,6 +7,7 @@ import { Prisma, Private } from '@prisma/client';
 import { createPrivate, getPrivateByUserId, parseDateOfBirthFields, updatePrivate } from '@src/api2/private';
 import { getUserByAuthId } from '@src/api2/user';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
+import { ConflictCodes, sendWriteError } from '@src/lib/prismaWriteError';
 
 // Body of PATCH /api/private — every field optional. The handler only writes
 // the keys the caller actually sent.
@@ -19,7 +20,21 @@ export type UpdatePrivateBody = {
   dobDay?: number;
 };
 
-const INVALID_DOB = 'Date of birth must be a real past date.';
+const INVALID_DOB = { code: 'invalid_date_of_birth', message: 'Date of birth must be a real past date.' };
+
+// 409 codes: the caller already has a row (PATCH it instead), or the email belongs to another account.
+const PRIVATE_EXISTS = { code: 'private_exists', message: 'Private details already exist.' };
+const CONFLICTS: ConflictCodes = {
+  default: PRIVATE_EXISTS,
+  userId: PRIVATE_EXISTS,
+  email: { code: 'email_taken', message: 'That email is already used by another account.' },
+};
+
+function stringFields(body: UpdatePrivateBody, keys: Array<'firstName' | 'lastName' | 'phone'>) {
+  const out: Partial<Record<'firstName' | 'lastName' | 'phone', string>> = {};
+  keys.forEach((key) => { if (typeof body[key] === 'string') out[key] = body[key]; });
+  return out;
+}
 
 // The body carries email, phone and date of birth: keep it out of the dev request log.
 const handler = createHandler({ logRequestBody: false });
@@ -48,7 +63,9 @@ handler
   // POST creates the caller's row. The owner always comes from the session;
   // a `user` relation in the body is ignored. A date of birth is optional
   // (web onboarding may skip it) but, when sent, must be complete and valid.
-  // 409 when the row already exists, so clients can PATCH it instead.
+  // 409 `private_exists` when the row already exists, so clients can PATCH it
+  // instead; 409 `email_taken` when the email belongs to another account.
+  // Answers 200 `{ user }` with the saved row only when the write committed.
   .post(async (req, res) => {
     const me = await getUserByAuthId(req.authId, false);
     if (!me) {
@@ -57,21 +74,36 @@ handler
     }
     const dob = parseDateOfBirthFields(req.body);
     if (dob === 'invalid') {
-      res.status(400).end(INVALID_DOB);
+      res.status(400).json(INVALID_DOB);
       return;
     }
     if (await getPrivateByUserId(me.id, false)) {
-      res.status(409).end('Private details already exist');
+      res.status(409).json(PRIVATE_EXISTS);
       return;
     }
-    const body = req.body as Prisma.PrivateCreateInput;
-    const user = await createPrivate({ ...body, ...dob, user: { connect: { id: me.id } } });
-    res.json({ user });
+    const body = (req.body ?? {}) as UpdatePrivateBody & { email?: unknown };
+    if (typeof body.email !== 'string' || !body.email) {
+      res.status(400).json({ code: 'email_required', message: 'An email is required.' });
+      return;
+    }
+    try {
+      const user = await createPrivate({
+        ...stringFields(body, ['firstName', 'lastName', 'phone']),
+        email: body.email,
+        ...dob,
+        user: { connect: { id: me.id } },
+      });
+      res.json({ user });
+    } catch (error) {
+      sendWriteError(res, error, 'POST /api/private', CONFLICTS);
+    }
   });
 
 // PATCH updates the authenticated user's Private row. Identity comes from
 // req.authId — body cannot reassign which user the row belongs to. Date of
 // birth fields, when sent, must be all three and form a valid date (400).
+// 404 when the caller has no row yet. Answers 200 `{ user }` with the saved
+// row only when the write committed.
 handler.patch(async (req, res) => {
   const body = req.body as UpdatePrivateBody;
   const me = await getUserByAuthId(req.authId, false);
@@ -81,15 +113,16 @@ handler.patch(async (req, res) => {
   }
   const dob = parseDateOfBirthFields(body);
   if (dob === 'invalid') {
-    res.status(400).end(INVALID_DOB);
+    res.status(400).json(INVALID_DOB);
     return;
   }
-  const update: Prisma.PrivateUpdateInput = { ...dob };
-  if (typeof body.firstName === 'string') update.firstName = body.firstName;
-  if (typeof body.lastName === 'string') update.lastName = body.lastName;
-  if (typeof body.phone === 'string') update.phone = body.phone;
-  const updated = await updatePrivate(me.id, update);
-  res.json({ user: updated });
+  const update: Prisma.PrivateUpdateInput = { ...dob, ...stringFields(body ?? {}, ['firstName', 'lastName', 'phone']) };
+  try {
+    const updated = await updatePrivate(me.id, update);
+    res.json({ user: updated });
+  } catch (error) {
+    sendWriteError(res, error, 'PATCH /api/private', CONFLICTS);
+  }
 });
 
 export default handler;

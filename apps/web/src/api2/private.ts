@@ -43,12 +43,12 @@ export async function getPrivateByUserId(userId: bigint, useCache: boolean = fal
 /**
  * Create a new private
  * @param  data data required to create a private
- * @return returns newly created private.
+ * @return returns newly created private. Throws the Prisma error when the write fails.
  */
 export async function createPrivate(data : Prisma.PrivateCreateInput) {
   const newPrivate = await prisma.private.create({
     data: data,
-  }).catch(() => console.error(`Failed to create new private ${data.user.connect.id || data.user.connect.authId}`));
+  });
   return newPrivate;
 }
 
@@ -56,13 +56,13 @@ export async function createPrivate(data : Prisma.PrivateCreateInput) {
  * Updates a new private
  * @param  userId id of private to update
  * @param  update data required to update private
- * @return returns newly updated private.
+ * @return returns newly updated private. Throws the Prisma error when the write fails.
  */
 export async function updatePrivate(userId: bigint, update: Prisma.PrivateUpdateInput) {
   const updated = await prisma.private.update({
     where: { userId },
     data: update,
-  }).catch(() => console.error(`Failed to update private ${userId}`));
+  });
   return updated;
 }
 
@@ -70,14 +70,14 @@ export async function updatePrivate(userId: bigint, update: Prisma.PrivateUpdate
  * Upcerts a new private
  * @param  createData data required to create a new private
  * @param  update data required to update private
- * @return returns newly updated private.
+ * @return returns newly updated private. Throws the Prisma error when the write fails.
  */
 export async function upcertPrivate(createData: Prisma.PrivateCreateInput) {
   const update = await prisma.private.upsert({
     where: { userId: createData.user.connect.id },
     update: createData,
     create: createData,
-  }).catch(() => console.error(`Failed to upcert private ${createData.user.connect.id}`));
+  });
   return update;
 }
 

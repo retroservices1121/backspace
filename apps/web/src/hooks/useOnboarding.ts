@@ -7,11 +7,11 @@ import { useEffect, useState } from 'react';
 import { MediaUse } from '@prisma/client';
 import { useAxios } from '@src/hooks/useAxios';
 import useUser from '@src/hooks/useUser';
+import { dateOfBirthError } from '@src/lib/dateOfBirth';
 import { mediaStorage } from '@src/lib/media';
 import { CreateMediaBody } from '@src/types/requests/media';
 import { CreatePrivateUserBody, CreateUserBody, CreateUserStateBody } from '@src/types/requests/user';
 import { getFileExtension } from '@src/utils/common_utils';
-import { dateOfBirthError } from '@src/lib/dateOfBirth';
 import { defaultAvatar } from '@src/utils/constants';
 import { v4 as uuidv4 } from 'uuid';
 
@@ -26,6 +26,17 @@ type ExistingUser = {
   hasDateOfBirth?: boolean;
   state?: { onboarded?: boolean } | null;
 };
+
+/** Throws unless a write answered with the saved row: only that counts as saved. */
+function requireSavedRow(row: unknown): void {
+  if (typeof row !== 'object' || row === null) throw new Error('Your details could not be saved. Try again.');
+}
+
+/** The `code` of a 409 answer (see apps/web/src/lib/prismaWriteError.ts), else undefined. */
+function conflictCode(error: unknown): string | undefined {
+  const response = (error as { response?: { status?: number; data?: { code?: unknown } } })?.response;
+  return response?.status === 409 && typeof response.data?.code === 'string' ? response.data.code : undefined;
+}
 
 export const useOnboarding = () => {
   const axios = useAxios();
@@ -127,6 +138,7 @@ export const useOnboarding = () => {
     }
 
     // Private details. Date of birth is optional on the web form — only sent when picked.
+    // Each write must answer 2xx with the saved row; anything else throws (see requireSavedRow).
     const dobFields = dob ? { dobYear: dob.year, dobMonth: dob.month, dobDay: dob.day } : {};
     if (!profile.private) {
       const newPrivateUser : CreatePrivateUserBody = {
@@ -137,20 +149,31 @@ export const useOnboarding = () => {
         ...dobFields,
       };
       try {
-        await axios.post('private', newPrivateUser);
+        requireSavedRow((await axios.post('private', newPrivateUser)).data?.user);
       } catch (error) {
-        // 409: an earlier POST committed but its response was lost. Update the row instead.
-        if ((error as any)?.response?.status !== 409) throw error;
-        await axios.patch('private', { firstName, lastName, ...dobFields });
+        // 409 private_exists: an earlier POST committed but its response was lost. Update the row instead.
+        if (conflictCode(error) !== 'private_exists') throw error;
+        requireSavedRow((await axios.patch('private', { firstName, lastName, ...dobFields })).data?.user);
       }
     } else if (dob && !profile.hasDateOfBirth) {
-      await axios.patch('private', dobFields);
+      requireSavedRow((await axios.patch('private', dobFields)).data?.user);
     }
 
-    // The onboarded flag goes last, once every required write has succeeded.
+    // The onboarded flag goes last, once every required write has succeeded. A row left by an earlier
+    // attempt (onboarded: false) is updated; a POST that finds one (409) falls back to PATCH.
     if (!profile.state?.onboarded) {
-      const newUserState : CreateUserStateBody = { user: connectMe, onboarded: true };
-      await axios.post('userstate', newUserState);
+      const update = { onboarded: true };
+      if (profile.state) {
+        requireSavedRow((await axios.patch('userstate', update)).data?.result);
+      } else {
+        try {
+          const newUserState : CreateUserStateBody = { user: connectMe, ...update };
+          requireSavedRow((await axios.post('userstate', newUserState)).data?.result);
+        } catch (error) {
+          if (conflictCode(error) !== 'userstate_exists') throw error;
+          requireSavedRow((await axios.patch('userstate', update)).data?.result);
+        }
+      }
     }
     return true;
   };
