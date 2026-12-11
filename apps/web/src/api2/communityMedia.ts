@@ -22,7 +22,7 @@ export async function authorizedCommunityMediaId(authId: string, id: unknown) {
     },
   });
   if (community && (community.owner.authId === authId ||
-    hasPermission(community.members[0]?.role, Permissions.MODERATOR))) {
+    hasPermission(community.members[0]?.role, Permissions.ADMIN))) {
     return communityId;
   }
   return null;

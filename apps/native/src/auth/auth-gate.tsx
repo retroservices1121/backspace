@@ -16,9 +16,8 @@ import { isOnboardingComplete } from '@/lib/onboarding-core';
  *   is missing any of avatar, username, display name, date of birth or UserState `onboarded: true` (`isOnboardingComplete`), e.g. onboarding
  *   stopped part-way. Only /onboarding is reachable.
  * - `ready`: signed in with a complete Backspace profile. The tabs and other authenticated routes are reachable.
- * - `error`: `useMe` failed with something other than 401 and there is no cached complete profile (first load,
- *   or the cached answer was `null` or incomplete). Shows a retry state, never the onboarding form. A cached
- *   complete profile stays `ready`.
+ * - `error`: `useMe` failed with something other than 401 before any profile response was cached.
+ *   Shows a retry state. With a cached response, the gate keeps the last known profile status.
  * - `expired`: `useMe` returned 401 and clearing the session failed. Shows a "sign in again" state.
  */
 export type GateStatus = 'loading' | 'signed-out' | 'needs-onboarding' | 'ready' | 'error' | 'expired';
@@ -82,11 +81,8 @@ export function AuthGateProvider({ children }: { children: ReactNode }) {
   else if (!session.user) status = 'signed-out';
   else if (unauthorized) status = endError && !endingSession ? 'expired' : 'loading';
   else if (me.data === undefined) status = me.isError ? 'error' : 'loading';
-  // Onboarding is unfinished with no User row, or with a User row missing the avatar, username, display
-  // name, date of birth or onboarded flag (a previous attempt stopped part-way, before a restart or re-sign-in). A cached
-  // unfinished answer is not trustworthy once a refetch has failed: show the retry state rather than the
-  // onboarding form. A cached complete profile, by contrast, stays `ready` through background failures.
-  else if (me.data === null || !isOnboardingComplete(me.data)) status = me.isError ? 'error' : 'needs-onboarding';
+  // Keep onboarding mounted on refetch failure so its form and inline retry message stay visible.
+  else if (me.data === null || !isOnboardingComplete(me.data)) status = 'needs-onboarding';
   else status = 'ready';
 
   const { refetch, isFetching } = me;
