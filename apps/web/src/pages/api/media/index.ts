@@ -4,6 +4,7 @@
 // Author(s): See Git History
 
 import { MediaUse, StorageLocation } from '@prisma/client';
+import { authorizedCommunityMediaId, communityMediaRelation } from '@src/api2/communityMedia';
 import { createMedia, upsertMedia } from '@src/api2/media';
 import prisma from '@src/api2/prisma';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
@@ -22,27 +23,40 @@ function forbidMediaWrite(res: NextApiResponse) {
 
 async function saveMedia(req: NextApiRequest & { authId: string }, res: NextApiResponse) {
   const { type, host, path, fileExtension, ...extra } = req.body ?? {};
-  const relation = type === MediaUse.AVATAR ? 'avatarUser'
+  const communityRelation = communityMediaRelation(type);
+  const userRelation = type === MediaUse.AVATAR ? 'avatarUser'
     : type === MediaUse.BANNER ? 'bannerUser' : undefined;
+  const relation = communityRelation ?? userRelation;
   if (!relation && (req.method !== 'POST' || type !== MediaUse.POST)) {
     res.status(400).json({ code: 'invalid', message: 'Invalid media type.' });
     return;
   }
 
   try {
-    const user = await prisma.user.findUnique({ where: { authId: req.authId }, select: { id: true } });
-    if (!user || Object.keys(req.query).some((key) =>
-      key !== 'relationId' || !relation || req.query[key] !== user.id.toString())) {
-      return forbidMediaWrite(res);
-    }
-
-    // Older onboarding and settings clients send a relation connect by authId.
-    for (const key of Object.keys(extra)) {
-      const value = extra[key];
-      if (key !== relation || value?.connect?.authId !== req.authId ||
-        Object.keys(value).length !== 1 || Object.keys(value.connect).length !== 1) {
+    let relationId: bigint;
+    if (communityRelation) {
+      if (Object.keys(extra).length || Object.keys(req.query).some((key) => key !== 'relationId')) {
         return forbidMediaWrite(res);
       }
+      const communityId = await authorizedCommunityMediaId(req.authId, req.query.relationId);
+      if (communityId === null) return forbidMediaWrite(res);
+      relationId = communityId;
+    } else {
+      const user = await prisma.user.findUnique({ where: { authId: req.authId }, select: { id: true } });
+      if (!user || Object.keys(req.query).some((key) =>
+        key !== 'relationId' || !userRelation || req.query[key] !== user.id.toString())) {
+        return forbidMediaWrite(res);
+      }
+
+      // Older onboarding and settings clients send a relation connect by authId.
+      for (const key of Object.keys(extra)) {
+        const value = extra[key];
+        if (key !== userRelation || value?.connect?.authId !== req.authId ||
+          Object.keys(value).length !== 1 || Object.keys(value.connect).length !== 1) {
+          return forbidMediaWrite(res);
+        }
+      }
+      relationId = user.id;
     }
 
     if (!Object.values(StorageLocation).includes(host) ||
@@ -53,8 +67,8 @@ async function saveMedia(req: NextApiRequest & { authId: string }, res: NextApiR
 
     const data = { type, host, path, fileExtension };
     const media = req.method === 'PUT'
-      ? await upsertMedia(type, user.id, data)
-      : await createMedia(relation ? { ...data, [relation]: { connect: { id: user.id } } } : data);
+      ? await upsertMedia(type, relationId, data)
+      : await createMedia(relation ? { ...data, [relation]: { connect: { id: relationId } } } : data);
     res.setHeader('Content-Type', 'application/json');
     res.send(JSON.stringify(media, (_key, value) => typeof value === 'bigint' ? value.toString() : value));
   } catch (error) {

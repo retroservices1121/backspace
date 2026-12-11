@@ -77,9 +77,8 @@ Submit (`completeOnboarding()` in `@backspace/api-client`, in this order):
    - No photo: `POST /api/media` with `path: default/user/<1–16>.png` and `fileExtension: 'PNG'` (web `defaultAvatar()`), with no upload.
    - **Deliberate difference from web:** if any step of the photo upload fails, native writes the default avatar row instead and, once that write succeeds, shows "Photo not uploaded". Web writes no Media row in that case.
    - If no Media row could be written at all (photo and default both failed), nothing else runs and the screen stays on onboarding (step 5).
-3. `POST /api/private` (first token of the display name as `firstName`, the rest as `lastName`, email, and `dobYear`/`dobMonth`/`dobDay`) and `POST /api/userstate` (`onboarded: true`) in parallel. `/api/private` requires the session and only ever reads or writes the caller's own row.
-   `createPrivate()` rejects unless the response has a non-null `user`: the route answers `200 {}` when Prisma rejects the row, and that counts as a failure (step 5).
-4. Only once a Media row exists and `/private` succeeded does it refetch `['me']` (never seeded with the `POST /api/user` payload) and, once the refetched profile is complete, replace to Communities. `GET /api/user/self` returns `hasDateOfBirth` (true once the private row holds a date other than the 1/1/1900 column default); the auth gate leaves onboarding only when `['me']` is complete. If the refetched profile is still incomplete, its missing writes become outstanding again; if the refetch fails, the screen stays with nothing outstanding and "Try again" reloads it. A failed `/userstate` alone is best effort.
+3. `POST /api/private` saves the name, email, and date of birth on the caller's own row. The app writes `onboarded: true` to `/api/userstate` last, after the avatar, profile, and private details are saved. It uses POST to create the state or PATCH to update it. Both routes return HTTP errors on failed writes.
+4. After all required writes succeed, the app refetches `['me']` from `GET /api/user/self`. The auth gate opens the tabs only when the refetched profile is complete, including `hasDateOfBirth` and `state.onboarded`. If the profile is still incomplete, missing writes become outstanding again. If the refetch fails, "Try again" reloads it.
 5. Retry: if any required write failed after `POST /api/user` succeeded, the screen keeps the created user, shows the failure inline, locks what is already saved, and turns the button into "Try again", which calls `runOnboardingFollowUps()` with only the outstanding writes (media first). `POST /api/user` is never repeated, and the person cannot leave until every required write succeeds.
 6. Resume: if the app restarts, or the person signs out and back into the same account, before every required write succeeded, `/user/self` returns an incomplete User row, so the gate sends them back to onboarding. `onboardingStepsFor()` lists the missing writes: `media` (no avatar), `profile` (blank username or display name: `PATCH /api/user`, with those fields editable and prefilled), `private` (no private row: `POST /api/private`) or `dateOfBirth` (private row without a date of birth: `PATCH /api/private`), and `userstate` (no onboarded flag). Saved details are locked, the row's `uuid` (and the session's `authId`) are reused, and the button ("Finish setup") runs only `runOnboardingFollowUps()` with those writes.
 
@@ -87,7 +86,6 @@ The server decides whether a profile can be created. If `POST /api/user` fails, 
 
 Known gaps compared with web:
 
-- A failed `/userstate` is not retried or shown.
 - The photo picker and date picker are native modules (`expo-image-picker`, `@expo/ui`), so they need a development build, not Expo Go.
 
 ### Permissions

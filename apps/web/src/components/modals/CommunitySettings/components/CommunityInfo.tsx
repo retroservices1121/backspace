@@ -3,17 +3,13 @@
 // Proprietary and confidential
 // Author(s): See Git History
 
-import { useSelector } from 'react-redux';
 import { toast } from 'react-toastify';
 import { MediaUse, Prisma } from '@prisma/client';
-import { upsertMedia } from '@src/api2/media';
 import useCommunity from '@src/hooks/entities/useCommunities';
 import { useAxios } from '@src/hooks/useAxios';
 import useMedia from '@src/hooks/useMedia';
 import { mediaStorage } from '@src/lib/media';
 import { useModal } from '@src/lib/Modal';
-import { CommunityV3 } from '@src/store/community/types';
-import { Community } from '@src/types/prisma';
 import { Modals } from '@src/utils/constants';
 import { Field, Form, Formik } from 'formik';
 import * as Yup from 'yup';
@@ -24,9 +20,6 @@ import { ImageHeader } from 'components/Settings/styledAgain';
 import UploadBanner from 'components/Settings/UploadBanner';
 // TODO consolidate this and the other UploadPfp into a single component and put it in src/components
 import UploadPfp from 'components/Settings/UploadPfp';
-import { useCommunityMedia } from 'hooks/getCommunityMedia';
-import { updateCommunity } from 'store/communitySlice';
-import { RootState, useAppDispatch } from 'store/store';
 import { Button } from 'styles/form';
 import { Space } from 'styles/layout';
 import { CommunityInfoFields, CommunityInfoState } from 'types/communitySettings';
@@ -47,77 +40,58 @@ const CommunityInfoSchema = Yup.object().shape({
 type Props = {};
 
 const CommunityInfo: React.FC<Props> = () => {
-  const dispatch = useAppDispatch();
   const axios = useAxios();
   const settingModal = useModal(Modals.CommunitySettings);
   const { current: { community }, run } = useCommunity();
 
   const handleUpdate = async (state: CommunityInfoState) => {
-    
     settingModal.close();
     const toastId = toast.loading('Updating Community Info');
-    try {
-      const avatar = state[CommunityInfoFields.ProfilePic];
-      const banner = state[CommunityInfoFields.BannerPic];
-      if (avatar instanceof File) {
-        toast.update(toastId, {
-          render: 'Setting Avatar Image',
-        });
-        const ms = mediaStorage(MediaUse.COMMUNITY_AVATAR);
-        const result = await ms.uploadFile(avatar, community.id.toString());
-        if (result.ok) {
-          const mediaRecord = ms.getMediaRecord(result.path, avatar);
-          await axios.put(`/media?relationId=${community.id}`, mediaRecord);
-        } else {
-          toast.error('Error uploading Avatar');
+    const errors: string[] = [];
+    const images = [
+      { file: state[CommunityInfoFields.ProfilePic], type: MediaUse.COMMUNITY_AVATAR, label: 'avatar' },
+      { file: state[CommunityInfoFields.BannerPic], type: MediaUse.COMMUNITY_BANNER, label: 'banner' },
+    ];
+    for (const { file, type, label } of images) {
+      if (!(file instanceof File)) continue;
+
+      toast.update(toastId, { render: `Setting community ${label}` });
+      const ms = mediaStorage(type);
+      let errorMessage = `Could not upload the community ${label}`;
+      try {
+        const result = await ms.uploadFile(file, community.id.toString());
+        if (!result.ok) {
+          errors.push(errorMessage);
+          continue;
         }
+
+        errorMessage = `Could not save the community ${label}`;
+        await axios.put(`/media?relationId=${community.id}`, ms.getMediaRecord(result.path, file));
+      } catch {
+        errors.push(errorMessage);
       }
-      if (banner instanceof File) {
-        toast.update(toastId, {
-          render: 'Setting Banner Image',
-        });
-        const ms = mediaStorage(MediaUse.COMMUNITY_BANNER);
-        const result = await ms.uploadFile(banner, community.id.toString());
-        if (result.ok) {
-          const mediaRecord = ms.getMediaRecord(result.path, banner);
-          await axios.put(`/media?relationId=${community.id}`, mediaRecord);
-        } else {
-          toast.error('Error uploading Banner');
-        }
-      }
-      
-    } catch (error) {
-      toast.error('Could not upload images for some reason. :/\nPlease try again later.');
-      console.error(error);
     }
 
-    const communityUpdate : Prisma.CommunityUpdateInput = {
-      name: state[CommunityInfoFields.Name],
-      description: state[CommunityInfoFields.Description],
-    };
-    const update = await axios.put(`/community/${community.id}`, communityUpdate);
-    if (update) {
-      // Re-fetch communities so the new name/description/images show
-      // immediately — without this the user has to refresh the page.
-      run.init();
-      toast.update(toastId, {
-        render: 'Successfully updated community',
-        isLoading: false,
-        type: 'success',
-        autoClose: 3000,
-      });
-    } else {
-      toast.update(toastId, {
-        render: 'Problem updating community',
-        isLoading: false,
-        type: 'error',
-        autoClose: 3000,
-      });
+    const name = state[CommunityInfoFields.Name];
+    const description = state[CommunityInfoFields.Description];
+    if (name !== community.name || description !== community.description) {
+      const communityUpdate: Prisma.CommunityUpdateInput = { name, description };
+      try {
+        await axios.put(`/community/${community.id}`, communityUpdate);
+      } catch {
+        errors.push('Problem updating community info');
+      }
     }
-    
+
+    // Refresh any changes that were saved before a later step failed.
+    run.init();
+    toast.update(toastId, {
+      render: errors.length ? errors.join('. ') : 'Successfully updated community',
+      isLoading: false,
+      type: errors.length ? 'error' : 'success',
+      autoClose: 3000,
+    });
   };
-
-  // const { banner, profile } = useCommunityMedia(community.id);
 
   const banner = useMedia(community.banner);
   const avatar = useMedia(community.avatar);
