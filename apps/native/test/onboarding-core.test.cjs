@@ -8,10 +8,12 @@ const { test } = require('node:test');
 const {
   ACCOUNT_UNAVAILABLE_MESSAGE,
   USERNAME_UNAVAILABLE_MESSAGE,
+  createFailureMayHaveCommitted,
   createProfileErrorMessage,
   hasRequiredStep,
   isOnboardingComplete,
   onboardingStepsFor,
+  planOnboardingRetry,
   validateDateOfBirth,
 } = require('../dist/test-build/lib/onboarding-core.js');
 
@@ -85,4 +87,37 @@ test('POST /user refusals map to neutral copy', () => {
   assert.equal(createProfileErrorMessage(Object.assign(new Error('Bad username'), { status: 400 })), 'Bad username');
   assert.equal(createProfileErrorMessage('nope'), 'Something went wrong. Try again.');
   assert.doesNotMatch(ACCOUNT_UNAVAILABLE_MESSAGE + USERNAME_UNAVAILABLE_MESSAGE, /wait/i);
+});
+
+test('a retry after an ambiguous failure writes only what the reloaded profile lacks', () => {
+  // POST /private committed but its response was lost: the reload shows the row, so it is not repeated.
+  const reloaded = { ...COMPLETE, state: null, avatar: null };
+  assert.deepEqual(planOnboardingRetry(reloaded), { action: 'write', steps: ['media', 'userstate'] });
+  // Only the date of birth is missing: PATCH it rather than creating the private row again.
+  assert.deepEqual(planOnboardingRetry({ ...COMPLETE, hasDateOfBirth: false }), { action: 'write', steps: ['dateOfBirth'] });
+  // The private row never landed.
+  assert.deepEqual(planOnboardingRetry({ ...COMPLETE, private: null, hasDateOfBirth: false }), { action: 'write', steps: ['private'] });
+});
+
+test('a retry finds every write already committed and leaves onboarding', () => {
+  assert.deepEqual(planOnboardingRetry(COMPLETE), { action: 'done' });
+  // The onboarded flag is best effort and never blocks leaving.
+  assert.deepEqual(planOnboardingRetry({ ...COMPLETE, state: null }), { action: 'done' });
+});
+
+test('nothing is written when the profile could not be reloaded', () => {
+  assert.deepEqual(planOnboardingRetry(undefined), { action: 'reload' });
+});
+
+test('no User row on reload means POST /user is safe to send', () => {
+  assert.deepEqual(planOnboardingRetry(null), { action: 'create' });
+});
+
+test('a failed POST /user is reloaded before retrying unless the server definitely refused it', () => {
+  assert.equal(createFailureMayHaveCommitted(Object.assign(new Error('Network request failed.'), { status: 0 })), true);
+  assert.equal(createFailureMayHaveCommitted(Object.assign(new Error('Bad gateway'), { status: 502 })), true);
+  assert.equal(createFailureMayHaveCommitted(Object.assign(new Error('held'), { status: 409 })), true);
+  assert.equal(createFailureMayHaveCommitted(new Error('timeout')), true);
+  assert.equal(createFailureMayHaveCommitted(Object.assign(new Error('refused'), { status: 403 })), false);
+  assert.equal(createFailureMayHaveCommitted(Object.assign(new Error('Bad username'), { status: 400 })), false);
 });

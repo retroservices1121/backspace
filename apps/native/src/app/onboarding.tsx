@@ -1,4 +1,4 @@
-import { completeOnboarding, runOnboardingFollowUps, type OnboardingFollowUp, type OnboardingFollowUpInput, type OnboardingFollowUpResult, type SelfResponse, type SimpleDate, type User } from '@backspace/api-client';
+import { completeOnboarding, getSelf, runOnboardingFollowUps, type OnboardingFollowUp, type OnboardingFollowUpInput, type OnboardingFollowUpResult, type SelfResponse, type SimpleDate, type User } from '@backspace/api-client';
 import { REJECTION_COPY, USERNAME_MAX_LENGTH, validateUsernameFormat } from '@backspace/usernames';
 import { useQueryClient } from '@tanstack/react-query';
 import { randomUUID } from 'expo-crypto';
@@ -17,7 +17,7 @@ import { useMe } from '@/hooks/use-me';
 import { apiClient } from '@/lib/api/client';
 import { queryKeys } from '@/lib/api/query-keys';
 import { toAvatarUpload } from '@/lib/media/avatar-upload';
-import { createProfileErrorMessage, hasRequiredStep, isOnboardingComplete, onboardingStepsFor, validateDateOfBirth } from '@/lib/onboarding-core';
+import { createFailureMayHaveCommitted, createProfileErrorMessage, isOnboardingComplete, onboardingStepsFor, planOnboardingRetry, validateDateOfBirth } from '@/lib/onboarding-core';
 
 const DISPLAY_NAME_MAX_LENGTH = 50;
 
@@ -26,7 +26,7 @@ interface PendingProfile {
   user: User;
   /** The identity and name of the User row; reused on retry (the name is replaced when `profile` is outstanding). */
   base: Pick<OnboardingFollowUpInput, 'authId' | 'uuid' | 'displayName' | 'email'>;
-  /** Outstanding writes, media first. Empty when they all succeeded but the profile could not be reloaded. */
+  /** Outstanding writes, media first, as last known. Retries reload the profile first and run only what it still lacks. */
   followUps: OnboardingFollowUp[];
 }
 
@@ -36,6 +36,9 @@ function followUpFailureMessage(user: User, failed: readonly OnboardingFollowUp[
   if (failed.includes('profile')) return 'We couldn’t save your username and display name. The username may be taken; change it or try again.';
   return 'We couldn’t save your date of birth. Check your connection and try again.';
 }
+
+/** Shown when GET /user/self could not be reloaded, so it is unknown which writes already committed. */
+const RELOAD_ERROR = 'We couldn’t check which of your details were saved. Check your connection and try again.';
 
 /** Shows a one-button notice and resolves once it is dismissed (immediately on web, where Alert is a no-op). */
 function notice(title: string, message: string): Promise<void> {
@@ -94,40 +97,43 @@ export default function OnboardingScreen() {
     return result.ok ? null : REJECTION_COPY[result.reason];
   }
 
-  /**
-   * Leaves onboarding once every required write has succeeded. `['me']` is refetched rather than seeded
-   * (the POST /user payload has no avatar or date of birth, so the gate would send the person straight back
-   * here), and Communities only opens once the refetched profile is complete. If it is still incomplete,
-   * the missing writes become outstanding again; if it could not be loaded, the person stays here with
-   * nothing outstanding and "Try again" just reloads it.
-   */
-  async function finish(profile: PendingProfile) {
-    await queryClient.refetchQueries({ queryKey: queryKeys.me });
-    const self = queryClient.getQueryData<SelfResponse>(queryKeys.me);
-    if (self && isOnboardingComplete(self)) { router.replace('/(tabs)/communities'); return; }
-    if (self && queryClient.getQueryState(queryKeys.me)?.status === 'success') {
-      setPending({ user: self, base: profile.base, followUps: onboardingStepsFor(self) });
-      setSubmitError('Some of your details didn’t save. Check them and try again.');
-      return;
-    }
-    setPending({ ...profile, followUps: [] });
-    setSubmitError('Your profile is saved, but we couldn’t load it. Check your connection and try again.');
+  /** Reloads GET /user/self, bypassing the cache. `undefined` when it could not be loaded. */
+  async function reloadSelf(): Promise<SelfResponse | undefined> {
+    try { return await queryClient.fetchQuery({ queryKey: queryKeys.me, queryFn: () => getSelf(apiClient), staleTime: 0 }); }
+    catch { return undefined; }
   }
 
   /**
-   * Handles the outcome of the writes after POST /user. Any failed required write (avatar, username/name,
-   * private details with date of birth) keeps the person here with the created user and the outstanding
-   * writes, so "Try again" retries only those. A failed onboarded flag alone stays best effort.
+   * Acts on a freshly reloaded profile (see `planOnboardingRetry`): leaves onboarding once it is complete,
+   * otherwise keeps the person here with exactly the writes it still lacks. If it could not be loaded, the
+   * last known state is kept and nothing is written. Returns the writes to run now, or null.
    */
-  async function settle(user: User, base: PendingProfile['base'], { photoUploadFailed, failedFollowUps }: OnboardingFollowUpResult) {
+  function adopt(self: SelfResponse | undefined, known: PendingProfile): OnboardingFollowUp[] | null {
+    const plan = planOnboardingRetry(self);
+    if (plan.action === 'done') { router.replace('/(tabs)/communities'); return null; }
+    if (plan.action === 'write' && self) { setPending({ user: self, base: known.base, followUps: plan.steps }); return plan.steps; }
+    if (plan.action === 'create') { setPending(null); setSubmitError('Your profile wasn’t found. Try again.'); return null; }
+    setPending(known); setSubmitError(RELOAD_ERROR); return null;
+  }
+
+  /**
+   * After a round of writes: the reloaded profile, not the write responses, decides what is still missing
+   * (a write can commit even though its response was lost). Communities only opens once it is complete.
+   */
+  async function settle(known: PendingProfile, { photoUploadFailed, failedFollowUps }: OnboardingFollowUpResult) {
     // photoUploadFailed is only set once the default avatar row has actually been written.
     if (photoUploadFailed) await notice('Photo not uploaded', 'We couldn’t upload your photo, so your profile has a default avatar for now.');
-    if (hasRequiredStep(failedFollowUps)) {
-      setPending({ user, base, followUps: failedFollowUps });
-      setSubmitError(followUpFailureMessage(user, failedFollowUps, Boolean(photo)));
-      return;
-    }
-    await finish({ user, base, followUps: [] });
+    const self = await reloadSelf();
+    const missing = adopt(self, { ...known, followUps: failedFollowUps });
+    if (missing && self) setSubmitError(followUpFailureMessage(self, missing, Boolean(photo)));
+  }
+
+  /** Reloads the profile, then runs only the writes it still lacks (never POST /user). */
+  async function resume(known: PendingProfile, extras: Pick<OnboardingFollowUpInput, 'username' | 'avatar' | 'dateOfBirth'>) {
+    const steps = adopt(await reloadSelf(), known);
+    if (!steps) return;
+    const result = await runOnboardingFollowUps(apiClient, { ...known.base, ...extras }, steps);
+    await settle({ ...known, followUps: steps }, result);
   }
 
   async function submit() {
@@ -145,23 +151,32 @@ export default function OnboardingScreen() {
     try {
       if (active) {
         // The User row already exists (created here, or by an earlier attempt): never repeat POST /user
-        // (the username is taken). Run only the outstanding writes, media first.
+        // (the username is taken). Reload it and run only the writes it still lacks, media first.
         const base = { ...active.base, displayName: profilePending ? name : active.base.displayName };
-        const result = await runOnboardingFollowUps(apiClient, { ...base, username: profilePending ? handle : active.user.username, avatar, dateOfBirth }, active.followUps);
-        await settle(active.user, base, result);
+        await resume({ ...active, base }, { username: profilePending ? handle : active.user.username, avatar, dateOfBirth });
         return;
       }
       if (!dateOfBirth) return; // Validated above.
       // POST /user, then the avatar Media row (picked photo, or a default one), then private details with
       // the date of birth and the onboarded flag (see completeOnboarding).
       const base = { authId: session.user.id, uuid: randomUUID(), displayName: name, email: session.user.email };
+      let created: Awaited<ReturnType<typeof completeOnboarding>>;
       try {
-        const { user, ...result } = await completeOnboarding(apiClient, { ...base, username: handle, avatar, dateOfBirth });
-        await settle(user, base, result);
+        created = await completeOnboarding(apiClient, { ...base, username: handle, avatar, dateOfBirth });
       } catch (error) {
+        // POST /user may have created the row even though it failed here (lost response, 5xx, or a 409 for
+        // this account's own row): if the reload finds it, carry on with the writes it lacks.
+        const self = createFailureMayHaveCommitted(error) ? await reloadSelf() : undefined;
+        if (self) {
+          await resume({ user: self, base: { ...base, uuid: self.uuid, displayName: self.name || name }, followUps: onboardingStepsFor(self) }, { username: self.username || handle, avatar, dateOfBirth });
+          return;
+        }
         // POST /user refusals (403 access, 409 held handle) get neutral copy; see createProfileErrorMessage.
         setSubmitError(createProfileErrorMessage(error));
+        return;
       }
+      const { user, ...result } = created;
+      await settle({ user, base, followUps: [] }, result);
     } catch (error) {
       setSubmitError(error instanceof Error ? error.message : 'Something went wrong. Try again.');
     } finally { setSubmitting(false); }

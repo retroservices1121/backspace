@@ -37,7 +37,8 @@ import HttpStatus from 'http-status-codes';
 import type { NextApiRequest } from 'next';
 import Stripe from 'stripe';
 
-const handler = createHandler();
+// The POST body carries legal name and date of birth: keep it out of the dev request log.
+const handler = createHandler({ logRequestBody: false });
 
 // Origin the onboarding flow comes back to. NEXT_PUBLIC_APP_URL is
 // the canonical app origin (set per-environment); fall back to the

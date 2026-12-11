@@ -56,6 +56,44 @@ export function hasRequiredStep(steps: readonly OnboardingStep[]): boolean {
 }
 
 /**
+ * What to do next, given the profile reloaded from GET /user/self: `undefined` when it could not be
+ * loaded, `null` when the caller has no User row. A write can commit even though its response is lost
+ * (network error, timeout, 5xx), so only a freshly reloaded profile says which writes are still missing:
+ * - `done`: every required detail is saved; leave onboarding.
+ * - `write`: run exactly these steps (required ones are always included), nothing that is already saved.
+ * - `create`: no User row exists, so POST /user is safe.
+ * - `reload`: the profile could not be loaded. Write nothing (repeating a committed write would fail or
+ *   duplicate it); try reloading again first.
+ */
+export type OnboardingRetryPlan =
+  | { action: 'done' }
+  | { action: 'write'; steps: OnboardingStep[] }
+  | { action: 'create' }
+  | { action: 'reload' };
+
+export function planOnboardingRetry(reloaded: OnboardingProfile | null | undefined): OnboardingRetryPlan {
+  if (reloaded === undefined) return { action: 'reload' };
+  if (reloaded === null) return { action: 'create' };
+  if (isOnboardingComplete(reloaded)) return { action: 'done' };
+  return { action: 'write', steps: onboardingStepsFor(reloaded) };
+}
+
+function statusOf(error: unknown): unknown {
+  return typeof error === 'object' && error !== null ? (error as { status?: unknown }).status : undefined;
+}
+
+/**
+ * Whether a failed POST /user may still have created the row: no HTTP answer (network error / timeout,
+ * status 0 or none), a 5xx, or a 409 that may be this account's own row from a request whose response was
+ * lost. The profile must be reloaded before retrying (see `planOnboardingRetry`).
+ */
+export function createFailureMayHaveCommitted(error: unknown): boolean {
+  const status = statusOf(error);
+  if (typeof status !== 'number' || status === 0) return true;
+  return status >= 500 || status === 409;
+}
+
+/**
  * Validates a required date of birth: a real calendar date, strictly before today (local time), and no
  * more than `DATE_OF_BIRTH_MAX_AGE_YEARS` years back. Returns an error message, or null when valid.
  */
@@ -83,7 +121,7 @@ export const USERNAME_UNAVAILABLE_MESSAGE = 'That username isn’t available. Tr
  * than the server's text; everything else shows the error's own message.
  */
 export function createProfileErrorMessage(error: unknown): string {
-  const status = typeof error === 'object' && error !== null ? (error as { status?: unknown }).status : undefined;
+  const status = statusOf(error);
   if (status === 403) return ACCOUNT_UNAVAILABLE_MESSAGE;
   if (status === 409) return USERNAME_UNAVAILABLE_MESSAGE;
   return error instanceof Error && error.message ? error.message : 'Something went wrong. Try again.';

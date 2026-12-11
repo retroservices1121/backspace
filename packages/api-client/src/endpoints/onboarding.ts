@@ -1,5 +1,5 @@
 import type { ApiClient } from '../client';
-import { ApiError } from '../errors';
+import { ApiError, isApiError } from '../errors';
 import { MAX_AVATAR_BYTES, MEDIA_HOST } from '../schemas/media';
 import type { CreatePrivateBody, CreateUserBody, CreateUserStateBody, SimpleDate, UpdatePrivateBody, UpdateUserBody } from '../schemas/onboarding';
 import { selfResponseSchema, type User } from '../schemas/user';
@@ -92,7 +92,7 @@ export interface CompleteOnboardingInput extends OnboardingFollowUpInput {
  * A write that follows POST /user:
  * - `media`: the avatar Media row.
  * - `profile`: PATCH /user with username and display name (only for a User row missing either).
- * - `private`: POST /private, the private row including the date of birth.
+ * - `private`: POST /private, the private row including the date of birth (PATCH when it already exists).
  * - `dateOfBirth`: PATCH /private with the date of birth (the private row exists without one).
  * - `userstate`: POST /userstate, the onboarded flag (best effort).
  */
@@ -184,17 +184,16 @@ export async function runOnboardingFollowUps(
       if (!input.username) throw new ApiError(400, 'Add a username.', 'username_required');
       return updateUser(client, { username: input.username, name: input.displayName });
     },
-    private: () => {
+    private: async () => {
       const dob = requireDateOfBirth(input);
-      return createPrivate(client, {
-        user: connect,
-        firstName,
-        lastName,
-        ...(input.email ? { email: input.email } : {}),
-        dobYear: dob.year,
-        dobMonth: dob.month,
-        dobDay: dob.day,
-      });
+      const details = { firstName, lastName, dobYear: dob.year, dobMonth: dob.month, dobDay: dob.day };
+      try {
+        await createPrivate(client, { user: connect, ...details, ...(input.email ? { email: input.email } : {}) });
+      } catch (error) {
+        // 409: the row already exists (an earlier POST committed but its response was lost). Update it instead.
+        if (!isApiError(error) || error.status !== 409) throw error;
+        await updatePrivate(client, details);
+      }
     },
     dateOfBirth: () => {
       const dob = requireDateOfBirth(input);
