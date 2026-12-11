@@ -73,7 +73,7 @@ export const mediaStorage = (type: MediaUse) => {
   //   1. Ask /api/media/upload-url for a presigned R2 PUT URL.
   //   2. PUT the file straight at R2.
   // The Media row is written separately by the caller (POST /api/media
-  // or PUT /api/media?relationId=...) once the upload succeeds, using
+  // or PUT /api/media) once the upload succeeds, using
   // the path returned here. Server owns the path layout — clients no
   // longer pre-compute it.
   async function uploadFile(

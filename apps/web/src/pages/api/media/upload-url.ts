@@ -81,6 +81,15 @@ handler
       return;
     }
 
+    if (body.type === MediaUse.AVATAR || body.type === MediaUse.BANNER) {
+      // Older settings clients use the numeric ID in their storage paths.
+      const expectedId = /^\d+$/.test(body.id) ? user.id.toString() : user.uuid;
+      if (body.id !== expectedId || !/^[a-z0-9-]+$/i.test(body.id)) {
+        res.status(HttpStatus.FORBIDDEN).json({ code: 'forbidden', message: 'You cannot upload this media.' });
+        return;
+      }
+    }
+
     let path: string;
     try {
       path = buildPath(body.type, body.id, body.fileName);
