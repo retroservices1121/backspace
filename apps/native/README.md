@@ -145,4 +145,16 @@ Configure native behaviour in `app.json` only. Do not commit `ios/` or `android/
 
 ## Build
 
-The included `eas.json` defines development, internal-preview, and production profiles, and uses remote app versioning. Link a new EAS project before the first cloud build; no existing mobile project ID is reused.
+EAS project: `@retroservices1121/backspace-native` (ID `086bd9b2-f220-4751-87bb-9176c7ef4b1e`, created for this app; no older mobile project is reused). `eas.json` defines three profiles, each with its own EAS Update channel and EAS environment:
+
+| Profile | Distribution | Channel / environment |
+| --- | --- | --- |
+| `development` | internal dev client (`expo-dev-client`) | `development` |
+| `preview` | internal | `preview` |
+| `production` | App Store / TestFlight, remote build number, auto-increment | `production` |
+
+- **Environment variables** come from EAS environment variables (not `.env`, which is git-ignored and never uploaded). Builds and updates need the `EXPO_PUBLIC_*` values listed in `.env.example`. Sign-in needs `EXPO_PUBLIC_PRIVY_APP_ID` and `EXPO_PUBLIC_PRIVY_CLIENT_ID`; without them the sign-in screen shows a setup notice.
+- **EAS Update**: `runtimeVersion` uses the `fingerprint` policy, so any native change gets a new runtime. Publish with an explicit channel and environment, e.g. `eas update --channel production --environment production`.
+- **Submit**: `submit.production.ios` targets App Store Connect app `6826413100` on team `CT8B647USS`.
+- **Export compliance**: `ITSAppUsesNonExemptEncryption` is `false`. The app uses HTTPS (OS TLS) and cryptography only for authentication and wallet digital signatures (`react-native-quick-crypto` / Coinbase CDP, markets flag only). Apple treats both as exempt. Re-check this if the app adds encryption of user data for any other purpose.
+- **Universal links**: `applinks:backspace.to` is declared. Links only open the app once `https://backspace.to/.well-known/apple-app-site-association` serves an entry for `CT8B647USS.to.backspace.app`. That route is not live yet.
