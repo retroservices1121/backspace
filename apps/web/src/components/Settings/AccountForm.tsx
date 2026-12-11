@@ -11,6 +11,7 @@ import { ErrorMessage, Field, Form, Formik } from 'formik';
 import * as Yup from 'yup';
 
 import { FormDatePicker } from 'components/DatePicker/DatePicker';
+import { dateOfBirthError, latestClientDateOfBirth } from 'lib/dateOfBirth';
 import FormInput from 'components/FormInput';
 import UploadBanner from 'components/Settings/UploadBanner';
 import UsernameInput from 'components/UsernameInput';
@@ -38,6 +39,12 @@ const AccountSchema = Yup.object().shape({
     .trim(),
   [AccountFields.Email]: Yup.string()
     .email(),
+  // Optional, but when picked it must pass the same rules as /api/private.
+  [AccountFields.DateOfBirth]: Yup.mixed().nullable().test(
+    'date-of-birth',
+    'Enter a real date of birth in the past.',
+    (value) => !dateOfBirthError(value),
+  ),
 });
 
 type Props = {};
@@ -175,7 +182,9 @@ const AccountForm: FormType<AccountFormState, Props> = ({
                 name={AccountFields.DateOfBirth}
                 component={FormDatePicker}
                 label="Date of Birth"
+                latest={latestClientDateOfBirth()}
               />
+              <ErrorMessage name={AccountFields.DateOfBirth} />
             </div>
           </section>
 

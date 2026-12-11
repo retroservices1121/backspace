@@ -81,25 +81,16 @@ function relationConnectFromType(
 }
 
 export async function upsertMedia(type: MediaUse, relationId: bigint, createData: Prisma.MediaCreateInput) {
-  // The create path MUST link the new Media to its owning entity.
-  // Callers pass relationId in the query string but not always a
-  // relation connect in the body — without this, a first-time upsert
-  // creates an orphan Media row (null FK) and the avatar/banner never
-  // shows. The update path keeps the row's existing link, so
-  // createData alone is enough there.
-  const update = await prisma.media.upsert({
+  return prisma.media.upsert({
     where: uniqueSearchFromType(type, relationId),
     update: createData,
     create: { ...createData, ...relationConnectFromType(type, relationId) },
-  }).catch((e) => console.error(`Failed to upcert media for ${type} id:${relationId} ${e}`));
-  return update;
+  });
 }
 
+/** Creates a Media row. Throws when Prisma rejects the write; callers map that to an HTTP error. */
 export async function createMedia(data : Prisma.MediaCreateInput) {
-  const newMedia = await prisma.media.create({
-    data: data,
-  }).catch(() => console.error('Failed to create new media'));
-  return newMedia;
+  return prisma.media.create({ data });
 }
 
 export async function updateMedia(id: bigint, userId: bigint, userData: Prisma.MediaUpdateInput) {

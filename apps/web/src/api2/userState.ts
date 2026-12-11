@@ -42,19 +42,20 @@ export async function findUserStateByUserId(userId: bigint, useCache: boolean = 
   return memoizedGetUserState({ userId }, includes);
 }
 
+/** Writes throw the Prisma error on failure; callers map it to an HTTP status (lib/prismaWriteError). */
 export async function upsertUserState(userId: bigint, createData: Prisma.UserStateCreateInput, updateData: Prisma.UserStateUpdateInput) {
   const update = await prisma.userState.upsert({
     where: { userId: userId },
     update: updateData,
     create: createData,
-  }).catch(() => console.error(`Failed to upcert userState ${createData.user.connect.id}`));
+  });
   return update;
 }
 
 export async function createUserState(userData : Prisma.UserStateCreateInput) {
   const newUserState = await prisma.userState.create({
     data: userData,
-  }).catch(() => console.error(`Failed to create new userState ${userData.user.connect}`));
+  });
   return newUserState;
 }
 
@@ -62,7 +63,7 @@ export async function updateUserState(userId: bigint, userData: Prisma.UserState
   const update = await prisma.userState.update({
     where: { userId },
     data: userData,
-  }).catch(() => console.error(`Failed to update userState ${userId}`));
+  });
   return update;
 }
 

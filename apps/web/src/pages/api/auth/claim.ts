@@ -53,10 +53,14 @@ handler.use(requireAuthMiddleware).post(async (req, res) => {
   // privyDid (= req.authId) is the verified DID from requireAuthMiddleware.
   // Resolve the email from it server-side; the access token is not an
   // identity token and cannot be passed to the getUser({ idToken }) path.
-  const email = await getPrivyUserEmailById(privyDid, PRIVY_CFG).catch((err) => {
+  let email: string | null;
+  try {
+    email = await getPrivyUserEmailById(privyDid, PRIVY_CFG);
+  } catch (err) {
     console.error('Privy getUser failed during claim', err);
-    return null;
-  });
+    res.status(502).json({ code: 'email_lookup_failed', message: 'Could not verify your email. Try again.' });
+    return;
+  }
   if (!email) {
     const body: ClaimResponse = { claimed: false, reason: 'no_email' };
     res.json(body);

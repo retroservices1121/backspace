@@ -13,6 +13,7 @@ import { toast } from 'react-toastify';
 import { MediaUse, Prisma, StorageLocation } from '@prisma/client';
 import axios from '@src/lib/axios';
 import logEvent, { EventMessages } from '@src/lib/events';
+import { logErrorSafely } from '@src/lib/safeErrorLog';
 import { getFileExtension } from '@src/utils/common_utils';
 import { MAX_BYTES, MAX_POST_BYTES } from '@src/utils/constants';
 
@@ -72,7 +73,7 @@ export const mediaStorage = (type: MediaUse) => {
   //   1. Ask /api/media/upload-url for a presigned R2 PUT URL.
   //   2. PUT the file straight at R2.
   // The Media row is written separately by the caller (POST /api/media
-  // or PUT /api/media?relationId=...) once the upload succeeds, using
+  // or PUT /api/media) once the upload succeeds, using
   // the path returned here. Server owns the path layout — clients no
   // longer pre-compute it.
   async function uploadFile(
@@ -110,7 +111,7 @@ export const mediaStorage = (type: MediaUse) => {
 
       return { ok: true, path: r2Path };
     } catch (e) {
-      console.error(e);
+      logErrorSafely('Media upload failed', e);
       toast.error('Media failed to upload');
       return { ok: false, path: '' };
     }

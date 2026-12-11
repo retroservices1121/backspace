@@ -27,6 +27,7 @@ import prisma from '@src/api2/prisma';
 import { upsertStripeAccount } from '@src/api2/stripeAccount';
 import { getUserByAuthId } from '@src/api2/user';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
+import { sendJson } from '@src/lib/sendJson';
 import {
   CreateAccountLink,
   CreateNewStripeAccount,
@@ -37,7 +38,8 @@ import HttpStatus from 'http-status-codes';
 import type { NextApiRequest } from 'next';
 import Stripe from 'stripe';
 
-const handler = createHandler();
+// The POST body carries legal name and date of birth: keep it out of the dev request log.
+const handler = createHandler({ logRequestBody: false });
 
 // Origin the onboarding flow comes back to. NEXT_PUBLIC_APP_URL is
 // the canonical app origin (set per-environment); fall back to the
@@ -62,7 +64,7 @@ handler
     const billing = await getBillingByUserId(user.id);
     const account = billing?.account;
     if (!account) {
-      res.json({ account: null, link: null, linkType: null });
+      sendJson(res, { account: null, link: null, linkType: null });
       return;
     }
 
@@ -76,7 +78,7 @@ handler
       // "create account" state instead of crashing.
       // eslint-disable-next-line no-console
       console.error('getStripeAccount failed', err);
-      res.json({ account: null, link: null, linkType: null });
+      sendJson(res, { account: null, link: null, linkType: null });
       return;
     }
 
@@ -105,7 +107,7 @@ handler
       console.error('account link creation failed', err);
     }
 
-    res.json({ account: stripeAccount, link, linkType });
+    sendJson(res, { account: stripeAccount, link, linkType });
   })
   // POST /api/billing/account  Create the Express account (idempotent).
   .post(async (req, res) => {
@@ -129,7 +131,7 @@ handler
         `${origin}/settings/creator`,
         `${origin}/settings/creator`,
       );
-      res.json({ account: stripeAccount, accountLink });
+      sendJson(res, { account: stripeAccount, accountLink });
       return;
     }
 
@@ -168,7 +170,7 @@ handler
       `${origin}/settings/creator`,
     );
 
-    res.json({ account: stripeAccount, accountLink });
+    sendJson(res, { account: stripeAccount, accountLink });
   });
 
 export default handler;

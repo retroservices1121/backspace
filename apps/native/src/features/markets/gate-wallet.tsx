@@ -2,10 +2,10 @@ import { CDPHooksProvider } from '@coinbase/cdp-hooks';
 import {
   authenticateWithJWT, sendEvmTransaction, signEvmMessage, signEvmTypedData,
 } from '@coinbase/cdp-core';
-import type { GateApi, GateWalletSigner } from '@backspace/markets';
-import { type ComponentProps, type ComponentType, type ReactNode, useEffect, useMemo, useRef } from 'react';
-import { useSession } from '@/auth/session';
-import { authorizedJson } from '@/lib/backspace-api';
+import type { GateWalletSigner } from '@backspace/markets';
+import { type ComponentProps, type ComponentType, type ReactNode } from 'react';
+import { FEATURE_MARKETS } from '@/lib/flags';
+import { getCdpToken } from './api';
 
 // The SDK declares React 18 children types. This provider passes its children through on React 19.
 const NativeCDPProvider = CDPHooksProvider as unknown as ComponentType<{
@@ -15,26 +15,17 @@ const NativeCDPProvider = CDPHooksProvider as unknown as ComponentType<{
 
 export const gateCdpProjectId = process.env.EXPO_PUBLIC_CDP_PROJECT_ID;
 
-export function GateWalletProvider({ children }: { children: ReactNode }) {
-  const { getAccessToken } = useSession();
-  const accessToken = useRef(getAccessToken);
-  useEffect(() => { accessToken.current = getAccessToken; }, [getAccessToken]);
-  const config = useMemo(() => ({
-    projectId: gateCdpProjectId ?? '',
-    ethereum: { createOnLogin: 'eoa' as const },
-    customAuth: {
-      getJwt: async () => (await authorizedJson<{ token: string }>('/native/markets/cdp/token', () => accessToken.current())).token,
-    },
-  }), []);
-  return gateCdpProjectId ? <NativeCDPProvider config={config}>{children}</NativeCDPProvider> : <>{children}</>;
-}
+// The JWT comes from the server with the current Backspace session (via the shared API client), so the
+// config never changes and needs no session dependency.
+const cdpConfig = {
+  projectId: gateCdpProjectId ?? '',
+  ethereum: { createOnLogin: 'eoa' as const },
+  customAuth: { getJwt: getCdpToken },
+};
 
-export function nativeGateApi(getAccessToken: () => Promise<string | null>): GateApi {
-  return (path, body, idempotencyKey) => authorizedJson(`/native/markets${path}`, getAccessToken, {
-    method: body === undefined ? 'GET' : 'POST',
-    body: body === undefined ? undefined : JSON.stringify(body),
-    headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
-  });
+/** Coinbase CDP embedded wallet for Gate funding. Only mounted when markets are enabled and CDP is configured. */
+export function GateWalletProvider({ children }: { children: ReactNode }) {
+  return FEATURE_MARKETS && gateCdpProjectId ? <NativeCDPProvider config={cdpConfig}>{children}</NativeCDPProvider> : <>{children}</>;
 }
 
 export async function openNativeGateWallet(): Promise<GateWalletSigner> {

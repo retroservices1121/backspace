@@ -23,8 +23,10 @@
 
 import { MediaUse, StorageLocation } from '@prisma/client';
 import { v4 as uuidv4 } from 'uuid';
+import { authorizedCommunityMediaId, communityMediaRelation } from '@src/api2/communityMedia';
 import { getUserByAuthId } from '@src/api2/user';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
+import { sendJson } from '@src/lib/sendJson';
 import { createPresignedUploadUrl } from '@src/lib/r2';
 import { getFileExtension } from '@src/utils/common_utils';
 import HttpStatus from 'http-status-codes';
@@ -61,15 +63,6 @@ const handler = createHandler();
 handler
   .use(requireAuthMiddleware)
   .post(async (req, res) => {
-    // useCache: false — getUserByAuthId is module-memoized, and a
-    // just-onboarded user's authId may still be cached as `null` from
-    // the pre-signup /api/user lookup. An auth check must read fresh.
-    const user = await getUserByAuthId(req.authId, false);
-    if (!user) {
-      res.status(HttpStatus.UNAUTHORIZED).end('Not authorized');
-      return;
-    }
-
     const body = (req.body ?? {}) as {
       type?: MediaUse;
       id?: string;
@@ -79,6 +72,31 @@ handler
     if (!body.type || !body.id || !body.fileName || !body.contentType) {
       res.status(HttpStatus.BAD_REQUEST).end('type, id, fileName, contentType required');
       return;
+    }
+
+    if (communityMediaRelation(body.type)) {
+      if (await authorizedCommunityMediaId(req.authId, body.id) === null) {
+        res.status(HttpStatus.FORBIDDEN).json({ code: 'forbidden', message: 'You cannot upload this media.' });
+        return;
+      }
+    } else {
+      // useCache: false — getUserByAuthId is module-memoized, and a
+      // just-onboarded user's authId may still be cached as `null` from
+      // the pre-signup /api/user lookup. An auth check must read fresh.
+      const user = await getUserByAuthId(req.authId, false);
+      if (!user) {
+        res.status(HttpStatus.UNAUTHORIZED).end('Not authorized');
+        return;
+      }
+
+      if (body.type === MediaUse.AVATAR || body.type === MediaUse.BANNER) {
+        // Older settings clients use the numeric ID in their storage paths.
+        const expectedId = /^\d+$/.test(body.id) ? user.id.toString() : user.uuid;
+        if (body.id !== expectedId || !/^[a-z0-9-]+$/i.test(body.id)) {
+          res.status(HttpStatus.FORBIDDEN).json({ code: 'forbidden', message: 'You cannot upload this media.' });
+          return;
+        }
+      }
     }
 
     let path: string;
@@ -93,7 +111,7 @@ handler
 
     try {
       const uploadUrl = await createPresignedUploadUrl(path, body.contentType, EXPIRES_IN);
-      res.json({
+      sendJson(res, {
         uploadUrl,
         path,
         host: StorageLocation.R2,

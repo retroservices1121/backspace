@@ -13,6 +13,7 @@ import { fetchUser } from '@src/store/userSlice';
 import AuthLayout from 'layouts/authLayout';
 import { useRouter } from 'next/router';
 import { afterSignIn } from '@src/lib/markets/entry';
+import { logErrorSafely } from '@src/lib/safeErrorLog';
 
 import OnboardingForm from 'components/Auth/OnboardingForm';
 import { logEventScreen, Screens } from 'lib/events';
@@ -39,8 +40,10 @@ const Onboarding: ReactLayoutComponentType = ({}) => {
   const handleSubmitOnboarding = async (data: OnboardingFormState) => {
     const toastId = toast.loading('Checking Username');
     try {
-      const usernameCheck = await onboard.checkUsername(data.username);
-      if (!usernameCheck) {
+      // A previous attempt may already have created this account's row: resume it rather than
+      // creating another (its username is already this account's, so it is not re-checked).
+      const existing = await onboard.loadExistingUser();
+      if (!existing && !(await onboard.checkUsername(data.username))) {
         toast.update(toastId, {
           render: 'Username is taken :(',
           type: 'error',
@@ -52,7 +55,7 @@ const Onboarding: ReactLayoutComponentType = ({}) => {
       toast.update(toastId, {
         render: 'Creating Account',
       });
-      const success = await onboard.submit(data);
+      const success = await onboard.submit(data, existing);
       if (success) {
         await dispatch(fetchUser(auth?.authId));
         toast.update(toastId, {
@@ -75,9 +78,10 @@ const Onboarding: ReactLayoutComponentType = ({}) => {
       // the loading toast — otherwise it spins forever and the user is
       // stuck with no feedback. Surface the server's message when it
       // gave one (e.g. the private-beta waitlist gate's 403).
-      console.error('Onboarding submit failed', err);
+      logErrorSafely('Onboarding submit failed', err);
       const serverMessage =
         (err as any)?.response?.data?.message ??
+        (err instanceof Error && !(err as any).response ? err.message : null) ??
         'An error occurred, please refresh the page and try again';
       toast.update(toastId, {
         render: serverMessage,
