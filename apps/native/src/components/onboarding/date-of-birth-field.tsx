@@ -1,7 +1,7 @@
 import type { SimpleDate } from '@backspace/api-client';
 import { DateTimePicker } from '@expo/ui/community/datetime-picker';
 import { useState } from 'react';
-import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { colors } from '@/constants/theme';
 
 /** Web's DatePicker offers the current year and the 121 before it (YEARS_TO_SHOW = 122). */
@@ -26,22 +26,48 @@ function format(value: SimpleDate): string {
   return toDate(value).toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
 }
 
+/** Parses `YYYY-MM-DD` without validating the calendar date (the screen validates on submit). */
+function parseTypedDate(text: string): SimpleDate | null {
+  const match = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(text.trim());
+  return match ? { year: Number(match[1]), month: Number(match[2]), day: Number(match[3]) } : null;
+}
+
 type Props = {
   value: SimpleDate | null;
   onChange: (value: SimpleDate | null) => void;
   disabled?: boolean;
+  /** Validation message from the screen, shown in place of the hint. */
+  error?: string | null;
+  /** The date of birth is already saved on the account: show that instead of an empty field. */
+  locked?: boolean;
 };
 
 /**
- * Optional date of birth, like web onboarding: no minimum age, no future dates, earliest year 121 years
- * back. Uses the SDK 57 `@expo/ui` drop-in DateTimePicker (SwiftUI wheel inline on iOS, Material 3
- * dialog on Android). Not rendered on web, where that picker has no implementation.
+ * Required date of birth: no future dates, earliest year 121 years back (the screen validates with
+ * `validateDateOfBirth`). Uses the SDK 57 `@expo/ui` drop-in DateTimePicker (SwiftUI wheel inline on iOS,
+ * Material 3 dialog on Android). On web, where that picker has no implementation, it is a `YYYY-MM-DD`
+ * text field.
  */
-export function DateOfBirthField({ value, onChange, disabled }: Props) {
+export function DateOfBirthField({ value, onChange, disabled, error, locked }: Props) {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<Date | null>(null);
+  const footer = <Text style={error ? styles.error : styles.hint} accessibilityLiveRegion="polite">{error ?? (locked ? 'Saved.' : 'Required.')}</Text>;
 
-  if (Platform.OS === 'web') return null;
+  if (locked) {
+    return <View>
+      <Text style={styles.label}>Date of Birth</Text>
+      <View style={[styles.input, styles.disabled]}><Text style={styles.value}>Saved</Text></View>
+      {footer}
+    </View>;
+  }
+
+  if (Platform.OS === 'web') {
+    return <View>
+      <Text style={styles.label} nativeID="onboarding-dob-label">Date of Birth</Text>
+      <TextInput accessibilityLabelledBy="onboarding-dob-label" accessibilityLabel="Date of Birth" editable={!disabled} inputMode="numeric" maxLength={10} onChangeText={(text) => onChange(parseTypedDate(text))} placeholder="YYYY-MM-DD" placeholderTextColor={colors.ink3} style={[styles.input, styles.value, error && styles.invalid]} />
+      {footer}
+    </View>;
+  }
 
   const today = startOfToday();
   const minimumDate = new Date(today.getFullYear() - (YEARS_TO_SHOW - 1), 0, 1);
@@ -54,7 +80,7 @@ export function DateOfBirthField({ value, onChange, disabled }: Props) {
   return <View>
     <Text style={styles.label} nativeID="onboarding-dob-label">Date of Birth</Text>
     <View style={styles.row}>
-      <Pressable accessibilityRole="button" accessibilityLabelledBy="onboarding-dob-label" accessibilityLabel={value ? `Date of Birth, ${format(value)}` : 'Date of Birth, not set'} accessibilityHint="Opens a date picker" disabled={disabled} onPress={openPicker} style={({ pressed }) => [styles.input, pressed && styles.pressed, disabled && styles.disabled]}>
+      <Pressable accessibilityRole="button" accessibilityLabelledBy="onboarding-dob-label" accessibilityLabel={value ? `Date of Birth, ${format(value)}` : 'Date of Birth, not set'} accessibilityHint="Opens a date picker" disabled={disabled} onPress={openPicker} style={({ pressed }) => [styles.input, pressed && styles.pressed, disabled && styles.disabled, error && styles.invalid]}>
         <Text style={value ? styles.value : styles.placeholder}>{value ? format(value) : 'Add your date of birth'}</Text>
       </Pressable>
       {value && !open ? <Pressable accessibilityRole="button" accessibilityLabel="Clear date of birth" disabled={disabled} hitSlop={8} onPress={() => onChange(null)} style={styles.clear}><Text style={styles.clearText}>Clear</Text></Pressable> : null}
@@ -88,7 +114,7 @@ export function DateOfBirthField({ value, onChange, disabled }: Props) {
       </View>
     </View> : null}
 
-    <Text style={styles.hint}>Optional.</Text>
+    {footer}
   </View>;
 }
 
@@ -105,6 +131,8 @@ const styles = StyleSheet.create({
   cancel: { color: colors.ink3, fontSize: 15, fontWeight: '700' },
   done: { color: colors.brand2, fontSize: 15, fontWeight: '800' },
   hint: { color: colors.ink3, fontSize: 12, lineHeight: 17, marginTop: 7, marginBottom: 12 },
+  error: { color: colors.pink2, fontSize: 12, lineHeight: 17, marginTop: 7, marginBottom: 12 },
+  invalid: { borderColor: colors.pink2 },
   pressed: { opacity: 0.84 },
   disabled: { opacity: 0.6 },
 });

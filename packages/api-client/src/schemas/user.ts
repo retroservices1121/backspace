@@ -11,6 +11,8 @@ const relatedRowSchema = z.object({}).loose();
  * Only uuid, username and name are required; anything else is optional and unknown keys pass through.
  * `avatar`, `private` and `state` are relations web includes in `User.Self.include`; each is null when
  * the row does not exist, and absent from responses that do not include it (e.g. POST /user).
+ * `hasDateOfBirth` is computed by GET /user/self: true once the caller's Private row holds a real date of
+ * birth (not the 1/1/1900 column default).
  */
 export const userSchema = z
   .object({
@@ -26,6 +28,7 @@ export const userSchema = z
     avatar: relatedRowSchema.nullable().optional(),
     private: relatedRowSchema.nullable().optional(),
     state: z.object({ onboarded: z.boolean().optional() }).loose().nullable().optional(),
+    hasDateOfBirth: z.boolean().optional(),
   })
   .loose();
 
@@ -34,7 +37,7 @@ export const selfResponseSchema = userSchema.nullable();
 
 export type User = z.infer<typeof userSchema>;
 
-/** True when the User row has an avatar Media row. Onboarding is not finished until it does. */
+/** True when the User row has an avatar Media row. */
 export function hasAvatar(user: User): boolean {
   return user.avatar !== null && user.avatar !== undefined;
 }

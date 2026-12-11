@@ -89,3 +89,14 @@ export async function deletePrivate(userId: bigint) {
   throw new Error('You should be cascading this delete from the user down');
   // return prisma.private.delete({ where: { userId } });
 }
+/**
+ * Whether a Private row holds a real date of birth. The dob columns default to
+ * 1900-01-01, which is what a row created without one (web onboarding allows
+ * skipping it) ends up with, so that value counts as "not provided".
+ * @param  priv private row, or null when the user has none
+ * @return true when a date of birth was saved
+ */
+export function hasDateOfBirth(priv: Pick<Private, 'dobYear' | 'dobMonth' | 'dobDay'> | null | undefined): boolean {
+  if (!priv) return false;
+  return !(priv.dobYear === 1900 && priv.dobMonth === 1 && priv.dobDay === 1);
+}

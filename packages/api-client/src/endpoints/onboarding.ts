@@ -1,7 +1,7 @@
 import type { ApiClient } from '../client';
 import { ApiError } from '../errors';
 import { MAX_AVATAR_BYTES, MEDIA_HOST } from '../schemas/media';
-import type { CreatePrivateBody, CreateUserBody, CreateUserStateBody, SimpleDate } from '../schemas/onboarding';
+import type { CreatePrivateBody, CreateUserBody, CreateUserStateBody, SimpleDate, UpdatePrivateBody, UpdateUserBody } from '../schemas/onboarding';
 import { selfResponseSchema, type User } from '../schemas/user';
 import { createAvatarMedia, createDefaultAvatarMedia, createUploadUrl } from './media';
 
@@ -15,15 +15,32 @@ export async function createUser(client: ApiClient, body: CreateUserBody): Promi
   return user;
 }
 
+/** The `/private` routes answer 200 `{ user: undefined }` (serialised as `{}`) when Prisma rejects the write. */
+function assertPrivateRow(response: unknown, message: string, code: string): void {
+  const row = typeof response === 'object' && response !== null ? (response as { user?: unknown }).user : undefined;
+  if (typeof row !== 'object' || row === null) throw new ApiError(500, message, code);
+}
+
 /**
- * POST /private: private details (first/last name, email, optional date of birth). The route answers
- * 200 `{ user: undefined }` (serialised as `{}`) when Prisma rejects the row, so a response without a
- * non-null `user` object is treated as a failure.
+ * POST /private: the caller's private details (first/last name, email, date of birth). A response
+ * without a non-null `user` object is treated as a failure.
  */
 export async function createPrivate(client: ApiClient, body: CreatePrivateBody): Promise<void> {
   const response: unknown = await client.request('/private', { method: 'POST', body });
-  const row = typeof response === 'object' && response !== null ? (response as { user?: unknown }).user : undefined;
-  if (typeof row !== 'object' || row === null) throw new ApiError(500, 'Your private details could not be saved.', 'private_not_created');
+  assertPrivateRow(response, 'Your private details could not be saved.', 'private_not_created');
+}
+
+/** PATCH /private: updates the caller's existing private row (e.g. adds a missing date of birth). */
+export async function updatePrivate(client: ApiClient, body: UpdatePrivateBody): Promise<void> {
+  const response: unknown = await client.request('/private', { method: 'PATCH', body });
+  assertPrivateRow(response, 'Your private details could not be saved.', 'private_not_updated');
+}
+
+/** PATCH /user: updates the caller's username and/or display name. A JSON `null` body means nothing was saved. */
+export async function updateUser(client: ApiClient, body: UpdateUserBody): Promise<User> {
+  const user = await client.request('/user', { method: 'PATCH', body, schema: selfResponseSchema });
+  if (!user) throw new ApiError(500, 'Your profile could not be saved. Try again.', 'user_not_updated');
+  return user;
 }
 
 /** POST /userstate: marks the user as onboarded. */
@@ -54,11 +71,13 @@ export interface OnboardingFollowUpInput {
   authId: string;
   /** UUID of the User row; also the avatar owner id. */
   uuid: string;
+  /** Required by the `profile` step (PATCH /user); ignored otherwise. */
+  username?: string;
   displayName: string;
   email?: string | null;
   /** Picked profile photo. Omitted or null → a random stock default avatar, like web. */
   avatar?: AvatarUpload | null;
-  /** Optional date of birth; omitted from POST /private when null, like web. */
+  /** Date of birth. Required by the `private` and `dateOfBirth` steps, which fail without it. */
   dateOfBirth?: SimpleDate | null;
 }
 
@@ -66,12 +85,24 @@ export interface CompleteOnboardingInput extends OnboardingFollowUpInput {
   username: string;
   /** Freshly generated v4 UUID for the new User row; also the avatar owner id. */
   uuid: string;
+  dateOfBirth: SimpleDate;
 }
 
-export type OnboardingFollowUp = 'media' | 'private' | 'userstate';
+/**
+ * A write that follows POST /user:
+ * - `media`: the avatar Media row.
+ * - `profile`: PATCH /user with username and display name (only for a User row missing either).
+ * - `private`: POST /private, the private row including the date of birth.
+ * - `dateOfBirth`: PATCH /private with the date of birth (the private row exists without one).
+ * - `userstate`: POST /userstate, the onboarded flag (best effort).
+ */
+export type OnboardingFollowUp = 'media' | 'profile' | 'private' | 'dateOfBirth' | 'userstate';
 
-/** Every write that follows POST /user, in the order they run. */
-export const ONBOARDING_FOLLOW_UPS: readonly OnboardingFollowUp[] = ['media', 'private', 'userstate'];
+/** Every write that can follow POST /user, in the order they run. A new account needs all but `profile` and `dateOfBirth`. */
+export const ONBOARDING_FOLLOW_UPS: readonly OnboardingFollowUp[] = ['media', 'profile', 'private', 'dateOfBirth', 'userstate'];
+
+/** The writes a freshly created User row needs. */
+const NEW_ACCOUNT_FOLLOW_UPS: readonly OnboardingFollowUp[] = ['media', 'private', 'userstate'];
 
 export interface OnboardingFollowUpResult {
   /**
@@ -118,18 +149,23 @@ async function attachAvatar(client: ApiClient, input: OnboardingFollowUpInput): 
   return { photoUploadFailed: Boolean(input.avatar) };
 }
 
+function requireDateOfBirth(input: OnboardingFollowUpInput): SimpleDate {
+  if (!input.dateOfBirth) throw new ApiError(400, 'Add your date of birth.', 'date_of_birth_required');
+  return input.dateOfBirth;
+}
+
 /**
- * Runs the writes that follow POST /user: all of them by default, or only those a previous attempt left
- * outstanding. The avatar Media row goes first and gates the rest: if neither the picked photo nor the
- * default avatar can be written, nothing else runs and the full remaining list is returned. After that,
- * POST /private and POST /userstate run in parallel and failures are reported, not thrown.
+ * Runs the writes that follow POST /user: those a new account needs by default, or only those a previous
+ * attempt left outstanding. The avatar Media row goes first and gates the rest: if neither the picked
+ * photo nor the default avatar can be written, nothing else runs and the full remaining list is returned.
+ * After that, the other writes run in parallel and failures are reported, not thrown.
  *
  * Never calls POST /user, so it is safe to retry once the User row exists.
  */
 export async function runOnboardingFollowUps(
   client: ApiClient,
   input: OnboardingFollowUpInput,
-  followUps: readonly OnboardingFollowUp[] = ONBOARDING_FOLLOW_UPS,
+  followUps: readonly OnboardingFollowUp[] = NEW_ACCOUNT_FOLLOW_UPS,
 ): Promise<OnboardingFollowUpResult> {
   const remaining = ONBOARDING_FOLLOW_UPS.filter((step) => followUps.includes(step));
   let photoUploadFailed = false;
@@ -143,28 +179,39 @@ export async function runOnboardingFollowUps(
 
   const connect = { connect: { authId: input.authId } };
   const { firstName, lastName } = splitDisplayName(input.displayName);
-  const dob = input.dateOfBirth;
-  const [privateResult, stateResult] = await Promise.allSettled([
-    remaining.includes('private')
-      ? createPrivate(client, {
-          user: connect,
-          firstName,
-          lastName,
-          ...(input.email ? { email: input.email } : {}),
-          ...(dob ? { dobYear: dob.year, dobMonth: dob.month, dobDay: dob.day } : {}),
-        })
-      : Promise.resolve(),
-    remaining.includes('userstate') ? createUserState(client, { user: connect, onboarded: true }) : Promise.resolve(),
-  ]);
-  const failedFollowUps: OnboardingFollowUp[] = [];
-  if (privateResult.status === 'rejected') failedFollowUps.push('private');
-  if (stateResult.status === 'rejected') failedFollowUps.push('userstate');
+  const writes: Record<Exclude<OnboardingFollowUp, 'media'>, () => Promise<unknown>> = {
+    profile: () => {
+      if (!input.username) throw new ApiError(400, 'Add a username.', 'username_required');
+      return updateUser(client, { username: input.username, name: input.displayName });
+    },
+    private: () => {
+      const dob = requireDateOfBirth(input);
+      return createPrivate(client, {
+        user: connect,
+        firstName,
+        lastName,
+        ...(input.email ? { email: input.email } : {}),
+        dobYear: dob.year,
+        dobMonth: dob.month,
+        dobDay: dob.day,
+      });
+    },
+    dateOfBirth: () => {
+      const dob = requireDateOfBirth(input);
+      return updatePrivate(client, { dobYear: dob.year, dobMonth: dob.month, dobDay: dob.day });
+    },
+    userstate: () => createUserState(client, { user: connect, onboarded: true }),
+  };
+  const steps = remaining.filter((step): step is Exclude<OnboardingFollowUp, 'media'> => step !== 'media');
+  const results = await Promise.allSettled(steps.map((step) => Promise.resolve().then(writes[step])));
+  const failedFollowUps = steps.filter((_, index) => results[index]?.status === 'rejected');
   return { photoUploadFailed, failedFollowUps };
 }
 
 /**
  * Mirrors the web onboarding submit (apps/web/src/hooks/useOnboarding.ts): POST /user, then the avatar
- * Media row, then POST /private and POST /userstate in parallel (see `runOnboardingFollowUps`).
+ * Media row, then POST /private (with the required date of birth) and POST /userstate in parallel (see
+ * `runOnboardingFollowUps`).
  *
  * Unlike web (which writes no Media row when an upload fails), a failed photo falls back to the stock
  * default avatar, and `photoUploadFailed` is set once that default row has been written.

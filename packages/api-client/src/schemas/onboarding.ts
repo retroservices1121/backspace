@@ -11,8 +11,9 @@ export interface CreateUserBody {
 }
 
 /**
- * Body of POST /api/private. `lastName` may be empty (the Prisma column has a default). The date of
- * birth is optional and sent only when picked, like web; the Prisma columns default to 1/1/1900.
+ * Body of POST /api/private. `lastName` may be empty (the Prisma column has a default). The route
+ * requires a session and always attaches the row to the caller; `user` is kept for web parity. Native
+ * onboarding always sends the date of birth.
  */
 export interface CreatePrivateBody {
   user: { connect: { authId: string } };
@@ -23,6 +24,23 @@ export interface CreatePrivateBody {
   /** 1–12. */
   dobMonth?: number;
   dobDay?: number;
+}
+
+/** Body of PATCH /api/private: only the keys sent are written, always to the caller's own row. */
+export interface UpdatePrivateBody {
+  firstName?: string;
+  lastName?: string;
+  phone?: string;
+  dobYear?: number;
+  /** 1–12. */
+  dobMonth?: number;
+  dobDay?: number;
+}
+
+/** Body of PATCH /api/user: only the keys sent are written, always to the caller's own row. */
+export interface UpdateUserBody {
+  username?: string;
+  name?: string;
 }
 
 /** A calendar date with a 1-based month, like web's `SimpleDate`. */

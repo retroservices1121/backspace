@@ -46,8 +46,8 @@ Signed-out people cannot open any tab. `AuthGateProvider` (`src/auth/auth-gate.t
 | --- | --- | --- |
 | `loading` | Session restoring, or `useMe` has not answered yet | `index` only (branded wordmark + spinner; the tabs never flash) |
 | `signed-out` | No session (including when sign-in is not configured) | `/sign-in` |
-| `needs-onboarding` | `useMe()` succeeded with JSON `null` (no User row), or with a User row whose `avatar` is null or absent | `/onboarding` |
-| `ready` | Signed in with a Backspace profile that has an avatar | `(tabs)` (Communities, Messages, Profile, and Markets/Portfolio when flagged) and `market/[id]` |
+| `needs-onboarding` | `useMe()` succeeded with JSON `null` (no User row), or with a User row missing any of avatar, username, display name or date of birth (`isOnboardingComplete()` in `src/lib/onboarding-core.ts`) | `/onboarding` |
+| `ready` | Signed in with a complete Backspace profile (avatar, username, display name and date of birth saved) | `(tabs)` (Communities, Messages, Profile, and Markets/Portfolio when flagged) and `market/[id]` |
 | `error` | `useMe()` failed with anything other than 401 | `index` only, with "Try again" and "Use a different account" (never the onboarding form) |
 | `expired` | `useMe()` returned 401 and clearing the session failed | `index` only, with "Sign in again" |
 
@@ -60,14 +60,14 @@ The root `Stack` wraps each group of routes in `Stack.Protected` keyed on that s
 
 ## Onboarding
 
-`src/app/onboarding.tsx` mirrors the web onboarding (`apps/web/src/pages/auth/onboarding.tsx`, `hooks/useOnboarding.ts`, `components/Auth/OnboardingForm.tsx`).
+`src/app/onboarding.tsx` is based on the web onboarding (`apps/web/src/pages/auth/onboarding.tsx`, `hooks/useOnboarding.ts`, `components/Auth/OnboardingForm.tsx`). Onboarding is required: the tabs stay unreachable until the avatar, username, display name and date of birth are all saved, and there is no way to skip a step.
 
 Form:
 
 - **Profile photo** (optional, `src/components/onboarding/avatar-picker.tsx`): picked from the photo library with `expo-image-picker` (square crop, no camera), previewed, and removable so the default avatar is still available. Files over 10 MB (web `MAX_BYTES`) are rejected.
 - **Username**: validated locally with `@backspace/usernames` (3–20 characters, starts with a letter, letters/numbers/single underscores, not on that package's reserved or trademark lists).
 - **Display name**: required, max 50.
-- **Date of Birth** (optional, `src/components/onboarding/date-of-birth-field.tsx`): the SDK 57 `@expo/ui/community/datetime-picker` drop-in (inline wheel on iOS, Material 3 dialog on Android; hidden on web). No future dates, earliest year 121 years back (web `DatePicker` shows 122 years). Like web, there is no minimum-age rule.
+- **Date of Birth** (required, `src/components/onboarding/date-of-birth-field.tsx`): the SDK 57 `@expo/ui/community/datetime-picker` drop-in (inline wheel on iOS, Material 3 dialog on Android; a `YYYY-MM-DD` text field on web). `validateDateOfBirth()` requires a real calendar date strictly before today and no more than 121 years back. There is no minimum-age rule.
 
 Submit (`completeOnboarding()` in `@backspace/api-client`, in this order):
 
@@ -77,13 +77,13 @@ Submit (`completeOnboarding()` in `@backspace/api-client`, in this order):
    - No photo: `POST /api/media` with `path: default/user/<1–16>.png` and `fileExtension: 'PNG'` (web `defaultAvatar()`), with no upload.
    - **Deliberate difference from web:** if any step of the photo upload fails, native writes the default avatar row instead and, once that write succeeds, shows "Photo not uploaded". Web writes no Media row in that case.
    - If no Media row could be written at all (photo and default both failed), nothing else runs and the screen stays on onboarding (step 5).
-3. `POST /api/private` (first token of the display name as `firstName`, the rest as `lastName`, email, and `dobYear`/`dobMonth`/`dobDay` only when a date was picked; the server defaults to 1/1/1900 otherwise) and `POST /api/userstate` (`onboarded: true`) in parallel.
+3. `POST /api/private` (first token of the display name as `firstName`, the rest as `lastName`, email, and `dobYear`/`dobMonth`/`dobDay`) and `POST /api/userstate` (`onboarded: true`) in parallel. `/api/private` requires the session and only ever reads or writes the caller's own row.
    `createPrivate()` rejects unless the response has a non-null `user`: the route answers `200 {}` when Prisma rejects the row, and that counts as a failure (step 5).
-4. Only once a Media row exists and `/private` succeeded does it refetch `['me']` (never seeded with the `POST /api/user` payload, which has no avatar) and, once the refetched profile has an avatar, replace to Communities. The auth gate leaves onboarding only when `['me']` has an avatar. If the refetch fails, the screen stays with nothing outstanding and "Try again" reloads it. A failed `/userstate` alone is best effort.
-5. Retry: if the Media row or `/private` failed after `POST /api/user` succeeded, the screen keeps the created user, shows the failure inline, locks the username and display name, and turns the button into "Try again", which calls `runOnboardingFollowUps()` with only the outstanding writes (media first). `POST /api/user` is never repeated. When only `/private` is outstanding, "Continue without saving these details" leaves without it.
-6. Resume: if the app restarts, or the person signs out and back into the same account, before the Media row exists, `/user/self` returns their User row with no `avatar`, so the gate sends them back to onboarding. The screen prefills and locks the username and display name from that row, reuses its `uuid` (and the session's `authId`), and the button ("Finish setup") runs only `runOnboardingFollowUps()`: media, plus `/private` if the row has no `private` and `/userstate` if `state.onboarded` is not set.
+4. Only once a Media row exists and `/private` succeeded does it refetch `['me']` (never seeded with the `POST /api/user` payload) and, once the refetched profile is complete, replace to Communities. `GET /api/user/self` returns `hasDateOfBirth` (true once the private row holds a date other than the 1/1/1900 column default); the auth gate leaves onboarding only when `['me']` is complete. If the refetched profile is still incomplete, its missing writes become outstanding again; if the refetch fails, the screen stays with nothing outstanding and "Try again" reloads it. A failed `/userstate` alone is best effort.
+5. Retry: if any required write failed after `POST /api/user` succeeded, the screen keeps the created user, shows the failure inline, locks what is already saved, and turns the button into "Try again", which calls `runOnboardingFollowUps()` with only the outstanding writes (media first). `POST /api/user` is never repeated, and the person cannot leave until every required write succeeds.
+6. Resume: if the app restarts, or the person signs out and back into the same account, before every required write succeeded, `/user/self` returns an incomplete User row, so the gate sends them back to onboarding. `onboardingStepsFor()` lists the missing writes: `media` (no avatar), `profile` (blank username or display name: `PATCH /api/user`, with those fields editable and prefilled), `private` (no private row: `POST /api/private`) or `dateOfBirth` (private row without a date of birth: `PATCH /api/private`), and `userstate` (no onboarded flag). Saved details are locked, the row's `uuid` (and the session's `authId`) are reused, and the button ("Finish setup") runs only `runOnboardingFollowUps()` with those writes.
 
-The server decides whether a profile can be created. If `POST /api/user` fails, the server's `message` is shown inline as-is; the client does not special-case error codes. "Use a different account" signs out and returns to sign-in.
+The server decides whether a profile can be created. If `POST /api/user` fails, the server's `message` is shown inline, except that a `403` shows "We can't finish setting up this account yet. Please contact support at backspace.to." and a `409` shows "That username isn't available. Try another." (`createProfileErrorMessage()`). "Use a different account" signs out and returns to sign-in.
 
 Known gaps compared with web:
 
@@ -108,9 +108,9 @@ All Gate and market UI lives in `src/features/markets/` (screens, cards, chart, 
 ## Workspace packages
 
 - **`packages/shared` (`@backspace/shared`)**: brand colour, radius and spacing tokens, matching the "new design tokens" in `apps/web/tailwind.config.js`. It is source-only TypeScript and stays TS 4.6 compatible so `apps/web` can use it. `src/constants/theme.ts` re-exports it.
-- **`packages/api-client` (`@backspace/api-client`)**: `createApiClient({ baseUrl, getToken, fetch })` with `request<T>(path, { method, body, schema, auth, headers })`, zod response schemas, and endpoints such as `getSelf` and the onboarding helpers (`completeOnboarding`, `createUser`, `createPrivate`, `createUserState`) and avatar media helpers (`createUploadUrl`, `createAvatarMedia`, `createDefaultAvatarMedia`, `MAX_AVATAR_BYTES`). It throws `ApiError(status, message, code?)` (`401` → `unauthorized`) and never logs tokens or bodies. It has no React or Expo imports.
+- **`packages/api-client` (`@backspace/api-client`)**: `createApiClient({ baseUrl, getToken, fetch })` with `request<T>(path, { method, body, schema, auth, headers })`, zod response schemas, and endpoints such as `getSelf` and the onboarding helpers (`completeOnboarding`, `runOnboardingFollowUps`, `createUser`, `updateUser`, `createPrivate`, `updatePrivate`, `createUserState`) and avatar media helpers (`createUploadUrl`, `createAvatarMedia`, `createDefaultAvatarMedia`, `MAX_AVATAR_BYTES`). It throws `ApiError(status, message, code?)` (`401` → `unauthorized`) and never logs tokens or bodies. It has no React or Expo imports.
 
-In the app, `src/lib/api/client.ts` builds the singleton client from `EXPO_PUBLIC_BACKSPACE_API_URL` (default `https://backspace.to/api`) and `expo/fetch`. `ApiSessionBridge` supplies the session's access token. Query keys are in `src/lib/api/query-keys.ts`. `useMe()` (`src/hooks/use-me.ts`) loads the signed-in user under the key `['me']`. `null` means the person is signed in but has not created a Backspace profile yet; that, or a profile with no `avatar`, makes the auth gate route them to onboarding. Username rules come from the `@backspace/usernames` workspace package.
+In the app, `src/lib/api/client.ts` builds the singleton client from `EXPO_PUBLIC_BACKSPACE_API_URL` (default `https://backspace.to/api`) and `expo/fetch`. `ApiSessionBridge` supplies the session's access token. Query keys are in `src/lib/api/query-keys.ts`. `useMe()` (`src/hooks/use-me.ts`) loads the signed-in user under the key `['me']`. `null` means the person is signed in but has not created a Backspace profile yet; that, or an incomplete profile (see `isOnboardingComplete()`), makes the auth gate route them to onboarding. Username rules come from the `@backspace/usernames` workspace package.
 
 Metro resolves both packages through the pnpm workspace with the default Expo SDK 57 monorepo support. `metro.config.js` keeps a small custom `resolveRequest` for `isows`, `zustand` and `jose`. It also adds the markets flag to Metro's `cacheVersion`, because Metro's transform cache does not otherwise notice `EXPO_PUBLIC_*` changes and would reuse modules built with the old flag value. If you add another build-time flag, add it there too.
 

@@ -3,7 +3,7 @@
 // Proprietary and confidential
 // Author(s): See Git History
 
-import { User } from '@prisma/client';
+import { hasDateOfBirth } from '@src/api2/private';
 import { getMyUser } from '@src/api2/user';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
 
@@ -14,10 +14,11 @@ handler
   .get(async (req, res) => {
     //AuthId is guaranteed based on middleware
     const myAuthId = req.authId;
-    let user : User | null = null;
     //Only allow fetching the requesting user's data
-    user = await getMyUser({ authId: myAuthId });
-    res.status(200).json(user);
+    const user = await getMyUser({ authId: myAuthId });
+    // `hasDateOfBirth` lets clients (the native onboarding gate) tell whether
+    // onboarding is finished without interpreting the dob column defaults.
+    res.status(200).json(user ? { ...user, hasDateOfBirth: hasDateOfBirth(user.private) } : null);
   });
 
 export default handler;

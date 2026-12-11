@@ -1,5 +1,5 @@
 {
-  // Test build: compiles only the pure Gate client (no Expo / React Native
+  // Test build: compiles only the pure Gate client and onboarding rules (no Expo / React Native
   // imports) to CommonJS so `node --test` runs on Node >=18 without extra
   // dependencies. Output lives under dist/ (gitignored).
   "compilerOptions": {
@@ -12,5 +12,5 @@
     "rootDir": "src",
     "outDir": "dist/test-build"
   },
-  "files": ["src/lib/gate-core.ts"]
+  "files": ["src/lib/gate-core.ts", "src/lib/onboarding-core.ts"]
 }
