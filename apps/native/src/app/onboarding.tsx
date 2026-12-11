@@ -17,7 +17,7 @@ import { useMe } from '@/hooks/use-me';
 import { apiClient } from '@/lib/api/client';
 import { queryKeys } from '@/lib/api/query-keys';
 import { toAvatarUpload } from '@/lib/media/avatar-upload';
-import { createFailureMayHaveCommitted, createProfileErrorMessage, isOnboardingComplete, onboardingStepsFor, planOnboardingRetry, validateDateOfBirth } from '@/lib/onboarding-core';
+import { createFailureMayHaveCommitted, createProfileErrorMessage, isOnboardingComplete, onboardingStepsFor, planAfterCreateFailure, planOnboardingRetry, validateDateOfBirth } from '@/lib/onboarding-core';
 
 const DISPLAY_NAME_MAX_LENGTH = 50;
 
@@ -39,6 +39,9 @@ function followUpFailureMessage(user: User, failed: readonly OnboardingFollowUp[
 
 /** Shown when GET /user/self could not be reloaded, so it is unknown which writes already committed. */
 const RELOAD_ERROR = 'We couldn’t check which of your details were saved. Check your connection and try again.';
+
+/** Shown while it is unknown whether POST /user created the profile (it failed ambiguously and the reload failed too). */
+const CREATE_UNRESOLVED_ERROR = 'We couldn’t confirm whether your profile was created. Check your connection and try again.';
 
 /** Shows a one-button notice and resolves once it is dismissed (immediately on web, where Alert is a no-op). */
 function notice(title: string, message: string): Promise<void> {
@@ -70,6 +73,11 @@ export default function OnboardingScreen() {
   const [leaving, setLeaving] = useState(false);
   /** Set once POST /user has succeeded here but required follow-ups are outstanding. */
   const [pending, setPending] = useState<PendingProfile | null>(null);
+  /**
+   * POST /user failed in a way that may have committed and the profile could not be reloaded to check.
+   * Every submit reloads GET /user/self first anyway; this keeps the copy honest until a reload resolves it.
+   */
+  const [createUnresolved, setCreateUnresolved] = useState(false);
   /** A User row that already exists but is incomplete: resume it instead of creating another one. */
   const resumed = useMemo<PendingProfile | null>(() => {
     const existing = me.data;
@@ -128,12 +136,18 @@ export default function OnboardingScreen() {
     if (missing && self) setSubmitError(followUpFailureMessage(self, missing, Boolean(photo)));
   }
 
-  /** Reloads the profile, then runs only the writes it still lacks (never POST /user). */
-  async function resume(known: PendingProfile, extras: Pick<OnboardingFollowUpInput, 'username' | 'avatar' | 'dateOfBirth'>) {
-    const steps = adopt(await reloadSelf(), known);
+  /**
+   * Finishes an existing User row from a freshly reloaded `self`: runs only the writes it still lacks
+   * (never POST /user), or leaves onboarding when nothing required is missing.
+   */
+  async function finish(self: User, form: { handle: string; name: string; avatar: OnboardingFollowUpInput['avatar']; dateOfBirth: SimpleDate | null }) {
+    if (!session.user) return;
+    const needsProfile = onboardingStepsFor(self).includes('profile');
+    const base = { authId: session.user.id, uuid: self.uuid, displayName: needsProfile ? form.name : self.name, email: session.user.email };
+    const steps = adopt(self, { user: self, base, followUps: onboardingStepsFor(self) });
     if (!steps) return;
-    const result = await runOnboardingFollowUps(apiClient, { ...known.base, ...extras }, steps);
-    await settle({ ...known, followUps: steps }, result);
+    const result = await runOnboardingFollowUps(apiClient, { ...base, username: needsProfile ? form.handle : self.username, avatar: form.avatar, dateOfBirth: form.dateOfBirth }, steps);
+    await settle({ user: self, base, followUps: steps }, result);
   }
 
   async function submit() {
@@ -147,15 +161,20 @@ export default function OnboardingScreen() {
     if (handleProblem || nameProblem || dobProblem || !session.user) return;
     const avatar = photo ? toAvatarUpload(photo) : null;
 
+    const form = { handle, name, avatar, dateOfBirth };
+
     setSubmitting(true);
     try {
-      if (active) {
-        // The User row already exists (created here, or by an earlier attempt): never repeat POST /user
-        // (the username is taken). Reload it and run only the writes it still lacks, media first.
-        const base = { ...active.base, displayName: profilePending ? name : active.base.displayName };
-        await resume({ ...active, base }, { username: profilePending ? handle : active.user.username, avatar, dateOfBirth });
-        return;
-      }
+      // Every attempt starts from the server's state: an earlier attempt (here, or before the app
+      // restarted) may have created the User row even though its response was lost. POST /user is only
+      // sent once a successful reload shows there is no row.
+      const self = await reloadSelf();
+      const plan = planOnboardingRetry(self);
+      if (plan.action === 'reload') { setSubmitError(createUnresolved ? CREATE_UNRESOLVED_ERROR : RELOAD_ERROR); return; }
+      setCreateUnresolved(false);
+      if (self) { await finish(self, form); return; }
+
+      setPending(null);
       if (!dateOfBirth) return; // Validated above.
       // POST /user, then the avatar Media row (picked photo, or a default one), then private details with
       // the date of birth and the onboarded flag (see completeOnboarding).
@@ -165,14 +184,13 @@ export default function OnboardingScreen() {
         created = await completeOnboarding(apiClient, { ...base, username: handle, avatar, dateOfBirth });
       } catch (error) {
         // POST /user may have created the row even though it failed here (lost response, 5xx, or a 409 for
-        // this account's own row): if the reload finds it, carry on with the writes it lacks.
-        const self = createFailureMayHaveCommitted(error) ? await reloadSelf() : undefined;
-        if (self) {
-          await resume({ user: self, base: { ...base, uuid: self.uuid, displayName: self.name || name }, followUps: onboardingStepsFor(self) }, { username: self.username || handle, avatar, dateOfBirth });
-          return;
-        }
+        // this account's own row): reload, and carry on with the writes it lacks if it exists.
+        const reloaded = createFailureMayHaveCommitted(error) ? await reloadSelf() : undefined;
+        const outcome = planAfterCreateFailure(error, reloaded);
+        if (outcome.action === 'reload') { setCreateUnresolved(true); setSubmitError(CREATE_UNRESOLVED_ERROR); return; }
         // POST /user refusals (403 access, 409 held handle) get neutral copy; see createProfileErrorMessage.
-        setSubmitError(createProfileErrorMessage(error));
+        if (outcome.action === 'failed' || !reloaded) { setSubmitError(createProfileErrorMessage(error)); return; }
+        await finish(reloaded, form);
         return;
       }
       const { user, ...result } = created;
@@ -210,7 +228,7 @@ export default function OnboardingScreen() {
 
       <DateOfBirthField disabled={busy || !dobPending} error={dobError} locked={!dobPending} onChange={(value) => { setDateOfBirth(value); setDobError(null); }} value={dateOfBirth} />
 
-      <Pressable accessibilityRole="button" disabled={busy} onPress={submit} style={({ pressed }) => [styles.button, pressed && styles.pressed, busy && styles.disabled]}>{submitting ? <ActivityIndicator color={colors.ink} /> : <Text style={styles.buttonText}>{pending ? 'Try again' : resumed ? 'Finish setup' : 'Create profile'}</Text>}</Pressable>
+      <Pressable accessibilityRole="button" disabled={busy} onPress={submit} style={({ pressed }) => [styles.button, pressed && styles.pressed, busy && styles.disabled]}>{submitting ? <ActivityIndicator color={colors.ink} /> : <Text style={styles.buttonText}>{pending || createUnresolved ? 'Try again' : resumed ? 'Finish setup' : 'Create profile'}</Text>}</Pressable>
       {submitError ? <Text style={styles.error} accessibilityRole="alert">{submitError}</Text> : null}
 
       <View style={styles.escape}>

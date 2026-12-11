@@ -12,7 +12,9 @@ const {
   createProfileErrorMessage,
   hasRequiredStep,
   isOnboardingComplete,
+  latestDateOfBirth,
   onboardingStepsFor,
+  planAfterCreateFailure,
   planOnboardingRetry,
   validateDateOfBirth,
 } = require('../dist/test-build/lib/onboarding-core.js');
@@ -70,7 +72,9 @@ test('date of birth is required and must be a real past date', () => {
   const now = new Date(2026, 11, 11, 15, 0, 0);
   assert.equal(validateDateOfBirth(null, now), 'Add your date of birth.');
   assert.equal(validateDateOfBirth({ year: 1990, month: 5, day: 17 }, now), null);
-  assert.equal(validateDateOfBirth({ year: 2026, month: 12, day: 10 }, now), null);
+  assert.equal(validateDateOfBirth({ year: 2026, month: 12, day: 9 }, now), null);
+  // Today and yesterday (local) are refused: in some timezone they are not before the UTC date.
+  assert.match(validateDateOfBirth({ year: 2026, month: 12, day: 10 }, now), /past/);
   assert.match(validateDateOfBirth({ year: 2026, month: 12, day: 11 }, now), /past/);
   assert.match(validateDateOfBirth({ year: 2030, month: 1, day: 1 }, now), /past/);
   assert.match(validateDateOfBirth({ year: 1990, month: 2, day: 31 }, now), /valid/);
@@ -120,4 +124,49 @@ test('a failed POST /user is reloaded before retrying unless the server definite
   assert.equal(createFailureMayHaveCommitted(new Error('timeout')), true);
   assert.equal(createFailureMayHaveCommitted(Object.assign(new Error('refused'), { status: 403 })), false);
   assert.equal(createFailureMayHaveCommitted(Object.assign(new Error('Bad username'), { status: 400 })), false);
+});
+
+test('the latest date of birth offered is before the current UTC date in every timezone', () => {
+  assert.deepEqual(latestDateOfBirth(new Date(2026, 11, 11, 23, 59)), new Date(2026, 11, 9));
+  assert.deepEqual(latestDateOfBirth(new Date(2027, 0, 1, 0, 1)), new Date(2026, 11, 30));
+  const utc = Date.UTC(2026, 11, 11, 23, 59);
+  for (const offsetHours of [-12, -5, 0, 5.5, 14]) {
+    const local = new Date(utc + offsetHours * 3600e3);
+    const latest = latestDateOfBirth(new Date(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate()));
+    assert.ok(Date.UTC(latest.getFullYear(), latest.getMonth(), latest.getDate()) < Date.UTC(2026, 11, 11), `UTC${offsetHours}`);
+  }
+  // The server's 1900 floor and its 1900-01-01 "not provided" default are refused too.
+  assert.match(validateDateOfBirth({ year: 1900, month: 1, day: 1 }, new Date(2010, 0, 1)), /valid/);
+  assert.match(validateDateOfBirth({ year: 1899, month: 12, day: 31 }, new Date(2010, 0, 1)), /valid/);
+  assert.equal(validateDateOfBirth({ year: 1900, month: 1, day: 2 }, new Date(2010, 0, 1)), null);
+});
+
+test('an ambiguous POST /user failure with a failed reload stays unresolved, never "create"', () => {
+  const lost = Object.assign(new Error('Network request failed.'), { status: 0 });
+  assert.deepEqual(planAfterCreateFailure(lost, undefined), { action: 'reload' });
+  // The next attempt reloads first; while that fails it still writes nothing.
+  assert.deepEqual(planOnboardingRetry(undefined), { action: 'reload' });
+  // Once a reload succeeds the server decides: no row means POST /user is safe again...
+  assert.deepEqual(planOnboardingRetry(null), { action: 'create' });
+  // ...and a row means only its missing writes run.
+  const created = { username: 'ada', name: 'Ada', avatar: null, private: null, state: null };
+  assert.deepEqual(planOnboardingRetry(created), { action: 'write', steps: ['media', 'private', 'userstate'] });
+});
+
+test('a 409 or lost response from POST /user resumes the row the reload finds', () => {
+  const conflict = Object.assign(new Error('exists'), { status: 409 });
+  const lost = Object.assign(new Error('Bad gateway'), { status: 502 });
+  const created = { username: 'ada', name: 'Ada', avatar: null, private: null, state: null };
+  assert.deepEqual(planAfterCreateFailure(conflict, created), { action: 'write', steps: ['media', 'private', 'userstate'] });
+  assert.deepEqual(planAfterCreateFailure(lost, COMPLETE), { action: 'done' });
+  // A 409 for a handle held by someone else: the reload shows no row of ours.
+  assert.deepEqual(planAfterCreateFailure(conflict, null), { action: 'failed' });
+  assert.deepEqual(planAfterCreateFailure(conflict, undefined), { action: 'reload' });
+});
+
+test('a definite POST /user refusal is reported without resuming', () => {
+  const refused = Object.assign(new Error('refused'), { status: 403 });
+  const invalid = Object.assign(new Error('Bad username'), { status: 400 });
+  assert.deepEqual(planAfterCreateFailure(refused, undefined), { action: 'failed' });
+  assert.deepEqual(planAfterCreateFailure(invalid, undefined), { action: 'failed' });
 });

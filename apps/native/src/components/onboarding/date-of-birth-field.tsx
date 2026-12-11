@@ -3,6 +3,7 @@ import { DateTimePicker } from '@expo/ui/community/datetime-picker';
 import { useState } from 'react';
 import { Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { colors } from '@/constants/theme';
+import { latestDateOfBirth } from '@/lib/onboarding-core';
 
 /** Web's DatePicker offers the current year and the 121 before it (YEARS_TO_SHOW = 122). */
 const YEARS_TO_SHOW = 122;
@@ -16,9 +17,10 @@ function toDate(value: SimpleDate): Date {
   return new Date(value.year, value.month - 1, value.day);
 }
 
-/** Local calendar day of `date` with a 1-based month. Future days are clamped to today. */
+/** Local calendar day of `date` with a 1-based month. Later days are clamped to `latestDateOfBirth`. */
 function toSimpleDate(date: Date): SimpleDate {
-  const day = date > startOfToday() ? startOfToday() : date;
+  const latest = latestDateOfBirth();
+  const day = date > latest ? latest : date;
   return { year: day.getFullYear(), month: day.getMonth() + 1, day: day.getDate() };
 }
 
@@ -70,6 +72,8 @@ export function DateOfBirthField({ value, onChange, disabled, error, locked }: P
   }
 
   const today = startOfToday();
+  // Never today or yesterday: the server rejects dates that are not before the current UTC date.
+  const latest = latestDateOfBirth();
   const minimumDate = new Date(today.getFullYear() - (YEARS_TO_SHOW - 1), 0, 1);
   // Neutral starting point for the wheel when nothing is picked yet; not an age rule.
   const initial = value ? toDate(value) : new Date(today.getFullYear() - 20, 0, 1);
@@ -88,7 +92,7 @@ export function DateOfBirthField({ value, onChange, disabled, error, locked }: P
 
     {open && Platform.OS === 'android' ? <DateTimePicker
       accentColor={colors.brand}
-      maximumDate={today}
+      maximumDate={latest}
       minimumDate={minimumDate}
       mode="date"
       onDismiss={() => setOpen(false)}
@@ -101,7 +105,7 @@ export function DateOfBirthField({ value, onChange, disabled, error, locked }: P
       <DateTimePicker
         accentColor={colors.brand2}
         display="spinner"
-        maximumDate={today}
+        maximumDate={latest}
         minimumDate={minimumDate}
         mode="date"
         onValueChange={(_event, date) => setDraft(date)}

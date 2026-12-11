@@ -61,11 +61,14 @@ type Props = {
   label?: string;
   value?: SimpleDate;
   onChange: (date: SimpleDate) => void;
+  /** Latest selectable date; later years, months and days are not offered. */
+  latest?: SimpleDate;
 };
 
 const DatePicker: React.FC<Props> = ({
   value,
   onChange,
+  latest,
 }) => {
   const theme = useTheme();
   const [year, setYear] = useState(value?.year);
@@ -74,10 +77,24 @@ const DatePicker: React.FC<Props> = ({
 
   // Years needs to be computed once, so useRef is used since i never gets
   // recalculated and doesn't have the same overhead as useMemo and useState
-  const { current: yearOptions } = useRef(getYears(year));
+  const { current: yearOptions } = useRef(getYears(latest?.year ?? year));
+
+  const inLatestYear = Boolean(latest && year === latest.year);
+  const monthOptions = useMemo(
+    () => (latest && inLatestYear ? MONTHS_OPTIONS.slice(0, latest.month) : MONTHS_OPTIONS),
+    [latest, inLatestYear],
+  );
 
   // useMemo is a really cool thing, here ya go Dylan https://reactjs.org/docs/hooks-reference.html#usememo
-  const dayOptions = useMemo(() => getDays(month || 1, year || THIS_YEAR), [month, year]);
+  const dayOptions = useMemo(() => {
+    const days = getDays(month || 1, year || THIS_YEAR);
+    return latest && inLatestYear && month === latest.month ? days.slice(0, latest.day) : days;
+  }, [month, year, latest, inLatestYear]);
+
+  // Picking the latest year can put an already chosen month past `latest`.
+  useEffect(() => {
+    if (month && month > monthOptions.length) setMonth(monthOptions.length);
+  }, [monthOptions]);
 
   // The day needs to be a controlled field in case the user picks a day
   // that would then become out of range when a different year is picked.
@@ -157,8 +174,8 @@ const DatePicker: React.FC<Props> = ({
   return (
     <div className="grid sm:grid-cols-3 sm:gap-12 ">
       <Select<Option>
-        options={MONTHS_OPTIONS}
-        value={month && MONTHS_OPTIONS[month - 1] || undefined}
+        options={monthOptions}
+        value={month && monthOptions[month - 1] || undefined}
         onChange={(newValue) => setMonth(newValue?.value || 1)}
         styles={customStyles}
         placeholder='Month'
@@ -188,6 +205,7 @@ const DatePicker: React.FC<Props> = ({
 
 export const FormDatePicker:Input<SimpleDate, Props> = ({
   label,
+  latest,
   field: { name, value },
   form: { setFieldValue },
 }) => {
@@ -195,7 +213,7 @@ export const FormDatePicker:Input<SimpleDate, Props> = ({
     <>
       <label htmlFor={name}>{label}</label>
       <div id={name}>
-        <DatePicker value={value} onChange={date => setFieldValue(name, date)} />
+        <DatePicker value={value} latest={latest} onChange={date => setFieldValue(name, date)} />
       </div>
     </>
   );

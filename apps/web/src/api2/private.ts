@@ -4,6 +4,7 @@
 // Author(s): See Git History
 
 import { Prisma, Private } from '@prisma/client';
+import { DateOfBirth, isValidDateOfBirth } from '@src/lib/dateOfBirth';
 import memoize from 'utils/memo';
 
 import prisma from './prisma';
@@ -89,29 +90,6 @@ export async function deletePrivate(userId: bigint) {
   throw new Error('You should be cascading this delete from the user down');
   // return prisma.private.delete({ where: { userId } });
 }
-/** Oldest accepted birth year. */
-export const DOB_MIN_YEAR = 1900;
-
-/** A calendar date with a 1-based month, as stored in the Private dob columns. */
-export type DateOfBirth = { year: number; month: number; day: number };
-
-/**
- * Whether `dob` is a complete, real date of birth: integer parts forming an actual calendar date (no
- * 30 February), year >= DOB_MIN_YEAR, not after today, and not 1900-01-01 (the dob column defaults, which
- * a row created without a date of birth holds). "Today" is the UTC date: a client west or east of UTC
- * that only accepts dates before its own local today never picks anything later than that.
- * Shared by the /api/private writes and the `hasDateOfBirth` flag on /api/user/self.
- */
-export function isValidDateOfBirth(dob: Partial<DateOfBirth>, now: Date = new Date()): boolean {
-  if (![dob.year, dob.month, dob.day].every(Number.isInteger)) return false;
-  const { year, month, day } = dob as DateOfBirth;
-  if (year < DOB_MIN_YEAR || (year === DOB_MIN_YEAR && month === 1 && day === 1)) return false;
-  const date = new Date(Date.UTC(year, month - 1, day));
-  // Date.UTC rolls 31 February, month 13 and the like over into a different date.
-  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return false;
-  return date.getTime() <= Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
-}
-
 /**
  * Reads the date-of-birth fields of an /api/private request body.
  * @return null when none were sent, 'invalid' when only some were sent or they do not form a valid date

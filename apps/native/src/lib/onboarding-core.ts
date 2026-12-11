@@ -27,6 +27,21 @@ export const REQUIRED_STEPS: readonly OnboardingStep[] = ['media', 'profile', 'p
 /** Oldest accepted birth year, counted back from the current year (the picker shows the same range). */
 export const DATE_OF_BIRTH_MAX_AGE_YEARS = 121;
 
+/** Oldest birth year the server accepts (apps/web/src/lib/dateOfBirth.ts DOB_MIN_YEAR). */
+export const DATE_OF_BIRTH_MIN_YEAR = 1900;
+
+/** Days kept between local today and the latest date of birth offered (see `latestDateOfBirth`). */
+export const DATE_OF_BIRTH_MARGIN_DAYS = 2;
+
+/**
+ * The latest date of birth the app offers or sends: the day before local yesterday. The server requires a
+ * date strictly before the current UTC date, and a local date is at most one day ahead of UTC, so this is
+ * accepted in every timezone (same rule as web `latestClientDateOfBirth`).
+ */
+export function latestDateOfBirth(now: Date = new Date()): Date {
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate() - DATE_OF_BIRTH_MARGIN_DAYS);
+}
+
 function present(value: unknown): boolean {
   return value !== null && value !== undefined;
 }
@@ -94,8 +109,24 @@ export function createFailureMayHaveCommitted(error: unknown): boolean {
 }
 
 /**
- * Validates a required date of birth: a real calendar date, strictly before today (local time), and no
- * more than `DATE_OF_BIRTH_MAX_AGE_YEARS` years back. Returns an error message, or null when valid.
+ * What to do after POST /user failed, given `reloaded` (GET /user/self after the failure: `undefined` when
+ * it could not be loaded or was not attempted, `null` when the caller has no User row):
+ * - `failed`: the server definitely refused it, or the reload shows no row; show the error.
+ * - `reload`: it may have committed and the reload failed. Creation is unresolved: the next attempt must
+ *   reload first and may only POST /user again once a reload shows no row.
+ * - `done` / `write`: the row exists (lost response, or a 409 for this account's own row); finish it.
+ */
+export function planAfterCreateFailure(error: unknown, reloaded: OnboardingProfile | null | undefined): Exclude<OnboardingRetryPlan, { action: 'create' }> | { action: 'failed' } {
+  if (!createFailureMayHaveCommitted(error)) return { action: 'failed' };
+  const plan = planOnboardingRetry(reloaded);
+  return plan.action === 'create' ? { action: 'failed' } : plan;
+}
+
+/**
+ * Validates a required date of birth: a real calendar date, no later than `latestDateOfBirth` (so never
+ * today or yesterday local), in or after `DATE_OF_BIRTH_MIN_YEAR` but not 1900-01-01 (the server treats
+ * that column default as "not provided"), and no more than `DATE_OF_BIRTH_MAX_AGE_YEARS` years back.
+ * Returns an error message, or null when valid.
  */
 export function validateDateOfBirth(value: CalendarDate | null | undefined, now: Date = new Date()): string | null {
   if (!value) return 'Add your date of birth.';
@@ -104,8 +135,8 @@ export function validateDateOfBirth(value: CalendarDate | null | undefined, now:
   const date = new Date(year, month - 1, day);
   // Rejects 31 February, month 13 and the like, which Date silently rolls over.
   if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) return 'Enter a valid date of birth.';
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  if (date >= today) return 'Your date of birth must be in the past.';
+  if (date > latestDateOfBirth(now)) return 'Your date of birth must be in the past.';
+  if (year < DATE_OF_BIRTH_MIN_YEAR || (year === DATE_OF_BIRTH_MIN_YEAR && month === 1 && day === 1)) return 'Enter a valid date of birth.';
   if (year < now.getFullYear() - DATE_OF_BIRTH_MAX_AGE_YEARS) return 'Enter a valid date of birth.';
   return null;
 }
