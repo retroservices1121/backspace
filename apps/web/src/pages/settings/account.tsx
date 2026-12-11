@@ -12,6 +12,7 @@ import settingsLayout from '@src/layouts/settingsLayout';
 import axios from '@src/lib/axios';
 import { dateOfBirthError } from '@src/lib/dateOfBirth';
 import { mediaStorage } from '@src/lib/media';
+import { logErrorSafely } from '@src/lib/safeErrorLog';
 import { CreateMediaBody } from '@src/types/requests/media';
 import { getFileExtension } from '@src/utils/common_utils';
 
@@ -63,7 +64,7 @@ const Account: ReactLayoutComponentType = () => {
         const { data } = await axios().patch('/private', privateUpdate);
         if (typeof data?.user !== 'object' || data.user === null) throw new Error('No saved row');
       } catch (error) {
-        console.error(error);
+        logErrorSafely('Saving private details failed', error);
         toast.error(`Your private details were not saved: ${serverMessage(error) ?? 'try again.'}`);
         return;
       }
@@ -97,7 +98,7 @@ const Account: ReactLayoutComponentType = () => {
       await Promise.all(requests);
       toast.info('Saved');
     } catch (error) {
-      console.error(error);
+      logErrorSafely('Saving account changes failed', error);
       toast.error(hasPrivateUpdate
         ? `Private details saved, but other changes failed: ${serverMessage(error) ?? 'try again.'}`
         : 'Error saving changes.');

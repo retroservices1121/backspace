@@ -13,6 +13,7 @@ import { toast } from 'react-toastify';
 import { MediaUse, Prisma, StorageLocation } from '@prisma/client';
 import axios from '@src/lib/axios';
 import logEvent, { EventMessages } from '@src/lib/events';
+import { logErrorSafely } from '@src/lib/safeErrorLog';
 import { getFileExtension } from '@src/utils/common_utils';
 import { MAX_BYTES, MAX_POST_BYTES } from '@src/utils/constants';
 
@@ -110,7 +111,7 @@ export const mediaStorage = (type: MediaUse) => {
 
       return { ok: true, path: r2Path };
     } catch (e) {
-      console.error(e);
+      logErrorSafely('Media upload failed', e);
       toast.error('Media failed to upload');
       return { ok: false, path: '' };
     }

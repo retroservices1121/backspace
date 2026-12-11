@@ -21,8 +21,11 @@ export interface CalendarDate {
   day: number;
 }
 
-/** Steps whose failure keeps the person on onboarding. `userstate` (the onboarded flag) is best effort. */
-export const REQUIRED_STEPS: readonly OnboardingStep[] = ['media', 'profile', 'private', 'dateOfBirth'];
+/**
+ * Steps whose failure keeps the person on onboarding: all of them. `userstate` (UserState.onboarded) is
+ * required too, because web keeps redirecting an account without it to onboarding.
+ */
+export const REQUIRED_STEPS: readonly OnboardingStep[] = ['media', 'profile', 'private', 'dateOfBirth', 'userstate'];
 
 /** Oldest accepted birth year, counted back from the current year (the picker shows the same range). */
 export const DATE_OF_BIRTH_MAX_AGE_YEARS = 121;
@@ -60,7 +63,7 @@ export function onboardingStepsFor(profile: OnboardingProfile): OnboardingStep[]
   return steps;
 }
 
-/** Onboarding is complete once the avatar, username, display name and date of birth are all saved. */
+/** Onboarding is complete once the avatar, username, display name, date of birth and onboarded flag are all saved. */
 export function isOnboardingComplete(profile: OnboardingProfile): boolean {
   return !onboardingStepsFor(profile).some((step) => REQUIRED_STEPS.includes(step));
 }
@@ -74,7 +77,7 @@ export function hasRequiredStep(steps: readonly OnboardingStep[]): boolean {
  * What to do next, given the profile reloaded from GET /user/self: `undefined` when it could not be
  * loaded, `null` when the caller has no User row. A write can commit even though its response is lost
  * (network error, timeout, 5xx), so only a freshly reloaded profile says which writes are still missing:
- * - `done`: every required detail is saved; leave onboarding.
+ * - `done`: every required detail, including the onboarded flag, is saved; leave onboarding.
  * - `write`: run exactly these steps (required ones are always included), nothing that is already saved.
  * - `create`: no User row exists, so POST /user is safe.
  * - `reload`: the profile could not be loaded. Write nothing (repeating a committed write would fail or

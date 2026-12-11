@@ -13,6 +13,7 @@ import { fetchUser } from '@src/store/userSlice';
 import AuthLayout from 'layouts/authLayout';
 import { useRouter } from 'next/router';
 import { afterSignIn } from '@src/lib/markets/entry';
+import { logErrorSafely } from '@src/lib/safeErrorLog';
 
 import OnboardingForm from 'components/Auth/OnboardingForm';
 import { logEventScreen, Screens } from 'lib/events';
@@ -77,7 +78,7 @@ const Onboarding: ReactLayoutComponentType = ({}) => {
       // the loading toast — otherwise it spins forever and the user is
       // stuck with no feedback. Surface the server's message when it
       // gave one (e.g. the private-beta waitlist gate's 403).
-      console.error('Onboarding submit failed', err);
+      logErrorSafely('Onboarding submit failed', err);
       const serverMessage =
         (err as any)?.response?.data?.message ??
         (err instanceof Error && !(err as any).response ? err.message : null) ??

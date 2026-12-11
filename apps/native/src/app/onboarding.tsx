@@ -21,7 +21,7 @@ import { createFailureMayHaveCommitted, createProfileErrorMessage, isOnboardingC
 
 const DISPLAY_NAME_MAX_LENGTH = 50;
 
-/** An existing User row whose required writes (avatar, username/name, private details with date of birth) have not all succeeded. */
+/** An existing User row whose required writes (avatar, username/name, private details with date of birth, onboarded flag) have not all succeeded. */
 interface PendingProfile {
   user: User;
   /** The identity and name of the User row; reused on retry (the name is replaced when `profile` is outstanding). */
@@ -34,7 +34,8 @@ interface PendingProfile {
 function followUpFailureMessage(user: User, failed: readonly OnboardingFollowUp[], photoPicked: boolean): string {
   if (failed.includes('media')) return `@${user.username} was created, but we couldn’t attach ${photoPicked ? 'your photo or a default avatar' : 'a default avatar'}. Check your connection and try again.`;
   if (failed.includes('profile')) return 'We couldn’t save your username and display name. The username may be taken; change it or try again.';
-  return 'We couldn’t save your date of birth. Check your connection and try again.';
+  if (failed.includes('private') || failed.includes('dateOfBirth')) return 'We couldn’t save your date of birth. Check your connection and try again.';
+  return 'We couldn’t finish setting up your account. Check your connection and try again.';
 }
 
 /** Shown when GET /user/self could not be reloaded, so it is unknown which writes already committed. */
@@ -51,7 +52,8 @@ function notice(title: string, message: string): Promise<void> {
 
 /**
  * First-run profile setup, based on apps/web/src/pages/auth/onboarding.tsx: profile photo (optional; a
- * default avatar is used otherwise), username, display name and date of birth (all required). Only
+ * default avatar is used otherwise), username, display name and date of birth (all required), then the
+ * onboarded flag (UserState), which must also be saved before leaving. Only
  * reachable when the auth gate says `needs-onboarding`; it has no tab bar and no back control, and there is
  * no way to leave it until every required detail is saved.
  *

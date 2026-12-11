@@ -13,7 +13,7 @@ import { isOnboardingComplete } from '@/lib/onboarding-core';
  * - `loading`: the session is restoring, `useMe` has not answered yet, or an expired session is being cleared.
  * - `signed-out`: no session. Only /sign-in is reachable.
  * - `needs-onboarding`: signed in, and GET /user/self returned JSON `null` (no User row) or a User row that
- *   is missing any of avatar, username, display name or date of birth (`isOnboardingComplete`), e.g. onboarding
+ *   is missing any of avatar, username, display name, date of birth or UserState `onboarded: true` (`isOnboardingComplete`), e.g. onboarding
  *   stopped part-way. Only /onboarding is reachable.
  * - `ready`: signed in with a complete Backspace profile. The tabs and other authenticated routes are reachable.
  * - `error`: `useMe` failed with something other than 401 and there is no cached complete profile (first load,
@@ -83,7 +83,7 @@ export function AuthGateProvider({ children }: { children: ReactNode }) {
   else if (unauthorized) status = endError && !endingSession ? 'expired' : 'loading';
   else if (me.data === undefined) status = me.isError ? 'error' : 'loading';
   // Onboarding is unfinished with no User row, or with a User row missing the avatar, username, display
-  // name or date of birth (a previous attempt stopped part-way, before a restart or re-sign-in). A cached
+  // name, date of birth or onboarded flag (a previous attempt stopped part-way, before a restart or re-sign-in). A cached
   // unfinished answer is not trustworthy once a refetch has failed: show the retry state rather than the
   // onboarding form. A cached complete profile, by contrast, stays `ready` through background failures.
   else if (me.data === null || !isOnboardingComplete(me.data)) status = me.isError ? 'error' : 'needs-onboarding';

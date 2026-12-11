@@ -25,7 +25,8 @@ function assertSavedRow(response: unknown, key: 'user' | 'result', message: stri
 }
 
 /**
- * POST /private: the caller's private details (first/last name, email, date of birth). A response
+ * POST /private: the caller's private details (first/last name, date of birth; the server takes the email
+ * from the verified Privy identity and ignores a sent one). A response
  * without a non-null `user` object is treated as a failure.
  */
 export async function createPrivate(client: ApiClient, body: CreatePrivateBody): Promise<void> {

@@ -11,8 +11,8 @@ export function createUploadUrl(client: ApiClient, body: CreateUploadUrlBody): P
 }
 
 /**
- * POST /media: writes the Media row. The route answers 200 with an empty body when Prisma rejects the
- * row, so anything other than a JSON object is treated as a failure.
+ * POST /media: writes the Media row. The route answers a failed write with an error status; a 2xx answer
+ * without the saved row (a JSON object) is still treated as a failure.
  */
 export async function createAvatarMedia(client: ApiClient, body: CreateAvatarMediaBody): Promise<void> {
   const media = await client.request('/media', { method: 'POST', body });

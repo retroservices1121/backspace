@@ -3,6 +3,7 @@
 // Proprietary and confidential
 // Author(s): See Git History
 
+import { getPrivyUserEmailById } from '@backspace/auth';
 import { Prisma, Private } from '@prisma/client';
 import { createPrivate, getPrivateByUserId, parseDateOfBirthFields, updatePrivate } from '@src/api2/private';
 import { getUserByAuthId } from '@src/api2/user';
@@ -36,6 +37,11 @@ function stringFields(body: UpdatePrivateBody, keys: Array<'firstName' | 'lastNa
   return out;
 }
 
+const PRIVY_CFG = {
+  appId: process.env.PRIVY_APP_ID!,
+  appSecret: process.env.PRIVY_APP_SECRET!,
+};
+
 // The body carries email, phone and date of birth: keep it out of the dev request log.
 const handler = createHandler({ logRequestBody: false });
 
@@ -61,7 +67,11 @@ handler
     res.json({ user });
   })
   // POST creates the caller's row. The owner always comes from the session;
-  // a `user` relation in the body is ignored. A date of birth is optional
+  // a `user` relation in the body is ignored. The email comes from the
+  // verified Privy identity (email, Google, Apple, … linked accounts — the
+  // same resolution as POST /api/user); a body `email` is ignored. 400
+  // `email_required` only when that identity has no email; 502
+  // `email_lookup_failed` when Privy could not be reached. A date of birth is optional
   // (web onboarding may skip it) but, when sent, must be complete and valid.
   // 409 `private_exists` when the row already exists, so clients can PATCH it
   // instead; 409 `email_taken` when the email belongs to another account.
@@ -81,15 +91,24 @@ handler
       res.status(409).json(PRIVATE_EXISTS);
       return;
     }
-    const body = (req.body ?? {}) as UpdatePrivateBody & { email?: unknown };
-    if (typeof body.email !== 'string' || !body.email) {
-      res.status(400).json({ code: 'email_required', message: 'An email is required.' });
+    const body = (req.body ?? {}) as UpdatePrivateBody;
+    let email: string | null;
+    try {
+      email = await getPrivyUserEmailById(req.authId, PRIVY_CFG);
+    } catch (error) {
+      // eslint-disable-next-line no-console
+      console.error('POST /api/private email lookup failed', (error as Error)?.name);
+      res.status(502).json({ code: 'email_lookup_failed', message: 'Could not verify your email. Try again.' });
+      return;
+    }
+    if (!email) {
+      res.status(400).json({ code: 'email_required', message: 'Your sign-in has no email address.' });
       return;
     }
     try {
       const user = await createPrivate({
         ...stringFields(body, ['firstName', 'lastName', 'phone']),
-        email: body.email,
+        email: email.toLowerCase(),
         ...dob,
         user: { connect: { id: me.id } },
       });

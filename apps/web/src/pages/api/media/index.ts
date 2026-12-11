@@ -5,7 +5,12 @@
 
 import { createMedia, upsertMedia } from '@src/api2/media';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
+import { ConflictCodes, sendWriteError } from '@src/lib/prismaWriteError';
 import { CreateMediaBody } from '@src/types/requests/media';
+
+// 409 when the owner already has a Media row of this kind (e.g. an avatar).
+const MEDIA_EXISTS = { code: 'media_exists', message: 'That media already exists.' };
+const CONFLICTS: ConflictCodes = { default: MEDIA_EXISTS };
 
 const handler = createHandler();
 
@@ -16,8 +21,13 @@ handler
       body,
     } = req;
     const bodyTyped = body as CreateMediaBody;
-    const media = await createMedia(bodyTyped);
-    res.json(media);
+    // Answers 200 with the saved row only when the write committed; a failed write gets an error status.
+    try {
+      const media = await createMedia(bodyTyped);
+      res.json(media);
+    } catch (error) {
+      sendWriteError(res, error, 'POST /api/media', CONFLICTS);
+    }
   })
   .put(async (req, res) => {
     const { 

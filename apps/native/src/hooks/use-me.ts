@@ -7,7 +7,7 @@ import { queryKeys } from '@/lib/api/query-keys';
 /**
  * The signed-in user's Backspace profile from GET /user/self.
  * `data === null` means signed in, but no Backspace user row exists yet (needs onboarding). A row missing
- * the avatar, username, display name or date of birth also needs onboarding (see `isOnboardingComplete`).
+ * the avatar, username, display name, date of birth or onboarded flag also needs onboarding (see `isOnboardingComplete`).
  */
 export function useMe() {
   const session = useSession();

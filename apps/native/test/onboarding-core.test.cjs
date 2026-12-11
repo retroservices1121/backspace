@@ -28,7 +28,7 @@ const COMPLETE = {
   state: { onboarded: true },
 };
 
-test('a profile with avatar, username, display name and date of birth is complete', () => {
+test('a profile with avatar, username, display name, date of birth and onboarded flag is complete', () => {
   assert.equal(isOnboardingComplete(COMPLETE), true);
   assert.deepEqual(onboardingStepsFor(COMPLETE), []);
 });
@@ -60,12 +60,19 @@ test('a blank username or display name needs the profile step', () => {
   assert.equal(isOnboardingComplete({ ...COMPLETE, username: '' }), false);
 });
 
-test('a missing onboarded flag alone does not block completion', () => {
-  const profile = { ...COMPLETE, state: null };
-  assert.deepEqual(onboardingStepsFor(profile), ['userstate']);
-  assert.equal(isOnboardingComplete(profile), true);
-  assert.equal(hasRequiredStep(['userstate']), false);
-  assert.equal(hasRequiredStep(['dateOfBirth', 'userstate']), true);
+test('a missing or false onboarded flag keeps the person on onboarding', () => {
+  const noRow = { ...COMPLETE, state: null };
+  assert.deepEqual(onboardingStepsFor(noRow), ['userstate']);
+  assert.equal(isOnboardingComplete(noRow), false);
+  const notOnboarded = { ...COMPLETE, state: { onboarded: false } };
+  assert.deepEqual(onboardingStepsFor(notOnboarded), ['userstate']);
+  assert.equal(isOnboardingComplete(notOnboarded), false);
+  assert.equal(hasRequiredStep(['userstate']), true);
+  assert.equal(hasRequiredStep([]), false);
+});
+
+test('an account onboarded earlier (onboarded: true) stays complete', () => {
+  assert.equal(isOnboardingComplete({ ...COMPLETE, state: { onboarded: true, extra: 1 } }), true);
 });
 
 test('date of birth is required and must be a real past date', () => {
@@ -105,8 +112,9 @@ test('a retry after an ambiguous failure writes only what the reloaded profile l
 
 test('a retry finds every write already committed and leaves onboarding', () => {
   assert.deepEqual(planOnboardingRetry(COMPLETE), { action: 'done' });
-  // The onboarded flag is best effort and never blocks leaving.
-  assert.deepEqual(planOnboardingRetry({ ...COMPLETE, state: null }), { action: 'done' });
+  // The four profile writes committed but the onboarded flag did not: retry only that write.
+  assert.deepEqual(planOnboardingRetry({ ...COMPLETE, state: null }), { action: 'write', steps: ['userstate'] });
+  assert.deepEqual(planOnboardingRetry({ ...COMPLETE, state: { onboarded: false } }), { action: 'write', steps: ['userstate'] });
 });
 
 test('nothing is written when the profile could not be reloaded', () => {

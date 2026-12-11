@@ -134,7 +134,7 @@ export const useOnboarding = () => {
         ? { path: upload.path, fileExtension: getFileExtension(profilePicture) }
         : { path: defaultAvatar(), fileExtension: 'PNG' };
       const newMedia : CreateMediaBody = { type: MediaUse.AVATAR, host: ms.host, ...picked, avatarUser: connectMe };
-      await axios.post('media', newMedia);
+      requireSavedRow((await axios.post('media', newMedia)).data);
     }
 
     // Private details. Date of birth is optional on the web form — only sent when picked.

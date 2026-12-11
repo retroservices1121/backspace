@@ -46,7 +46,7 @@ export function usePrivyWalletProvider(): WalletProvider {
     if (!user) return null;
     return {
       id: user.id,
-      email: user.email?.address ?? user.google?.email ?? null,
+      email: user.email?.address ?? user.google?.email ?? user.apple?.email ?? null,
     };
   }, [user]);
 

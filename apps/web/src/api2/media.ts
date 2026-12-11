@@ -95,11 +95,9 @@ export async function upsertMedia(type: MediaUse, relationId: bigint, createData
   return update;
 }
 
+/** Creates a Media row. Throws when Prisma rejects the write; callers map that to an HTTP error. */
 export async function createMedia(data : Prisma.MediaCreateInput) {
-  const newMedia = await prisma.media.create({
-    data: data,
-  }).catch(() => console.error('Failed to create new media'));
-  return newMedia;
+  return prisma.media.create({ data });
 }
 
 export async function updateMedia(id: bigint, userId: bigint, userData: Prisma.MediaUpdateInput) {
