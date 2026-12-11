@@ -8,6 +8,7 @@ import { authorizedCommunityMediaId, communityMediaRelation } from '@src/api2/co
 import { createMedia, upsertMedia } from '@src/api2/media';
 import prisma from '@src/api2/prisma';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
+import { sendJson } from '@src/lib/sendJson';
 import { ConflictCodes, sendWriteError } from '@src/lib/prismaWriteError';
 import type { NextApiRequest, NextApiResponse } from 'next';
 
@@ -69,8 +70,7 @@ async function saveMedia(req: NextApiRequest & { authId: string }, res: NextApiR
     const media = req.method === 'PUT'
       ? await upsertMedia(type, relationId, data)
       : await createMedia(relation ? { ...data, [relation]: { connect: { id: relationId } } } : data);
-    res.setHeader('Content-Type', 'application/json');
-    res.send(JSON.stringify(media, (_key, value) => typeof value === 'bigint' ? value.toString() : value));
+    sendJson(res, media);
   } catch (error) {
     sendWriteError(res, error, `${req.method} /api/media`, CONFLICTS);
   }

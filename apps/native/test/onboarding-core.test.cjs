@@ -16,6 +16,7 @@ const {
   onboardingStepsFor,
   planAfterCreateFailure,
   planOnboardingRetry,
+  resolveOnboardingProfile,
   validateDateOfBirth,
 } = require('../dist/test-build/lib/onboarding-core.js');
 
@@ -121,7 +122,7 @@ test('nothing is written when the profile could not be reloaded', () => {
   assert.deepEqual(planOnboardingRetry(undefined), { action: 'reload' });
 });
 
-test('no User row on reload means POST /user is safe to send', () => {
+test('a resolved null profile leads to the create plan', () => {
   assert.deepEqual(planOnboardingRetry(null), { action: 'create' });
 });
 
@@ -154,7 +155,7 @@ test('an ambiguous POST /user failure with a failed reload stays unresolved, nev
   assert.deepEqual(planAfterCreateFailure(lost, undefined), { action: 'reload' });
   // The next attempt reloads first; while that fails it still writes nothing.
   assert.deepEqual(planOnboardingRetry(undefined), { action: 'reload' });
-  // Once a reload succeeds the server decides: no row means POST /user is safe again...
+  // A resolved null profile leads to the create plan...
   assert.deepEqual(planOnboardingRetry(null), { action: 'create' });
   // ...and a row means only its missing writes run.
   const created = { username: 'ada', name: 'Ada', avatar: null, private: null, state: null };
@@ -177,4 +178,49 @@ test('a definite POST /user refusal is reported without resuming', () => {
   const invalid = Object.assign(new Error('Bad username'), { status: 400 });
   assert.deepEqual(planAfterCreateFailure(refused, undefined), { action: 'failed' });
   assert.deepEqual(planAfterCreateFailure(invalid, undefined), { action: 'failed' });
+});
+
+test('an existing profile skips the claim', async () => {
+  const profile = await resolveOnboardingProfile(async () => COMPLETE, async () => assert.fail('unexpected claim'));
+  assert.equal(profile, COMPLETE);
+});
+
+test('a claim reload can recover a profile even when the claim response was lost', async () => {
+  for (const claim of [
+    async () => ({ claimed: true }),
+    async () => ({ claimed: false, alreadyExists: true }),
+    async () => { throw new Error('network error'); },
+  ]) {
+    const profiles = [null, COMPLETE];
+    assert.equal(await resolveOnboardingProfile(async () => profiles.shift(), claim), COMPLETE);
+  }
+});
+
+test('only a definitive claim miss plus a fresh null profile permits creation', async () => {
+  for (const reason of ['no_match', 'no_email']) {
+    const calls = [];
+    const result = await resolveOnboardingProfile(
+      async () => { calls.push('self'); return null; },
+      async () => { calls.push('claim'); return { claimed: false, reason }; },
+    );
+    assert.equal(result, null);
+    assert.deepEqual(calls, ['self', 'claim', 'self']);
+  }
+});
+
+test('an unresolved claim or failed reload blocks creation', async () => {
+  for (const claim of [
+    async () => ({ claimed: true }),
+    async () => ({ claimed: false, alreadyExists: true }),
+    async () => ({ claimed: false, reason: 'ambiguous_match' }),
+    async () => { throw new Error('network error'); },
+  ]) {
+    await assert.rejects(resolveOnboardingProfile(async () => null, claim), /confirm your account/);
+  }
+  let loaded = false;
+  await assert.rejects(resolveOnboardingProfile(async () => {
+    if (loaded) throw new Error('reload failed');
+    loaded = true;
+    return null;
+  }, async () => ({ claimed: false, reason: 'no_match' })), /reload failed/);
 });

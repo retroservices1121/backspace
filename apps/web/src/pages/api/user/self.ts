@@ -6,6 +6,7 @@
 import { hasDateOfBirth } from '@src/api2/private';
 import { getMyUser } from '@src/api2/user';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
+import { sendJson } from '@src/lib/sendJson';
 
 const handler = createHandler();
 
@@ -19,8 +20,7 @@ handler
     // `hasDateOfBirth` lets clients (the native onboarding gate) tell whether
     // onboarding is finished without interpreting the dob column defaults.
     const profile = user ? { ...user, hasDateOfBirth: hasDateOfBirth(user.private) } : null;
-    res.status(200).setHeader('Content-Type', 'application/json');
-    res.send(JSON.stringify(profile, (_key, value) => typeof value === 'bigint' ? value.toString() : value));
+    sendJson(res.status(200), profile);
   });
 
 export default handler;

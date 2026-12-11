@@ -8,6 +8,7 @@ import { Prisma, Private } from '@prisma/client';
 import { createPrivate, getPrivateByUserId, parseDateOfBirthFields, updatePrivate } from '@src/api2/private';
 import { getUserByAuthId } from '@src/api2/user';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
+import { sendJson } from '@src/lib/sendJson';
 import { ConflictCodes, sendWriteError } from '@src/lib/prismaWriteError';
 
 // Body of PATCH /api/private — every field optional. The handler only writes
@@ -64,7 +65,7 @@ handler
       return;
     }
     const user : Private | null = await getPrivateByUserId(me.id, false);
-    res.json({ user });
+    sendJson(res, { user });
   })
   // POST creates the caller's row. The owner always comes from the session;
   // a `user` relation in the body is ignored. The email comes from the
@@ -112,7 +113,7 @@ handler
         ...dob,
         user: { connect: { id: me.id } },
       });
-      res.json({ user });
+      sendJson(res, { user });
     } catch (error) {
       sendWriteError(res, error, 'POST /api/private', CONFLICTS);
     }
@@ -138,7 +139,7 @@ handler.patch(async (req, res) => {
   const update: Prisma.PrivateUpdateInput = { ...dob, ...stringFields(body ?? {}, ['firstName', 'lastName', 'phone']) };
   try {
     const updated = await updatePrivate(me.id, update);
-    res.json({ user: updated });
+    sendJson(res, { user: updated });
   } catch (error) {
     sendWriteError(res, error, 'PATCH /api/private', CONFLICTS);
   }

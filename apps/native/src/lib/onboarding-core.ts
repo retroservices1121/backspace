@@ -14,6 +14,24 @@ export interface OnboardingProfile {
   state?: { onboarded?: boolean } | null;
 }
 
+/**
+ * Resolve account ownership before exposing new-account onboarding. A failed claim can
+ * still have committed, so reload even on failure. Only a definitive miss permits creation.
+ */
+export async function resolveOnboardingProfile<Profile>(
+  getSelf: () => Promise<Profile | null>,
+  claimAccount: () => Promise<{ claimed: boolean; reason?: string }>,
+): Promise<Profile | null> {
+  const self = await getSelf();
+  if (self !== null) return self;
+
+  const claim = await claimAccount().catch(() => undefined);
+  const reloaded = await getSelf();
+  if (reloaded !== null) return reloaded;
+  if (claim?.claimed === false && (claim.reason === 'no_match' || claim.reason === 'no_email')) return null;
+  throw new Error('We couldn’t confirm your account. Try again.');
+}
+
 /** A calendar date with a 1-based month. */
 export interface CalendarDate {
   year: number;
@@ -79,7 +97,7 @@ export function hasRequiredStep(steps: readonly OnboardingStep[]): boolean {
  * (network error, timeout, 5xx), so only a freshly reloaded profile says which writes are still missing:
  * - `done`: every required detail, including the onboarded flag, is saved; leave onboarding.
  * - `write`: run exactly these steps (required ones are always included), nothing that is already saved.
- * - `create`: no User row exists, so POST /user is safe.
+ * - `create`: no User row exists. Callers must resolve the legacy claim before POST /user.
  * - `reload`: the profile could not be loaded. Write nothing (repeating a committed write would fail or
  *   duplicate it); try reloading again first.
  */

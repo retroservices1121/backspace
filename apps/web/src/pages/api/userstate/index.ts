@@ -6,6 +6,7 @@
 import { getUserByAuthId } from '@src/api2/user';
 import { createUserState, updateUserState } from '@src/api2/userState';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
+import { sendJson } from '@src/lib/sendJson';
 import { ConflictCodes, sendWriteError } from '@src/lib/prismaWriteError';
 import { NextApiResponse } from 'next';
 
@@ -46,7 +47,7 @@ handler
     if (userId === null) return;
     try {
       const result = await createUserState({ ...data, user: { connect: { id: userId } } });
-      res.json({ result });
+      sendJson(res, { result });
     } catch (error) {
       sendWriteError(res, error, 'POST /api/userstate', CONFLICTS);
     }
@@ -59,7 +60,7 @@ handler
     if (userId === null) return;
     try {
       const result = await updateUserState(userId, data);
-      res.json({ result });
+      sendJson(res, { result });
     } catch (error) {
       sendWriteError(res, error, 'PATCH /api/userstate', CONFLICTS);
     }

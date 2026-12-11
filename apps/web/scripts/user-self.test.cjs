@@ -11,6 +11,13 @@ const { outputText } = ts.transpileModule(source, {
 });
 const loadHandler = runInThisContext(`(function(require, exports) { ${outputText}\n})`);
 
+const serializerSource = readFileSync(join(__dirname, '../src/lib/sendJson.ts'), 'utf8');
+const serializer = ts.transpileModule(serializerSource, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS },
+});
+const serializerExports = {};
+runInThisContext(`(function(exports) { ${serializer.outputText}\n})`)(serializerExports);
+
 async function getSelf(user) {
   let get;
   let body;
@@ -34,6 +41,7 @@ async function getSelf(user) {
         return user;
       },
     },
+    '@src/lib/sendJson': serializerExports,
     '@src/lib/nextconnect': { default: () => router, requireAuthMiddleware },
   };
   loadHandler((name) => dependencies[name], {});

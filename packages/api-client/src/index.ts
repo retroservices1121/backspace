@@ -11,3 +11,4 @@ export type { AvatarUpload, CompleteOnboardingInput, CompleteOnboardingResult, O
 export { MAX_AVATAR_BYTES, MEDIA_HOST, uploadUrlResponseSchema } from './schemas/media';
 export type { CreateAvatarMediaBody, CreateUploadUrlBody, UploadUrlResponse } from './schemas/media';
 export { createAvatarMedia, createDefaultAvatarMedia, createUploadUrl, defaultAvatarPath } from './endpoints/media';
+export { claimAccount } from './endpoints/auth';

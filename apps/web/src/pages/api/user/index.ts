@@ -9,6 +9,7 @@ import { normalizeUsername } from '@backspace/usernames';
 import prisma from '@src/api2/prisma';
 import { createUser, getUserByAuthId, getUserById, getUserByUsername, updateUser } from '@src/api2/user';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
+import { sendJson } from '@src/lib/sendJson';
 import { resolve } from 'path';
 
 const PRIVY_CFG = {
@@ -48,7 +49,7 @@ handler
     } else {
       console.error('fuck');
     }
-    res.json(user);
+    sendJson(res, user);
     resolve();
   })
   .post(async (req, res) => {
@@ -167,7 +168,7 @@ handler
       
     }
 
-    res.json(user || null);
+    sendJson(res, user || null);
   });
 
 // PATCH updates the authenticated user's row. Identity comes from the Privy
@@ -184,7 +185,7 @@ handler.use(requireAuthMiddleware).patch(async (req, res) => {
   if (typeof body.name === 'string') update.name = body.name;
   if (typeof body.bio === 'string') update.bio = body.bio;
   const updated = await updateUser(me.id, update);
-  res.json(updated);
+  sendJson(res, updated);
 });
 
 export default handler;

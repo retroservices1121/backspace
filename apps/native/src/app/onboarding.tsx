@@ -1,4 +1,4 @@
-import { completeOnboarding, getSelf, runOnboardingFollowUps, type OnboardingFollowUp, type OnboardingFollowUpInput, type OnboardingFollowUpResult, type SelfResponse, type SimpleDate, type User } from '@backspace/api-client';
+import { completeOnboarding, runOnboardingFollowUps, type OnboardingFollowUp, type OnboardingFollowUpInput, type OnboardingFollowUpResult, type SelfResponse, type SimpleDate, type User } from '@backspace/api-client';
 import { REJECTION_COPY, USERNAME_MAX_LENGTH, validateUsernameFormat } from '@backspace/usernames';
 import { useQueryClient } from '@tanstack/react-query';
 import { randomUUID } from 'expo-crypto';
@@ -13,7 +13,7 @@ import { Wordmark } from '@/components/brand/wordmark';
 import { AvatarPicker } from '@/components/onboarding/avatar-picker';
 import { DateOfBirthField } from '@/components/onboarding/date-of-birth-field';
 import { colors } from '@/constants/theme';
-import { useMe } from '@/hooks/use-me';
+import { loadMe, useMe } from '@/hooks/use-me';
 import { apiClient } from '@/lib/api/client';
 import { queryKeys } from '@/lib/api/query-keys';
 import { toAvatarUpload } from '@/lib/media/avatar-upload';
@@ -107,9 +107,9 @@ export default function OnboardingScreen() {
     return result.ok ? null : REJECTION_COPY[result.reason];
   }
 
-  /** Reloads GET /user/self, bypassing the cache. `undefined` when it could not be loaded. */
+  /** Reloads the profile and resolves any legacy claim. `undefined` when either remains unresolved. */
   async function reloadSelf(): Promise<SelfResponse | undefined> {
-    try { return await queryClient.fetchQuery({ queryKey: queryKeys.me, queryFn: () => getSelf(apiClient), staleTime: 0 }); }
+    try { return await queryClient.fetchQuery({ queryKey: queryKeys.me, queryFn: loadMe, staleTime: 0 }); }
     catch { return undefined; }
   }
 
@@ -169,7 +169,7 @@ export default function OnboardingScreen() {
     try {
       // Every attempt starts from the server's state: an earlier attempt (here, or before the app
       // restarted) may have created the User row even though its response was lost. POST /user is only
-      // sent once a successful reload shows there is no row.
+      // sent once the legacy claim check and a fresh reload confirm there is no row.
       const self = await reloadSelf();
       const plan = planOnboardingRetry(self);
       if (plan.action === 'reload') { setSubmitError(createUnresolved ? CREATE_UNRESOLVED_ERROR : RELOAD_ERROR); return; }

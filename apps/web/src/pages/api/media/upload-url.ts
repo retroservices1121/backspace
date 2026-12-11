@@ -26,6 +26,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { authorizedCommunityMediaId, communityMediaRelation } from '@src/api2/communityMedia';
 import { getUserByAuthId } from '@src/api2/user';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
+import { sendJson } from '@src/lib/sendJson';
 import { createPresignedUploadUrl } from '@src/lib/r2';
 import { getFileExtension } from '@src/utils/common_utils';
 import HttpStatus from 'http-status-codes';
@@ -110,7 +111,7 @@ handler
 
     try {
       const uploadUrl = await createPresignedUploadUrl(path, body.contentType, EXPIRES_IN);
-      res.json({
+      sendJson(res, {
         uploadUrl,
         path,
         host: StorageLocation.R2,
