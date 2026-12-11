@@ -83,8 +83,8 @@ export const useOnboarding = () => {
    * until it is known whether the row exists.
    */
   const loadExistingUser = async (): Promise<ExistingUser | null> => {
-    const { data } = await axios.get('user/self');
-    return data ?? null;
+    const { data } = await axios.get<ExistingUser | '' | null>('user/self');
+    return data === '' ? null : data ?? null;
   };
 
   /**

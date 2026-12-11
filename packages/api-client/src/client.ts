@@ -63,8 +63,9 @@ export function createApiClient({ baseUrl, getToken, fetch }: ApiClientOptions):
     }
 
     let response: FetchResponseLike;
+    const requestPath = path.startsWith('/') ? path : `/${path}`;
     try {
-      response = await fetch(`${root}${path.startsWith('/') ? path : `/${path}`}`, { method, headers, body: payload });
+      response = await fetch(`${root}${requestPath}`, { method, headers, body: payload });
     } catch {
       throw new ApiError(0, 'Network request failed.', 'network_error');
     }
@@ -76,7 +77,9 @@ export function createApiClient({ baseUrl, getToken, fetch }: ApiClientOptions):
     } catch {
       throw new ApiError(0, 'Network request failed.', 'network_error');
     }
-    const json = parseJson(text);
+    // Older servers sent an empty body for a missing profile.
+    const emptyProfile = response.ok && method === 'GET' && requestPath === '/user/self' && text === '';
+    const json = emptyProfile ? null : parseJson(text);
 
     if (!response.ok) {
       if (response.status === 401) throw new ApiError(401, 'Sign in to continue.', 'unauthorized');
@@ -99,8 +102,7 @@ export function createApiClient({ baseUrl, getToken, fetch }: ApiClientOptions):
 }
 
 /**
- * Parses a response body. An empty or non-JSON body yields `undefined`, so only a literal JSON `null`
- * can satisfy a nullable schema (an empty 200 is rejected as `invalid_response`).
+ * Parses a response body. An empty or non-JSON body yields `undefined`.
  */
 function parseJson(text: string): unknown {
   if (!text) return undefined;
