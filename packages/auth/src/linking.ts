@@ -57,6 +57,12 @@ function assertEnabled(principal: PrincipalRecord): PrincipalRecord {
   return principal;
 }
 
+// An import can pre-link a hidden-email social subject before email recovery.
+function canClaimLegacy(id: string, principal: PrincipalRecord | null) {
+  if (id.startsWith('bs_')) return false;
+  return !principal || (id.startsWith('did:privy:') && (!principal.emailVerified || !principal.email));
+}
+
 export async function resolvePrincipal(
   store: LinkStore,
   identity: IdentityInput,
@@ -73,7 +79,7 @@ export async function resolvePrincipal(
     if (!principal) throw new AuthError('invalid_identity', 500, 'Sign-in could not be completed.');
     assertEnabled(principal);
     await store.touchIdentity(identity.provider, identity.subject, { email, emailVerified: identity.emailVerified, now });
-    if (!principal.email && verifiedEmail) {
+    if ((!principal.emailVerified || !principal.email) && verifiedEmail) {
       await store.setPrincipalEmail(principal.id, verifiedEmail);
       principal.email = verifiedEmail;
       principal.emailVerified = true;
@@ -93,7 +99,7 @@ export async function resolvePrincipal(
       if (!racedPrincipal) throw error;
       return { principal: assertEnabled(racedPrincipal), created: false, via: 'identity' };
     }
-    if (!principal.email && verifiedEmail) {
+    if ((!principal.emailVerified || !principal.email) && verifiedEmail) {
       await store.setPrincipalEmail(principal.id, verifiedEmail);
       principal.email = verifiedEmail;
       principal.emailVerified = true;
@@ -111,11 +117,10 @@ export async function resolvePrincipal(
     }
     const match = users[0];
     // Legacy Private.email came from the previous provider's verified identity.
-    // Only unclaimed DIDs and Firebase UIDs qualify. Existing principals
-    // can only match through their own verified address above.
-    if (match?.authId && !match.authId.startsWith('bs_') && !(await store.findPrincipal(match.authId))) {
-      const principal = await store.createPrincipal({ id: match.authId, email: verifiedEmail, emailVerified: true, now });
-      const result = await link(principal, 'user_email', true);
+    const prior = match?.authId ? await store.findPrincipal(match.authId) : null;
+    if (match?.authId && canClaimLegacy(match.authId, prior)) {
+      const principal = prior ?? await store.createPrincipal({ id: match.authId, email: verifiedEmail, emailVerified: true, now });
+      const result = await link(principal, 'user_email', !prior);
       if (result.via === 'user_email' && store.recordExistingUserLink) {
         await store.recordExistingUserLink({ ...match, principalId: principal.id, provider: identity.provider });
       }
@@ -144,7 +149,7 @@ export async function linkVerifiedEmail(store: LinkStore, id: string, email: str
     throw new AuthError('email_conflict', 409, 'This email is already linked to an account. Sign in with that account or use another address.');
   }
   for (const user of await store.findUsersByPrivateEmail(email)) {
-    if (user.authId !== id && !user.authId.startsWith('bs_') && !(await store.findPrincipal(user.authId))) {
+    if (user.authId !== id && canClaimLegacy(user.authId, await store.findPrincipal(user.authId))) {
       throw new AuthError('email_conflict', 409, 'This email belongs to an existing account. Sign in with email to recover it.');
     }
   }

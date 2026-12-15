@@ -5,7 +5,10 @@ export async function POST(req: NextRequest) {
   const refreshToken = req.cookies.get(REFRESH_COOKIE)?.value;
   const accessToken = req.cookies.get(ACCESS_COOKIE)?.value;
   if (refreshToken || accessToken) {
-    await upstream('logout', { refreshToken }).catch(() => undefined);
+    const result = await upstream('logout', { refreshToken }, req.headers, accessToken).catch(() => null);
+    if (!result || result.status < 200 || result.status >= 300 || result.data?.ok !== true) {
+      return NextResponse.json({ error: 'Could not confirm sign out.' }, { status: 502 });
+    }
   }
   const response = NextResponse.json({ ok: true });
   clearSessionCookies(response.cookies);

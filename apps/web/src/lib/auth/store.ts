@@ -5,7 +5,7 @@ import type { LinkStore, OtpStore, SessionStore } from '@backspace/auth';
 import type { Prisma } from '@prisma/client';
 import prisma from '@src/api2/prisma';
 
-function stores(db: Prisma.TransactionClient) {
+export function stores(db: Prisma.TransactionClient) {
   const sessionStore: SessionStore = {
     async createSession(data) {
       return db.authSession.create({
@@ -89,13 +89,13 @@ function stores(db: Prisma.TransactionClient) {
         select: { id: true, email: true, emailVerified: true, disabledAt: true },
       }),
       async findUsersByPrivateEmail(email) {
-        // Prisma uses LIKE for startsWith on Postgres. Escape the literal underscore.
-        const users = await db.user.findMany({
-          where: { authId: { not: { startsWith: 'bs\\_' } }, private: { is: { email: { equals: email, mode: 'insensitive' } } } },
-          select: { id: true, authId: true },
-          take: 2,
-        });
-        return users.map((u) => ({ userId: u.id.toString(), authId: u.authId }));
+        // ILIKE treats underscores and percent signs in addresses as wildcards.
+        return db.$queryRaw<Array<{ userId: string; authId: string }>>`
+          SELECT u."id"::text AS "userId", u."authId"
+          FROM "User" u JOIN "Private" p ON p."userId" = u."id"
+          WHERE lower(p."email") = lower(${email}) AND left(u."authId", 3) <> 'bs_'
+          LIMIT 2
+        `;
       },
       createPrincipal: (data) => db.authPrincipal.create({
         data: { id: data.id, email: data.email, emailVerified: data.emailVerified, createdAt: data.now },

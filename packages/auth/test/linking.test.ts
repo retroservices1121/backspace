@@ -54,15 +54,19 @@ test('new people get a bs_ principal with their verified email', async () => {
   assert.equal(r.created, true);
 });
 
-test('a principal pre-created by the Privy import (no email) requires a known identity', async () => {
+test('a principal pre-created by the Privy import (no email) accepts the verified legacy address', async () => {
   const store = storeWithPrivyUser();
   await store.createPrincipal({ id: 'did:privy:cm123', email: null, emailVerified: false, now: new Date() });
   await store.createIdentity({ principalId: 'did:privy:cm123', provider: 'apple', subject: 'apple-hidden', email: null, emailVerified: false });
   const viaApple = await resolvePrincipal(store, { provider: 'apple', subject: 'apple-hidden', email: null, emailVerified: false });
   assert.equal(viaApple.principal.id, 'did:privy:cm123');
+  await store.createPrincipal({ id: 'bs_other', email: null, emailVerified: false, now: new Date() });
+  await assert.rejects(linkVerifiedEmail(store, 'bs_other', 'alice@example.com'), { code: 'email_conflict' });
   const viaEmail = await resolvePrincipal(store, { provider: 'email', subject: 'alice@example.com', email: 'alice@example.com', emailVerified: true });
-  assert.notEqual(viaEmail.principal.id, 'did:privy:cm123');
-  assert.equal(viaEmail.created, true);
+  assert.equal(viaEmail.principal.id, 'did:privy:cm123');
+  assert.equal(viaEmail.created, false);
+  assert.equal(viaEmail.principal.emailVerified, true);
+  assert.equal(viaEmail.principal.email, 'alice@example.com');
 });
 
 test('ambiguous email matches and disabled principals are refused', async () => {

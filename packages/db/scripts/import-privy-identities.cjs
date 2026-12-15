@@ -65,7 +65,7 @@ function planUser(raw, { skipApple = false } = {}) {
       identities.push({ provider: 'apple', subject: account.subject, email: lower(account.email), emailVerified: verified && Boolean(lower(account.email)) });
     }
   }
-  return { did, email, identities };
+  return identities.length ? { did, email, identities } : null;
 }
 
 async function main() {
@@ -89,13 +89,9 @@ async function main() {
       if (!user) { stats.noUser += 1; continue; }
 
       const principal = await prisma.authPrincipal.findUnique({ where: { id: plan.did }, select: { id: true } });
-      if (!principal) {
-        stats.principalsCreated += 1;
-        if (apply) {
-          await prisma.authPrincipal.create({ data: { id: plan.did, email: plan.email, emailVerified: Boolean(plan.email) } });
-        }
-      }
+      const pending = [];
       for (const identity of plan.identities) {
+        if (pending.some(row => row.provider === identity.provider && row.providerSubject === identity.subject)) continue;
         const existing = await prisma.authIdentity.findUnique({
           where: { provider_providerSubject: { provider: identity.provider, providerSubject: identity.subject } },
           select: { principalId: true },
@@ -108,12 +104,21 @@ async function main() {
           }
           continue;
         }
-        stats.identitiesCreated += 1;
-        if (apply) {
-          await prisma.authIdentity.create({
-            data: { principalId: plan.did, provider: identity.provider, providerSubject: identity.subject, email: identity.email, emailVerified: identity.emailVerified },
-          });
-        }
+        pending.push({ provider: identity.provider, providerSubject: identity.subject, email: identity.email, emailVerified: identity.emailVerified });
+      }
+      // All subjects may already belong to other accounts. Never reserve a DID
+      // without a login, even if an identity insert races or fails.
+      if (!pending.length) continue;
+      stats.identitiesCreated += pending.length;
+      if (!principal) stats.principalsCreated += 1;
+      if (!apply) continue;
+      if (principal) {
+        await prisma.authIdentity.createMany({ data: pending.map(identity => ({ ...identity, principalId: plan.did })) });
+      } else {
+        const email = pending.find(identity => identity.provider === 'email')?.email ?? null;
+        await prisma.authPrincipal.create({
+          data: { id: plan.did, email, emailVerified: Boolean(email), identities: { create: pending } },
+        });
       }
     }
   } finally {

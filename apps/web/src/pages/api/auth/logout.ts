@@ -24,12 +24,11 @@ handler.post(async (req, res) => {
     if (presented) await authTransaction(({ sessionStore }) => revokeSessionByToken(sessionStore, presented));
     const auth = req.headers.authorization;
     if (auth?.startsWith('Bearer ')) {
-      try {
-        const claims = await verifyAccessToken(auth.slice(7), key.publicKey);
+      // Only ignore invalid/expired tokens. Database failures must reach the caller.
+      const claims = await verifyAccessToken(auth.slice(7), key.publicKey).catch(() => null);
+      if (claims) {
         await authTransaction(({ sessionStore }) => sessionStore.revokeFamily(claims.sid, new Date()));
         forgetSession(claims.sub, claims.sid);
-      } catch {
-        // Expired or invalid access token: nothing more to revoke.
       }
     }
     if (isWebClient(req)) clearRefreshCookie(res);

@@ -60,8 +60,9 @@ export function secondsUntilExpiry(token: string | undefined): number {
   }
 }
 
-export async function upstream(path: string, body: unknown, requestHeaders?: Headers): Promise<{ status: number; data: Record<string, unknown> }> {
+export async function upstream(path: string, body: unknown, requestHeaders?: Headers, accessToken?: string): Promise<{ status: number; data: Record<string, unknown> }> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
   const secret = process.env.ADMIN_PROXY_SECRET;
   const trusted = process.env.TRUST_PROXY ?? String(process.env.NODE_ENV === 'production');
   if (secret && trusted === 'true' && requestHeaders) {
