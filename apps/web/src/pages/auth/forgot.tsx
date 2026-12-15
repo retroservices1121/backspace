@@ -1,4 +1,4 @@
-// Privy is passwordless — there is no "forgot password" flow.
+// Sign-in is passwordless — there is no "forgot password" flow.
 // Existing inbound links land here and bounce to /auth/login.
 
 import React, { useEffect } from 'react';
@@ -30,7 +30,7 @@ const Forgot: ReactLayoutComponentType = () => {
       </h1>
       <p className="mt-2 text-[14px] text-ink-2 leading-snug">
         Sign-in is passwordless — you&apos;ll get a one-time code by email, or
-        you can connect with Google or a wallet.
+        you can continue with Apple or Google.
       </p>
 
       <button

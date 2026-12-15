@@ -1,13 +1,13 @@
 import { completeOnboarding, runOnboardingFollowUps, type OnboardingFollowUp, type OnboardingFollowUpInput, type OnboardingFollowUpResult, type SelfResponse, type SimpleDate, type User } from '@backspace/api-client';
 import { REJECTION_COPY, USERNAME_MAX_LENGTH, validateUsernameFormat } from '@backspace/usernames';
 import { useQueryClient } from '@tanstack/react-query';
-import { randomUUID } from 'expo-crypto';
 import type { ImagePickerAsset } from 'expo-image-picker';
 import { router } from 'expo-router';
 import { useMemo, useState } from 'react';
 import { ActivityIndicator, Alert, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuthGate } from '@/auth/auth-gate';
+import { linkEmail } from '@/auth/token-store';
 import { useSession } from '@/auth/session';
 import { Wordmark } from '@/components/brand/wordmark';
 import { AvatarPicker } from '@/components/onboarding/avatar-picker';
@@ -180,7 +180,7 @@ export default function OnboardingScreen() {
       if (!dateOfBirth) return; // Validated above.
       // POST /user, then the avatar Media row (picked photo, or a default one), then private details with
       // the date of birth and the onboarded flag (see completeOnboarding).
-      const base = { authId: session.user.id, uuid: randomUUID(), displayName: name, email: session.user.email };
+      const base = { authId: session.user.id, displayName: name, email: session.user.email };
       let created: Awaited<ReturnType<typeof completeOnboarding>>;
       try {
         created = await completeOnboarding(apiClient, { ...base, username: handle, avatar, dateOfBirth });
@@ -196,7 +196,7 @@ export default function OnboardingScreen() {
         return;
       }
       const { user, ...result } = created;
-      await settle({ user, base, followUps: [] }, result);
+      await settle({ user, base: { ...base, uuid: user.uuid }, followUps: [] }, result);
     } catch (error) {
       setSubmitError(error instanceof Error ? error.message : 'Something went wrong. Try again.');
     } finally { setSubmitting(false); }
@@ -213,6 +213,7 @@ export default function OnboardingScreen() {
     <ScrollView contentContainerStyle={[styles.body, { paddingTop: insets.top + 32, paddingBottom: insets.bottom + 24 }]} keyboardShouldPersistTaps="handled">
       <Wordmark width={150} />
       <Text style={styles.title} accessibilityRole="header">Finish setting up</Text>
+      {!session.user?.email ? <LinkEmailForm /> : <>
       <Text style={styles.copy}>{resumed && !pending && resumed.user.username ? `@${resumed.user.username} is yours. Add the missing details below to finish.` : 'Claim your handle and a few basics. You can refine the rest from settings later.'}</Text>
 
       <AvatarPicker disabled={busy || !mediaPending} onChange={setPhoto} value={photo} />
@@ -233,12 +234,47 @@ export default function OnboardingScreen() {
       <Pressable accessibilityRole="button" disabled={busy} onPress={submit} style={({ pressed }) => [styles.button, pressed && styles.pressed, busy && styles.disabled]}>{submitting ? <ActivityIndicator color={colors.ink} /> : <Text style={styles.buttonText}>{pending || createUnresolved ? 'Try again' : resumed ? 'Finish setup' : 'Create profile'}</Text>}</Pressable>
       {submitError ? <Text style={styles.error} accessibilityRole="alert">{submitError}</Text> : null}
 
+      </>}
       <View style={styles.escape}>
         {session.user?.email ? <Text style={styles.signedInAs}>Signed in as {session.user.email}</Text> : null}
         <Pressable accessibilityRole="button" disabled={busy} onPress={switchAccount}>{leaving ? <ActivityIndicator color={colors.ink2} /> : <Text style={styles.link}>Use a different account</Text>}</Pressable>
       </View>
     </ScrollView>
   </KeyboardAvoidingView>;
+}
+
+function LinkEmailForm() {
+  const [email, setEmail] = useState('');
+  const [code, setCode] = useState('');
+  const [sent, setSent] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  async function submit() {
+    setBusy(true);
+    setError('');
+    try {
+      await linkEmail(email.trim(), sent ? code : undefined);
+      setSent(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Try again.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <>
+    <Text style={styles.copy}>{sent ? `Enter the six-digit code sent to ${email}.` : 'Verify an email address to finish your profile.'}</Text>
+    {sent ? <TextInput accessibilityLabel="Verification code" style={styles.input} keyboardType="number-pad" textContentType="oneTimeCode" maxLength={6} value={code} onChangeText={setCode} editable={!busy} />
+      : <TextInput accessibilityLabel="Email address" style={styles.input} keyboardType="email-address" autoCapitalize="none" autoCorrect={false} value={email} onChangeText={setEmail} editable={!busy} />}
+    {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
+    <Pressable accessibilityRole="button" style={styles.button} disabled={busy || (sent ? !/^\d{6}$/.test(code) : !email.trim())} onPress={submit}>
+      <Text style={styles.buttonText}>{busy ? 'Please wait…' : sent ? 'Verify email' : 'Send code'}</Text>
+    </Pressable>
+    {sent && <Pressable accessibilityRole="button" disabled={busy} onPress={() => { setSent(false); setCode(''); setError(''); }}>
+      <Text style={styles.link}>Change email or request another code</Text>
+    </Pressable>}
+  </>;
 }
 
 const styles = StyleSheet.create({

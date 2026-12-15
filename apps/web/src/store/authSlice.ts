@@ -1,7 +1,6 @@
-// Auth slice. Migrated off the Firebase `User` shape (2026-05-08); the slice
-// only tracks the wallet-provider user id (Privy DID today, CDP user id post-
-// migration), the email lifted off the provider's claims, and the current
-// sign-in status. Components that need richer wallet data should call
+// Auth slice. Tracks the auth subject (User.authId), the verified sign-in
+// email, and the current sign-in status, mirrored from lib/auth/client.ts
+// by useAuthenticate. Components that need wallet data should call
 // useWallet() directly — see @src/lib/wallet.
 import { createSlice } from '@reduxjs/toolkit';
 

@@ -1,6 +1,6 @@
 import { prisma } from '@backspace/db';
 import Link from 'next/link';
-import { requireAdmin } from '@/lib/auth';
+import { requireAdminPage } from '@/lib/auth';
 
 export const dynamic = 'force-dynamic';
 
@@ -9,7 +9,7 @@ export default async function UsersPage({
 }: {
   searchParams: { q?: string };
 }) {
-  await requireAdmin();
+  await requireAdminPage();
 
   const q = searchParams.q?.trim();
   const users = await prisma.user.findMany({

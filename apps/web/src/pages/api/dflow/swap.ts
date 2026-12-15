@@ -2,7 +2,7 @@
 //
 // Takes a quoteResponse from the matching /quote call and a Solana
 // userPublicKey; returns the base64 swapTransaction the client signs
-// + submits with the Privy embedded wallet.
+// + submits with the user's embedded wallet.
 //
 // The server injects two things the client must not control:
 //   - x-api-key (DFLOW_API_KEY, server-only)

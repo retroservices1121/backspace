@@ -1,6 +1,6 @@
 // Helpers for signing + submitting Dflow swap transactions. Takes the
 // provider-agnostic SolanaWallet from lib/wallet so this module doesn't
-// know whether Privy or CDP is mounted underneath.
+// know which wallet provider is mounted underneath.
 //
 // We stay clear of wallet.signAndSendTransaction so we control the
 // RPC + can surface the txid before confirmation.

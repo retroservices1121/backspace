@@ -1,5 +1,6 @@
 import type { GateApi, GateWalletSigner } from '@backspace/markets';
 import axios from '@src/lib/axios';
+import { setOpenedCdpWallet } from './cdp';
 
 export const gateCdpProjectId = process.env.NEXT_PUBLIC_CDP_PROJECT_ID;
 
@@ -28,7 +29,7 @@ export async function openGateCdpWallet(): Promise<GateWalletSigner> {
   const { user } = await cdp.authenticateWithJWT();
   const evmAccount = user.evmAccountObjects?.[0]?.address;
   if (!evmAccount) throw new Error('Your embedded EVM wallet is unavailable.');
-  return {
+  const signer: GateWalletSigner = {
     address: evmAccount,
     signMessage: async (message) => (await cdp.signEvmMessage({ evmAccount, message })).signature,
     signTypedData: async (typedData) => (await cdp.signEvmTypedData({
@@ -40,4 +41,6 @@ export async function openGateCdpWallet(): Promise<GateWalletSigner> {
         data: transaction.data as `0x${string}`, value: BigInt(transaction.value) },
     })).transactionHash,
   };
+  setOpenedCdpWallet(signer);
+  return signer;
 }

@@ -55,7 +55,7 @@ async function place(input: Record<string, unknown>) {
   assert.ok('order' in parsed, 'order parses');
   const product = parseAccountProduct(input.product);
   const { calls, client } = recordingClient();
-  const result = await accountRequest<PlaceOrderAccept>({ store, configured: () => true, client }, 'did:privy:a', product, 'orders', {
+  const result = await accountRequest<PlaceOrderAccept>({ store, configured: () => true, client }, 'bs_user-a', product, 'orders', {
     method: 'POST', body: parsed.order,
   });
   return { calls, summary: summarizeOrderAccept(product, result, parsed.order as GateOrderBody) };

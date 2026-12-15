@@ -1,10 +1,10 @@
 import { prisma } from '@backspace/db';
-import { requireAdmin } from '@/lib/auth';
+import { requireAdminPage } from '@/lib/auth';
 
 export const dynamic = 'force-dynamic';
 
 export default async function AuditPage() {
-  await requireAdmin();
+  await requireAdminPage();
   const entries = await prisma.auditLog.findMany({
     orderBy: { createdAt: 'desc' },
     take: 200,

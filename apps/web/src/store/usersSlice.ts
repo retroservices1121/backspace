@@ -19,7 +19,7 @@ let unsubStatuses: () => void = () => {};
 /**
  * Subscribe to global presence updates and project them into
  * `state.users.onlineStatus`. The thunk reads the current user's authId
- * (set by useAuthenticate after Privy resolves) so the Ably connection
+ * (set by useAuthenticate once the session resolves) so the Ably connection
  * shares the per-DID client that announcePresence already opened.
  */
 export const initStatusListeners = createAsyncThunk(

@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { dateOfBirthError, isValidDateOfBirth, latestClientDateOfBirth } = require('../src/lib/dateOfBirth.ts');
+const { onboardingDateOfBirthError, dateOfBirthError, isValidDateOfBirth, latestClientDateOfBirth } = require('../src/lib/dateOfBirth.ts');
 
 test('the server accepts only real dates strictly before the current UTC date', () => {
   const now = new Date(Date.UTC(2026, 11, 11, 12));
@@ -33,4 +33,15 @@ test('clients stop two days before local today, which the server accepts in any 
     const shifted = new Date(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate(), local.getUTCHours());
     assert.equal(isValidDateOfBirth(latestClientDateOfBirth(shifted), utc), true, `UTC${offsetHours}`);
   }
+});
+
+test('onboarding requires a complete past date within the native birth-year range', () => {
+  const now = new Date(2026, 11, 11, 15);
+  for (const dob of [null, undefined, {}, { year: 2000, month: 2 },
+    { year: 2001, month: 2, day: 29 }, { year: 2026, month: 12, day: 11 },
+    { year: 2027, month: 1, day: 1 }, { year: 1904, month: 12, day: 31 }]) {
+    assert.ok(onboardingDateOfBirthError(dob, now));
+  }
+  assert.equal(onboardingDateOfBirthError({ year: 1905, month: 1, day: 1 }, now), null);
+  assert.equal(onboardingDateOfBirthError({ year: 2000, month: 2, day: 29 }, now), null);
 });

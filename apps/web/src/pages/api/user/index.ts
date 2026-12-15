@@ -4,18 +4,13 @@
 // Author(s): See Git History
 
 import { Prisma, User } from '@prisma/client';
-import { getPrivyUserEmailById } from '@backspace/auth';
-import { normalizeUsername } from '@backspace/usernames';
+import { REJECTION_COPY, validateUsernameFormat } from '@backspace/usernames';
+import { parseCreateUserBody } from '@src/lib/createUserInput';
 import prisma from '@src/api2/prisma';
 import { createUser, getUserByAuthId, getUserById, getUserByUsername, updateUser } from '@src/api2/user';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
 import { sendJson } from '@src/lib/sendJson';
 import { resolve } from 'path';
-
-const PRIVY_CFG = {
-  appId: process.env.PRIVY_APP_ID!,
-  appSecret: process.env.PRIVY_APP_SECRET!,
-};
 
 // Official accounts every new user auto-follows on signup so they get
 // product updates in their feed from day one. Resolved by username at
@@ -52,83 +47,34 @@ handler
     sendJson(res, user);
     resolve();
   })
-  .post(async (req, res) => {
+  .post(requireAuthMiddleware, async (req, res) => {
     const {
       body,
     } = req;
-    // Resolve the caller's email via Privy so we can honor (or block on)
-    // a waitlist reservation. Anonymous callers skip this — they cannot
-    // be matched to any reservation and the unique constraint on
-    // User.username is the final guardrail anyway.
-    // req.authId is the verified Privy DID set by the createHandler
-    // middleware. Resolve the email from it, not the access token.
-    let callerEmail: string | null = null;
-    if (req.authId) {
-      callerEmail = await getPrivyUserEmailById(req.authId, PRIVY_CFG).catch(() => null);
-      if (callerEmail) callerEmail = callerEmail.toLowerCase();
-    }
-    // Beta gate: account creation is restricted to people on the
-    // waitlist. Legacy users come in through /api/auth/claim (which
-    // rewrites an existing row) and never reach this path; everyone
-    // else must have a WaitlistEntry for their verified Privy email.
-    // Remove this block when the beta opens to the public.
-    const onWaitlist = callerEmail
-      ? await prisma.waitlistEntry.findUnique({
-        where: { email: callerEmail },
-        select: { email: true },
-      })
-      : null;
-    if (!onWaitlist) {
-      res.status(403).json({
-        error: 'not_on_waitlist',
-        message:
-          'Backspace is in private beta — join the waitlist to get access.',
-      });
+    const input = parseCreateUserBody(body, req.authId);
+    if ('error' in input) {
+      res.status(400).json({ error: 'invalid_user', message: input.error });
       return;
     }
-    // Block: if someone else reserved this exact handle on the waitlist
-    // and hasn't yet claimed it, the requester cannot grab it via direct
-    // app signup.
-    const requestedUsernameLower =
-      typeof body?.username === 'string' ? normalizeUsername(body.username) : '';
-    if (requestedUsernameLower) {
-      const conflict = await prisma.waitlistEntry.findUnique({
-        where: { usernameLower: requestedUsernameLower },
-        select: { email: true, claimedAt: true },
-      });
-      if (
-        conflict &&
-        !conflict.claimedAt &&
-        conflict.email !== callerEmail
-      ) {
-        res.status(409).json({
-          error: 'waitlist_reserved',
-          message: 'Someone reserved that username on the waitlist.',
-        });
-        return;
-      }
+    if (await getUserByAuthId(req.authId, false)) {
+      res.status(409).json({ error: 'user_exists', message: 'You already have a Backspace profile.' });
+      return;
     }
-    const user = await createUser(body);
+    const format = validateUsernameFormat(input.username);
+    if ('reason' in format) {
+      res.status(400).json({ error: 'invalid_username', message: REJECTION_COPY[format.reason] });
+      return;
+    }
+    const [availability] = await prisma.$queryRaw<Array<{ taken: boolean }>>`
+      SELECT EXISTS (SELECT 1 FROM "User" WHERE lower("username") = lower(${input.username}))
+          OR EXISTS (SELECT 1 FROM "ReservedUser" WHERE lower("username") = lower(${input.username})) AS taken
+    `;
+    if (availability.taken) {
+      res.status(409).json({ error: 'username_unavailable', message: 'That username is unavailable.' });
+      return;
+    }
+    const user = await createUser(input);
     if (user) {
-      // Honor the matching waitlist reservation, if any. We only
-      // claim the one row whose email + handle both match the new
-      // User — leaves any other reservations under the same email
-      // (a person can reserve multiple handles) unclaimed so they
-      // can be claimed on future signups.
-      if (callerEmail && requestedUsernameLower) {
-        try {
-          await prisma.waitlistEntry.updateMany({
-            where: {
-              email: callerEmail,
-              usernameLower: requestedUsernameLower,
-              claimedAt: null,
-            },
-            data: { claimedAt: new Date() },
-          });
-        } catch (e) {
-          console.warn('Failed to mark waitlist entry as claimed', e);
-        }
-      }
       try {
         const newBilling : Prisma.BillingCreateInput = {
           user: {
@@ -171,8 +117,8 @@ handler
     sendJson(res, user || null);
   });
 
-// PATCH updates the authenticated user's row. Identity comes from the Privy
-// token (req.authId), never from the body — the form cannot impersonate.
+// PATCH updates the authenticated user's row. Identity comes from the
+// session token (req.authId), never from the body — the form cannot impersonate.
 handler.use(requireAuthMiddleware).patch(async (req, res) => {
   const body = req.body as UpdateUserBody;
   const me = await getUserByAuthId(req.authId, false);

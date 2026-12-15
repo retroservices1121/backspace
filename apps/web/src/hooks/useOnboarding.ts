@@ -3,17 +3,17 @@
 // Proprietary and confidential
 // Author(s): See Git History
 
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { MediaUse } from '@prisma/client';
 import { useAxios } from '@src/hooks/useAxios';
 import useUser from '@src/hooks/useUser';
-import { dateOfBirthError } from '@src/lib/dateOfBirth';
+import type { CreateUserBody } from '@src/lib/createUserInput';
+import { onboardingDateOfBirthError } from '@src/lib/dateOfBirth';
 import { mediaStorage } from '@src/lib/media';
 import { CreateMediaBody } from '@src/types/requests/media';
-import { CreatePrivateUserBody, CreateUserBody, CreateUserStateBody } from '@src/types/requests/user';
+import { CreatePrivateUserBody, CreateUserStateBody } from '@src/types/requests/user';
 import { getFileExtension } from '@src/utils/common_utils';
 import { defaultAvatar } from '@src/utils/constants';
-import { v4 as uuidv4 } from 'uuid';
 
 import { RootState,  useAppSelector } from 'store/store';
 import { OnboardingFields, OnboardingFormState } from 'types/auth';
@@ -43,40 +43,6 @@ export const useOnboarding = () => {
   const { user } = useUser();
   const auth  = useAppSelector((state: RootState) => state.auth);
   const [isOnboarded, setIsOnboarded] = useState<boolean>(user?.state?.onboarded);
-  const [reservedUsername, setReservedUsername] = useState<string | null>(null);
-
-  // If this email pre-claimed a username on the landing-page waitlist,
-  // surface it so the form can pre-fill. The check endpoint already
-  // treats the caller's own reservation as available, so they can submit
-  // it without a conflict.
-  useEffect(() => {
-    if (!auth?.authId) return;
-    let cancelled = false;
-    (async () => {
-      try {
-        const { data } = await axios.get('waitlist/me');
-        if (cancelled) return;
-        if (data?.found && data.username) {
-          setReservedUsername(data.username);
-        }
-      } catch {
-        // Anonymous, or no Privy email — nothing to pre-fill.
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [auth?.authId]);
-
-  const checkUsername = async (username: string) => {
-    // /api/waitlist/check is the consolidated check: format + User table
-    // + ReservedUser + WaitlistEntry (excluding caller's own reservation).
-    const { data } = await axios.get(
-      `waitlist/check?u=${encodeURIComponent(username)}`,
-    );
-    return Boolean(data?.available);
-  };
-
   /**
    * Reloads the caller's own User row (GET /user/self). A previous attempt may have created it even if its
    * response was lost, so every submit starts here. Throws when it cannot be loaded: nothing is written
@@ -107,20 +73,19 @@ export const useOnboarding = () => {
    * against the /api/private rules before anything is written. POST /user is only sent when the reload
    * shows no row; after that only the missing writes run, in order, and the onboarded flag is set last,
    * once the avatar and private details (with the date of birth) are saved.
-   * @param existing the caller's row from `loadExistingUser`, or null when it has none
    */
-  const submitOnboarding = async (formState: OnboardingFormState, existing: ExistingUser | null) => {
+  const submitOnboarding = async (formState: OnboardingFormState) => {
     const dob = formState[OnboardingFields.DateOfBirth];
-    const dobProblem = dateOfBirthError(dob);
+    if (!dob) throw new Error('Add your date of birth.');
+    const dobProblem = onboardingDateOfBirthError(dob);
     if (dobProblem) throw new Error(dobProblem);
 
     const firstName = formState[OnboardingFields.Firstname];
     const lastName = formState[OnboardingFields.Lastname];
+    const existing = await loadExistingUser();
     const profile = existing ?? await createUser({
       username: formState[OnboardingFields.Username],
       name: `${firstName} ${lastName}`,
-      authId: auth.authId,
-      uuid: uuidv4(),
     });
     if (!profile) return false;
     const connectMe = { connect: { authId: auth.authId } };
@@ -137,9 +102,8 @@ export const useOnboarding = () => {
       requireSavedRow((await axios.post('media', newMedia)).data);
     }
 
-    // Private details. Date of birth is optional on the web form — only sent when picked.
     // Each write must answer 2xx with the saved row; anything else throws (see requireSavedRow).
-    const dobFields = dob ? { dobYear: dob.year, dobMonth: dob.month, dobDay: dob.day } : {};
+    const dobFields = { dobYear: dob.year, dobMonth: dob.month, dobDay: dob.day };
     if (!profile.private) {
       const newPrivateUser : CreatePrivateUserBody = {
         user: connectMe,
@@ -155,7 +119,7 @@ export const useOnboarding = () => {
         if (conflictCode(error) !== 'private_exists') throw error;
         requireSavedRow((await axios.patch('private', { firstName, lastName, ...dobFields })).data?.user);
       }
-    } else if (dob && !profile.hasDateOfBirth) {
+    } else if (!profile.hasDateOfBirth) {
       requireSavedRow((await axios.patch('private', dobFields)).data?.user);
     }
 
@@ -180,9 +144,6 @@ export const useOnboarding = () => {
 
   return {
     isOnboarded,
-    checkUsername,
-    loadExistingUser,
     submit: submitOnboarding,
-    reservedUsername,
   };
 };

@@ -204,13 +204,13 @@ const ok = (data: unknown) => ({ body: { code: 0, message: 'success', data } });
 
 test('resolveRegisteredWallet returns the persisted lowercase address only for active registrations', async () => {
   const store = new MemoryStore();
-  assert.equal(await resolveRegisteredWallet(store, 'did:privy:a'), null);
-  await store.save('did:privy:a', { ...registeredRow(), address: ADDRESS_0_CHECKSUM });
-  assert.equal(await resolveRegisteredWallet(store, 'did:privy:a'), ADDRESS_0);
-  await store.save('did:privy:a', { ...registeredRow(), active: false });
-  assert.equal(await resolveRegisteredWallet(store, 'did:privy:a'), null);
-  await store.save('did:privy:a', { ...registeredRow(), registeredAt: null });
-  assert.equal(await resolveRegisteredWallet(store, 'did:privy:a'), null);
+  assert.equal(await resolveRegisteredWallet(store, 'bs_user-a'), null);
+  await store.save('bs_user-a', { ...registeredRow(), address: ADDRESS_0_CHECKSUM });
+  assert.equal(await resolveRegisteredWallet(store, 'bs_user-a'), ADDRESS_0);
+  await store.save('bs_user-a', { ...registeredRow(), active: false });
+  assert.equal(await resolveRegisteredWallet(store, 'bs_user-a'), null);
+  await store.save('bs_user-a', { ...registeredRow(), registeredAt: null });
+  assert.equal(await resolveRegisteredWallet(store, 'bs_user-a'), null);
   assert.equal(await resolveRegisteredWallet(store, ''), null);
 });
 
@@ -218,11 +218,11 @@ test('accountRequest: 503 without Broker keys, 409 gate_registration_required wh
   const store = new MemoryStore();
   const { calls, client } = gate({});
   await assert.rejects(
-    accountRequest({ store, configured: () => false, client }, 'did:privy:a', 'prediction', 'assets'),
+    accountRequest({ store, configured: () => false, client }, 'bs_user-a', 'prediction', 'assets'),
     (error: unknown) => error instanceof GateAccountError && error.status === 503 && error.code === 'gate_broker_not_configured',
   );
   await assert.rejects(
-    accountRequest({ store, configured: () => true, client }, 'did:privy:a', 'prediction', 'assets'),
+    accountRequest({ store, configured: () => true, client }, 'bs_user-a', 'prediction', 'assets'),
     (error: unknown) => error instanceof GateAccountError && error.status === 409 && error.code === 'gate_registration_required',
   );
   assert.equal(calls.length, 0, 'Gate is never called for an unregistered user');
@@ -230,30 +230,30 @@ test('accountRequest: 503 without Broker keys, 409 gate_registration_required wh
 
 test('accountRequest sends the registered wallet header for a registered user', async () => {
   const store = new MemoryStore();
-  await store.save('did:privy:a', registeredRow());
+  await store.save('bs_user-a', registeredRow());
   const { calls, client } = gate({ 'GET /api/v4/broker/prediction/assets': () => ({ body: { fund_total: '10' } }) });
-  const assets = await accountRequest<{ fund_total: string }>({ store, configured: () => true, client }, 'did:privy:a', 'prediction', 'assets');
+  const assets = await accountRequest<{ fund_total: string }>({ store, configured: () => true, client }, 'bs_user-a', 'prediction', 'assets');
   assert.equal(assets.fund_total, '10');
   assert.equal(calls[0]?.headers['X-User-Wallet-Address'], ADDRESS_0);
 });
 
 test('accountRequest maps Gate failures to fixed client-safe errors', async () => {
   const store = new MemoryStore();
-  await store.save('did:privy:a', registeredRow());
+  await store.save('bs_user-a', registeredRow());
   const leak = 'SIGN=deadbeef';
   const { client } = gate({
     'GET /api/v4/broker/prediction/assets': () => ({ status: 403, body: { label: leak, message: leak } }),
     'GET /api/v4/broker/prediction/orders': () => ({ status: 409, body: { label: 'USER_NOT_FOUND' } }),
     'GET /api/v4/broker/prediction/positions': () => ({ status: 400, body: { label: 'BALANCE_NOT_ENOUGH', message: leak } }),
   });
-  await assert.rejects(accountRequest({ store, configured: () => true, client }, 'did:privy:a', 'prediction', 'assets'), (error: unknown) => {
+  await assert.rejects(accountRequest({ store, configured: () => true, client }, 'bs_user-a', 'prediction', 'assets'), (error: unknown) => {
     const e = error as GateAccountError;
     assert.equal(e.code, 'gate_broker_rejected');
     assert.ok(!e.message.includes('SIGN'));
     return true;
   });
-  await assert.rejects(accountRequest({ store, configured: () => true, client }, 'did:privy:a', 'prediction', 'orders'), { status: 422, code: 'gate_rejected' });
-  await assert.rejects(accountRequest({ store, configured: () => true, client }, 'did:privy:a', 'prediction', 'positions'), (error: unknown) => {
+  await assert.rejects(accountRequest({ store, configured: () => true, client }, 'bs_user-a', 'prediction', 'orders'), { status: 422, code: 'gate_rejected' });
+  await assert.rejects(accountRequest({ store, configured: () => true, client }, 'bs_user-a', 'prediction', 'positions'), (error: unknown) => {
     const e = error as GateAccountError;
     assert.equal(e.code, 'gate_balance_not_enough');
     assert.equal(e.message, 'Insufficient balance on Gate for this order.');
@@ -286,7 +286,7 @@ const resolveOnly = (...registered: string[]) => (address: string) => ok(registe
 test('challenge asks Gate for the evm sign-message of the lowercased address', async () => {
   const store = new MemoryStore();
   const { calls, client } = registrationGate();
-  const challenge = await registrationChallenge({ store, configured: () => true, client }, 'did:privy:a', ADDRESS_0_CHECKSUM);
+  const challenge = await registrationChallenge({ store, configured: () => true, client }, 'bs_user-a', ADDRESS_0_CHECKSUM);
   assert.deepEqual(challenge, { chain: 'evm', address: ADDRESS_0, message: MESSAGE, timestamp: TS });
   assert.equal(calls[0]?.url.search, `?chain=evm&address=${ADDRESS_0}`);
 });
@@ -294,7 +294,7 @@ test('challenge asks Gate for the evm sign-message of the lowercased address', a
 test('registration verifies the signature, registers with an Idempotency-Key, resolves, then persists', async () => {
   const store = new MemoryStore();
   const { calls, client } = registrationGate();
-  const record = await completeRegistration({ store, configured: () => true, client, now: () => TS + 30 }, 'did:privy:a', {
+  const record = await completeRegistration({ store, configured: () => true, client, now: () => TS + 30 }, 'bs_user-a', {
     address: ADDRESS_0_CHECKSUM, message: MESSAGE, signature: SIG_BY_0, timestamp: TS,
   });
   assert.equal(record.address, ADDRESS_0);
@@ -308,14 +308,14 @@ test('registration verifies the signature, registers with an Idempotency-Key, re
   assert.ok((register.headers['Idempotency-Key'] || '').length > 0);
   assert.deepEqual(JSON.parse(register.body || '{}'), { chain: 'evm', address: ADDRESS_0, sign: SIG_BY_0, timestamp: TS });
   assert.ok(calls.some((call) => call.url.pathname.endsWith('/users/resolve')));
-  assert.equal(await resolveRegisteredWallet(store, 'did:privy:a'), ADDRESS_0);
+  assert.equal(await resolveRegisteredWallet(store, 'bs_user-a'), ADDRESS_0);
 });
 
 test('registration rejects a signature that does not recover to the claimed address, before calling Gate', async () => {
   const store = new MemoryStore();
   const { calls, client } = registrationGate();
   await assert.rejects(
-    completeRegistration({ store, configured: () => true, client, now: () => TS }, 'did:privy:a', {
+    completeRegistration({ store, configured: () => true, client, now: () => TS }, 'bs_user-a', {
       address: ADDRESS_0, message: MESSAGE, signature: SIG_BY_1, timestamp: TS,
     }),
     (error: unknown) => error instanceof GateAccountError && error.status === 400 && error.code === 'gate_signature_mismatch',
@@ -328,7 +328,7 @@ test('registration rejects stale signing messages', async () => {
   const store = new MemoryStore();
   const { calls, client } = registrationGate();
   await assert.rejects(
-    completeRegistration({ store, configured: () => true, client, now: () => TS + 3600 }, 'did:privy:a', {
+    completeRegistration({ store, configured: () => true, client, now: () => TS + 3600 }, 'bs_user-a', {
       address: ADDRESS_0, message: MESSAGE, signature: SIG_BY_0, timestamp: TS,
     }),
     (error: unknown) => error instanceof GateAccountError && error.code === 'gate_signing_message_expired',
@@ -338,10 +338,10 @@ test('registration rejects stale signing messages', async () => {
 
 test('a wallet linked to another Backspace user cannot be registered again', async () => {
   const store = new MemoryStore();
-  await store.save('did:privy:other', registeredRow());
+  await store.save('bs_user-other', registeredRow());
   const { calls, client } = registrationGate();
   await assert.rejects(
-    completeRegistration({ store, configured: () => true, client, now: () => TS }, 'did:privy:a', {
+    completeRegistration({ store, configured: () => true, client, now: () => TS }, 'bs_user-a', {
       address: ADDRESS_0, message: MESSAGE, signature: SIG_BY_0, timestamp: TS,
     }),
     (error: unknown) => error instanceof GateAccountError && error.status === 409 && error.code === 'gate_wallet_in_use',
@@ -353,26 +353,26 @@ test('unconfirmed registration keeps its reservation and can retry the same wall
   const store = new MemoryStore();
   const { client } = registrationGate({ registered: false, broker_id: 'b' });
   await assert.rejects(
-    completeRegistration({ store, configured: () => true, client, now: () => TS }, 'did:privy:a', {
+    completeRegistration({ store, configured: () => true, client, now: () => TS }, 'bs_user-a', {
       address: ADDRESS_0, message: MESSAGE, signature: SIG_BY_0, timestamp: TS,
     }),
     (error: unknown) => error instanceof GateAccountError && error.code === 'gate_registration_unconfirmed',
   );
-  assert.equal(await store.ownerOfAddress('evm', ADDRESS_0), 'did:privy:a');
-  assert.equal(await resolveRegisteredWallet(store, 'did:privy:a'), null);
+  assert.equal(await store.ownerOfAddress('evm', ADDRESS_0), 'bs_user-a');
+  assert.equal(await resolveRegisteredWallet(store, 'bs_user-a'), null);
   const retry = registrationGate();
-  await completeRegistration({ store, configured: () => true, client: retry.client, now: () => TS }, 'did:privy:a', {
+  await completeRegistration({ store, configured: () => true, client: retry.client, now: () => TS }, 'bs_user-a', {
     address: ADDRESS_0, message: MESSAGE, signature: SIG_BY_0, timestamp: TS,
   });
-  assert.equal(await resolveRegisteredWallet(store, 'did:privy:a'), ADDRESS_0);
+  assert.equal(await resolveRegisteredWallet(store, 'bs_user-a'), ADDRESS_0);
 });
 
 test('an already-registered wallet re-registers (Gate re-verifies) and keeps its first registeredAt', async () => {
   const store = new MemoryStore();
   const first = new Date((TS - 86400) * 1000);
-  await store.save('did:privy:a', { ...registeredRow(), registeredAt: first, active: false });
+  await store.save('bs_user-a', { ...registeredRow(), registeredAt: first, active: false });
   const { calls, client } = registrationGate();
-  const record = await completeRegistration({ store, configured: () => true, client, now: () => TS }, 'did:privy:a', {
+  const record = await completeRegistration({ store, configured: () => true, client, now: () => TS }, 'bs_user-a', {
     address: ADDRESS_0, message: MESSAGE, signature: SIG_BY_0, timestamp: TS,
   });
   assert.ok(calls.some((call) => call.url.pathname.endsWith('/users/register')));
@@ -382,11 +382,11 @@ test('an already-registered wallet re-registers (Gate re-verifies) and keeps its
 
 test('refreshRegistration deactivates a mapping Gate no longer reports as registered', async () => {
   const store = new MemoryStore();
-  await store.save('did:privy:a', registeredRow());
+  await store.save('bs_user-a', registeredRow());
   const { client } = registrationGate({ registered: false, broker_id: 'b' });
-  const record = await refreshRegistration({ store, configured: () => true, client, now: () => TS }, 'did:privy:a');
+  const record = await refreshRegistration({ store, configured: () => true, client, now: () => TS }, 'bs_user-a');
   assert.equal(record && record.active, false);
-  assert.equal(await resolveRegisteredWallet(store, 'did:privy:a'), null);
+  assert.equal(await resolveRegisteredWallet(store, 'bs_user-a'), null);
 });
 
 test('Gate registration rejections surface as a fixed registration error', async () => {
@@ -396,7 +396,7 @@ test('Gate registration rejections surface as a fixed registration error', async
     'GET /api/v4/dexbuilder/users/resolve': () => ok(UNREGISTERED),
   });
   await assert.rejects(
-    completeRegistration({ store, configured: () => true, client, now: () => TS }, 'did:privy:a', {
+    completeRegistration({ store, configured: () => true, client, now: () => TS }, 'bs_user-a', {
       address: ADDRESS_0, message: MESSAGE, signature: SIG_BY_0, timestamp: TS,
     }),
     (error: unknown) => {
@@ -408,7 +408,7 @@ test('Gate registration rejections surface as a fixed registration error', async
   );
   assert.equal(await store.ownerOfAddress('evm', ADDRESS_0), null);
   const retry = registrationGate();
-  const record = await completeRegistration({ store, configured: () => true, client: retry.client, now: () => TS }, 'did:privy:a', {
+  const record = await completeRegistration({ store, configured: () => true, client: retry.client, now: () => TS }, 'bs_user-a', {
     address: ADDRESS_1, message: MESSAGE, signature: SIG_BY_1, timestamp: TS,
   });
   assert.equal(record.address, ADDRESS_1);
@@ -463,7 +463,7 @@ test('a concurrent binding conflict stops registration before the Gate request',
   const store = new ConflictingStore();
   const { calls, client } = gate({});
   await assert.rejects(
-    completeRegistration({ store, configured: () => true, client, now: () => TS }, 'did:privy:a', {
+    completeRegistration({ store, configured: () => true, client, now: () => TS }, 'bs_user-a', {
       address: ADDRESS_0, message: MESSAGE, signature: SIG_BY_0, timestamp: TS,
     }),
     (error: unknown) => error instanceof GateAccountError && error.code === 'gate_wallet_conflict',

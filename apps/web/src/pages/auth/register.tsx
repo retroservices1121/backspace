@@ -1,12 +1,11 @@
-// The wallet provider doesn't distinguish login from register —
-// same modal, same flow. We keep /auth/register as a separate URL
-// so existing inbound links resolve; it opens the provider's modal
-// then routes to onboarding on first sign-in.
+// Sign-in and sign-up are the same flow (an account is created on first
+// sign-in). /auth/register stays as a URL so existing inbound links
+// resolve; it sends people to /auth/login, or to onboarding when already
+// signed in.
 
 import React, { useEffect } from 'react';
 import { ReactLayoutComponentType } from 'react-layout';
 import { useRouter } from 'next/router';
-import { useWallet } from '@src/lib/wallet';
 import useAuthentication from '@src/hooks/useAuthenticate';
 import { AuthStatus } from '@src/store/authSlice';
 import AuthLayout from 'layouts/authLayout';
@@ -21,7 +20,6 @@ const Register: ReactLayoutComponentType = () => {
   const dispatch = useAppDispatch();
   const router = useRouter();
   const authStatus = useAuthentication();
-  const { ready, authenticated, login } = useWallet();
 
   useEffect(() => { dispatch(setPageTitle(pageTitle)); }, []);
 
@@ -37,14 +35,14 @@ const Register: ReactLayoutComponentType = () => {
         Create your account
       </h1>
       <p className="mt-2 text-[14px] text-ink-2 leading-snug">
-        Email, Google, Apple, or a wallet. Backspace creates your handle and
-        a self-custodial wallet in one step.
+        Use your email, Apple or Google. Your account is created when you
+        first sign in.
       </p>
 
       <button
         type="button"
-        onClick={login}
-        disabled={!ready || authenticated}
+        onClick={() => router.push(APP.AUTH.LOGIN)}
+        disabled={authStatus === AuthStatus.SignedIn}
         className="
           mt-6 w-full h-[48px] rounded-full
           bg-brand hover:bg-brand-2

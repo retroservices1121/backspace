@@ -7,16 +7,16 @@ import '../styles/globals.css';
 // Overridable per-environment in case the landing moves; default
 // matches the prod subdomain.
 const SITE_URL =
-  process.env.NEXT_PUBLIC_SITE_URL ?? 'https://waitlist.backspace.to';
+  process.env.NEXT_PUBLIC_SITE_URL ?? 'https://backspace.to';
 const OG_IMAGE = `${SITE_URL}/og.png`;
 const DESCRIPTION =
-  'The new social layer for markets. Reserve your handle before launch.';
+  'The new social layer for markets. Sign in to Backspace.';
 
 export default function App({ Component, pageProps }: AppProps) {
   return (
     <>
       <Head>
-        <title>Backspace — Join the Waitlist</title>
+        <title>Backspace</title>
         <meta name="viewport" content="width=device-width, initial-scale=1" />
         <meta name="description" content={DESCRIPTION} />
         <meta name="theme-color" content="#08070d" />
@@ -26,7 +26,7 @@ export default function App({ Component, pageProps }: AppProps) {
             the fallback Twitter/X reads if twitter:* tags are absent. */}
         <meta property="og:type" content="website" />
         <meta property="og:site_name" content="Backspace" />
-        <meta property="og:title" content="Backspace — Join the Waitlist" />
+        <meta property="og:title" content="Backspace" />
         <meta property="og:description" content={DESCRIPTION} />
         <meta property="og:url" content={SITE_URL} />
         <meta property="og:image" content={OG_IMAGE} />
@@ -35,11 +35,11 @@ export default function App({ Component, pageProps }: AppProps) {
         <meta property="og:image:alt" content="Backspace — the new social layer for markets" />
 
         {/* Twitter / X Card. summary_large_image renders the OG image
-            as a hero card when waitlist.backspace.to/* URLs are shared. */}
+            as a hero card when landing links are shared. */}
         <meta name="twitter:card" content="summary_large_image" />
         <meta name="twitter:site" content="@backspacehq" />
         <meta name="twitter:creator" content="@backspacehq" />
-        <meta name="twitter:title" content="Backspace — Join the Waitlist" />
+        <meta name="twitter:title" content="Backspace" />
         <meta name="twitter:description" content={DESCRIPTION} />
         <meta name="twitter:image" content={OG_IMAGE} />
         <meta name="twitter:image:alt" content="Backspace — the new social layer for markets" />

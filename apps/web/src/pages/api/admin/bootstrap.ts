@@ -8,18 +8,18 @@
 // Two layers of safety so a leaked secret doesn't let an attacker
 // promote themselves on a live system:
 //   1. Two-header gate:
-//        Authorization:    Bearer <Privy session token>  (identifies the user to promote)
+//        Authorization:    Bearer <Backspace access token>  (identifies the user to promote)
 //        X-Bootstrap-Secret: <ADMIN_BOOTSTRAP_SECRET>     (proves the operator authorized it)
 //      The bootstrap secret lives in a dedicated header because the
 //      Authorization slot is already owned by requireAuthMiddleware
-//      for the Privy token — sharing it made the endpoint unreachable.
+//      for the access token — sharing it made the endpoint unreachable.
 //      Rotate ADMIN_BOOTSTRAP_SECRET per environment, ideally on use.
 //   2. One-shot: refuses if any User.platformPermission='ADMIN'
 //      already exists. After that the proper escalation path is
 //      another admin promoting via the admin app (or a manual
 //      Prisma update for emergencies).
 //
-// Caller must already be signed in via Privy — promoting an
+// Caller must already be signed in — promoting an
 // anonymous request makes no sense (the row to update is the
 // caller's). Identity from req.authId.
 

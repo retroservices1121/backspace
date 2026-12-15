@@ -7,7 +7,10 @@ const claimResponseSchema = z.union([
   z.object({ claimed: z.literal(false), reason: z.enum(['no_email', 'no_match']) }),
 ]);
 
-/** Claim a legacy account using the verified session identity. */
+/**
+ * Compatibility check after a null /user/self. Older accounts are now linked at sign-in by verified email,
+ * so the server only reports whether the caller already has a User row (`alreadyExists`) or not (`no_match`).
+ */
 export function claimAccount(client: ApiClient) {
   return client.request('/auth/claim', { method: 'POST', schema: claimResponseSchema });
 }

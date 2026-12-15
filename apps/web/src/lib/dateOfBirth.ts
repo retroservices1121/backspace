@@ -46,3 +46,14 @@ export function dateOfBirthError(dob: Partial<DateOfBirth> | null | undefined, n
   const tooLate = Date.UTC(year, month - 1, day) > Date.UTC(latest.year, latest.month - 1, latest.day);
   return tooLate ? 'Enter a real date of birth in the past.' : null;
 }
+
+export const DOB_MAX_AGE_YEARS = 121;
+
+/** Onboarding requires a date within the same birth-year range as native. */
+export function onboardingDateOfBirthError(
+  dob: Partial<DateOfBirth> | null | undefined, now = new Date(),
+): string | null {
+  if (!dob) return 'Add your date of birth.';
+  if (dob.year !== undefined && dob.year < now.getFullYear() - DOB_MAX_AGE_YEARS) return 'Enter a valid date of birth.';
+  return dateOfBirthError(dob, now);
+}

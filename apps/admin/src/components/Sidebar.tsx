@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import { SignOutButton } from './SignOutButton';
 
 const NAV = [
   { href: '/users', label: 'Users' },
@@ -25,6 +26,7 @@ export function Sidebar() {
           </li>
         ))}
       </ul>
+      <SignOutButton />
     </nav>
   );
 }

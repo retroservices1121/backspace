@@ -1,12 +1,3 @@
-# @backspace/landing
+# Backspace landing page
 
-Marketing landing page. Waitlist signup + pre-launch username reservation.
-
-- `pnpm --filter @backspace/landing dev` — local dev on port 3001
-- `pnpm --filter @backspace/landing build && pnpm --filter @backspace/landing start` — prod
-- Shares `@backspace/db` and `@backspace/usernames` with `apps/web`; a
-  reservation here is honored on Privy signup in the main app
-  (see `apps/web/src/pages/api/user/index.ts` and
-  `apps/web/src/hooks/useOnboarding.ts`).
-
-See `DEPLOY.md` for Railway config and env vars.
+Run `pnpm --filter @backspace/landing dev` for local development on port 3001. The sign-in button opens the web app. See [deployment notes](DEPLOY.md).

@@ -49,6 +49,11 @@ const initialState : UserSliceType = {
   id: undefined,
   uuid: undefined,
   authId: undefined,
+  legacyAuthId: null,
+  publicAccuracy: false,
+  hasCompletedTour: false,
+  primaryTradingWalletAddress: null,
+  accountType: 'PERSON',
   createdAt: undefined,
   username: undefined,
   bio: undefined,
@@ -125,7 +130,7 @@ export const updateMemberships = createAsyncThunk(
 export const fetchUserBase = createAsyncThunk<User, string>(
   `${NAMESPACE}/fetchUserBase`,
   async (authId) => {
-    const { data } = await axios().get(`/user?authId=${authId}`);
+    const { data } = await axios().get(`/user?authId=${encodeURIComponent(String(authId))}`);
     return data;
   },
 );
@@ -166,21 +171,18 @@ const login = createAsyncThunk<void, string>(
 );
 
 /**
- * Called on app startup once Privy resolves an authenticated session.
+ * Called on app startup once the Backspace session resolves.
  *
- * Three states need to be untangled here:
- *   1. Returning user — User row keyed by Privy DID exists in Postgres.
- *      `login()` populates state.user; nothing else to do.
- *   2. Returning legacy user — row exists keyed by their old Firebase
- *      UID, with `Private.email` matching the email Privy verified.
- *      The first /user/self returns null. We POST /api/auth/claim, which
- *      atomically rewrites User.authId to the Privy DID. We then re-fetch.
- *   3. Brand-new user — no row anywhere. Claim returns no_match, the
- *      user lands on /auth/onboarding (useAuthenticate redirect once
- *      `bootstrapping` flips false), and useOnboarding creates the row.
+ *   1. Returning user — User row keyed by the auth subject exists.
+ *      `login()` populates state.user; nothing else to do. This includes
+ *      accounts from before first-party sign-in: they are linked to their
+ *      existing User.authId at sign-in by verified email (server side).
+ *   2. Brand-new user — no row. The user lands on /auth/onboarding
+ *      (useAuthenticate redirect once `bootstrapping` flips false), and
+ *      useOnboarding creates the row.
  *
  * `bootstrapping` is held true for the whole pipeline so the onboarding
- * redirect cannot fire between the initial fetch and the claim attempt.
+ * redirect cannot fire before the initial fetch finishes.
  */
 export const autoLogin = createAsyncThunk(
   `${NAMESPACE}/autologin`,
@@ -189,21 +191,6 @@ export const autoLogin = createAsyncThunk(
     try {
       await thunkAPI.dispatch(login(authId));
       setPushToken(authId);
-
-      const afterLogin = thunkAPI.getState() as RootState;
-      if (afterLogin.user.id) return; // case 1 — done.
-
-      // Cases 2 / 3: no row found by Privy DID. Try to claim a legacy row.
-      try {
-        const { data } = await axios().post('/auth/claim');
-        if (data?.claimed) {
-          await thunkAPI.dispatch(fetchUser(authId));
-        }
-      } catch (err) {
-        // Network or server error — log and let the user fall through to
-        // onboarding. A future autoLogin (next page load) will retry.
-        console.warn('Claim attempt failed', err);
-      }
     } finally {
       thunkAPI.dispatch(setBootstrapping(false));
     }

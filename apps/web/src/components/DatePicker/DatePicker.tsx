@@ -4,9 +4,10 @@
 // Author(s): See Git History
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import Select, { OptionProps, SelectInstance, StylesConfig } from 'react-select';
+import Select, { OptionProps, StylesConfig } from 'react-select';
 import { useTheme } from 'styled-components';
 
+import { DOB_MAX_AGE_YEARS } from 'lib/dateOfBirth';
 import { SimpleDate } from 'types/documents';
 import { Input } from 'types/forms';
 
@@ -43,12 +44,11 @@ function getDays(month: number, year: number) {
   return days;
 }
 
-const YEARS_TO_SHOW = 122; // based on oldest person alive
 const THIS_YEAR = new Date().getFullYear();
 
 function getYears(currentYear: number = THIS_YEAR) {
   const years: Option[] = [];
-  for (let i = currentYear; i > currentYear - YEARS_TO_SHOW; i--) {
+  for (let i = currentYear; i >= THIS_YEAR - DOB_MAX_AGE_YEARS; i--) {
     years.push({
       value: i, label: i.toString(),
     });
@@ -60,7 +60,7 @@ function getYears(currentYear: number = THIS_YEAR) {
 type Props = {
   label?: string;
   value?: SimpleDate;
-  onChange: (date: SimpleDate) => void;
+  onChange: (date: SimpleDate | null) => void;
   /** Latest selectable date; later years, months and days are not offered. */
   latest?: SimpleDate;
 };
@@ -96,14 +96,10 @@ const DatePicker: React.FC<Props> = ({
     if (month && month > monthOptions.length) setMonth(monthOptions.length);
   }, [monthOptions]);
 
-  // The day needs to be a controlled field in case the user picks a day
-  // that would then become out of range when a different year is picked.
-  const daysRef = useRef<SelectInstance<Option>>(null);
+  // Changing month or year can invalidate a previously selected day.
   useEffect(() => {
-    if (day && day > dayOptions.length) {
-      daysRef?.current?.clearValue();
-    }
-  }, [dayOptions]);
+    if (day && day > dayOptions.length) setDay(undefined);
+  }, [day, dayOptions]);
 
   //Get defaults, and keep them updated
   useEffect(() => {
@@ -113,13 +109,10 @@ const DatePicker: React.FC<Props> = ({
   }, [value]);
 
   useEffect(() => {
-    if (year && month && day) {
-      let temp : SimpleDate = {
-        month: month,
-        day: day,
-        year: year,
-      };
-      onChange(temp);
+    if (year && month && day && day <= dayOptions.length && month <= monthOptions.length) {
+      onChange({ year, month, day });
+    } else if (value) {
+      onChange(null);
     }
   }, [year, month, day]);
 
@@ -184,9 +177,8 @@ const DatePicker: React.FC<Props> = ({
 
       <Select<Option>
         options={dayOptions}
-        value={day && dayOptions[day - 1] || undefined}
-        onChange={(newValue) => setDay(newValue?.value || 1)}
-        ref={daysRef}
+        value={day && dayOptions[day - 1] || null}
+        onChange={(newValue) => setDay(newValue?.value)}
         styles={customStyles}
         placeholder='Day'
       />

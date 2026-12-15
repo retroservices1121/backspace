@@ -73,7 +73,7 @@ type Props = {
     usdAmount: string;
   }) => Promise<void> | void;
   // Trade-gating UI injected by the connector (PostMarketCard /
-  // CatalogMarketCard) — keeps MarketCard presentational and Privy-free.
+  // CatalogMarketCard) — keeps MarketCard presentational and wallet-SDK-free.
   readinessSlot?: React.ReactNode;
   // Live midpoint prices keyed by outcome externalId (the CLOB token
   // id), streamed from the market-channel websocket. When present for

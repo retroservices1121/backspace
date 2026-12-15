@@ -4,14 +4,11 @@
 // Author(s): See Git History
 
 import { QueryClient, QueryClientProvider } from 'react-query';
-import { PrivyProvider } from '@privy-io/react-auth';
 import CreatePost from '@src/components/CreatePost';
 import Loading from '@src/components/Loading';
 import AppWelcome from '@src/components/modals/AppWelcome';
 import PostViewer from '@src/components/modals/PostViewer';
 import useAuthentication from '@src/hooks/useAuthenticate';
-import { useWalletSync } from '@src/hooks/useWalletSync';
-import { solanaRpcUrl } from '@src/lib/dflow/config';
 import { AuthStatus } from '@src/store/authSlice';
 import { isPublicMarketRoute } from '@src/lib/markets/entry';
 import { AppLayoutProps } from 'next/app';
@@ -30,34 +27,18 @@ import ThemeProvider from 'styles/ThemeProvider';
 import 'styles/globals.css';
 import 'styles/common.css';
 
-const PRIVY_APP_ID = process.env.NEXT_PUBLIC_PRIVY_APP_ID;
-
-// Dflow spot trading runs on Solana. The Privy v1.99 SDK ships with
-// Solana support — useSolanaWallets() returns ConnectedSolanaWallet
-// instances. solanaClusters tells Privy which RPC to broadcast through;
-// we only override when we have a paid RPC URL configured so dev still
-// works against the public mainnet-beta default.
-const SOLANA_RPC_URL = solanaRpcUrl();
-const solanaClusters = SOLANA_RPC_URL
-  ? [{ name: 'mainnet-beta' as const, rpcUrl: SOLANA_RPC_URL }]
-  : undefined;
-
 // Give JSON support for BigInts to the app
 // See https://github.com/GoogleChromeLabs/jsbi/issues/30
 (BigInt.prototype as any).toJSON = function () { return this.toString(); };
 
 const EmptyLayout = ({ children }) => <>{children}</>;
 
-// Everything that consumes Privy (useAuthentication, useWalletSync via
-// usePrivy) must render *inside* <PrivyProvider>. Keeping these hooks in
-// MyApp's body put them above the provider MyApp itself renders, so
-// usePrivy() never saw it — `ready` stayed false and the app was stuck
-// on <Loading> forever. This inner component is the provider's child.
+// App shell. useAuthentication restores the Backspace session (refresh
+// cookie) and mirrors it into redux.
 const AppBody = ({ Component, pageProps } : AppLayoutProps) => {
   useAttribution();
   authorizeNotifications();
   const authState = useAuthentication();
-  useWalletSync();
   // Auth routes (login, register, onboarding, etc.) are reachable
   // by definition unauthenticated, so blocking them behind the
   // auth-state Loading splash just flashes the legacy blue logo on
@@ -111,44 +92,7 @@ const AppBody = ({ Component, pageProps } : AppLayoutProps) => {
 const MyApp = ({ Component, pageProps } : AppLayoutProps) => {
   return (
     <div id='root'>
-      {PRIVY_APP_ID ? (
-        <PrivyProvider
-          appId={PRIVY_APP_ID}
-          config={{
-            loginMethods: ['email', 'google', 'apple', 'wallet'],
-            embeddedWallets: { createOnLogin: 'users-without-wallets' },
-            appearance: { theme: 'dark', accentColor: '#5822FB' },
-            // External wallets — route to the user's INSTALLED wallet
-            // app (extension on desktop, native app on mobile), not
-            // Privy's smart-wallet creation flow.
-            //
-            // 'eoaOnly' on coinbaseWallet stops Privy defaulting users
-            // into the Coinbase Smart Wallet (Base Sepolia) signup. We
-            // Keep external connections on the user's installed wallet.
-            //
-            // WalletConnect (the path Privy uses to deep-link
-            // MetaMask / Rabby / Phantom / Trust on mobile) is enabled
-            // by default in Privy v1.99 — no projectId needed, Privy
-            // hosts the WC project — so we don't override it here.
-            externalWallets: {
-              coinbaseWallet: { connectionOptions: 'eoaOnly' },
-            },
-            // Solana support for Dflow spot trading. The Solana wallet
-            // is created on-demand via useSolanaWallets().createWallet
-            // (see lib/dflow/ in Phase 3) — Privy's createOnLogin is
-            // a single Ethereum-or-Solana switch, not per-chain, so we
-            // keep Ethereum as the auto-create default and provision
-            // Solana explicitly when the user opens a Dflow flow.
-            ...(solanaClusters ? { solanaClusters } : {}),
-          }}
-        >
-          <AppBody Component={Component} pageProps={pageProps} />
-        </PrivyProvider>
-      ) : (
-        // Without NEXT_PUBLIC_PRIVY_APP_ID, render without the provider so
-        // the dev server still boots. Server routes still 401 unauth requests.
-        <AppBody Component={Component} pageProps={pageProps} />
-      )}
+      <AppBody Component={Component} pageProps={pageProps} />
     </div>
   );
 };

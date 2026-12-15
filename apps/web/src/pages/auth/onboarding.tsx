@@ -1,7 +1,6 @@
-// First-run profile setup. Runs after Privy sign-in but before
+// First-run profile setup. Runs after sign-in but before
 // the app shell unlocks — claims a handle, captures display
-// name + dob, and (if a waitlist row exists for the email)
-// honors the reservation.
+// name and date of birth.
 
 import React, { useEffect } from 'react';
 import { ReactLayoutComponentType } from 'react-layout';
@@ -15,6 +14,8 @@ import { useRouter } from 'next/router';
 import { afterSignIn } from '@src/lib/markets/entry';
 import { logErrorSafely } from '@src/lib/safeErrorLog';
 
+import { useSession } from '@src/lib/auth/client';
+import LinkEmailForm from 'components/Auth/LinkEmailForm';
 import OnboardingForm from 'components/Auth/OnboardingForm';
 import { logEventScreen, Screens } from 'lib/events';
 import { APP } from 'pages';
@@ -29,8 +30,10 @@ const Onboarding: ReactLayoutComponentType = ({}) => {
   const router = useRouter();
   const onboard = useOnboarding();
   const auth = useAppSelector((state: RootState) => state.auth);
+  const profileComplete = useAppSelector((state: RootState) => state.user.state?.onboarded);
   const logout = useLogout();
-  const signedInAs = useAppSelector((state: RootState) => state.auth.email);
+  const { principal } = useSession();
+  const signedInAs = principal?.email;
 
   useConstructor(() => {
     dispatch(setPageTitle(pageTitle));
@@ -38,24 +41,9 @@ const Onboarding: ReactLayoutComponentType = ({}) => {
   });
 
   const handleSubmitOnboarding = async (data: OnboardingFormState) => {
-    const toastId = toast.loading('Checking Username');
+    const toastId = toast.loading('Saving your profile');
     try {
-      // A previous attempt may already have created this account's row: resume it rather than
-      // creating another (its username is already this account's, so it is not re-checked).
-      const existing = await onboard.loadExistingUser();
-      if (!existing && !(await onboard.checkUsername(data.username))) {
-        toast.update(toastId, {
-          render: 'Username is taken :(',
-          type: 'error',
-          isLoading: false,
-          autoClose: 3000,
-        });
-        return;
-      }
-      toast.update(toastId, {
-        render: 'Creating Account',
-      });
-      const success = await onboard.submit(data, existing);
+      const success = await onboard.submit(data);
       if (success) {
         await dispatch(fetchUser(auth?.authId));
         toast.update(toastId, {
@@ -77,7 +65,7 @@ const Onboarding: ReactLayoutComponentType = ({}) => {
       // Any thrown error (a failed API call, etc.) must still resolve
       // the loading toast — otherwise it spins forever and the user is
       // stuck with no feedback. Surface the server's message when it
-      // gave one (e.g. the private-beta waitlist gate's 403).
+      // gave one.
       logErrorSafely('Onboarding submit failed', err);
       const serverMessage =
         (err as any)?.response?.data?.message ??
@@ -93,10 +81,10 @@ const Onboarding: ReactLayoutComponentType = ({}) => {
   };
 
   useEffect(() => {
-    if (router.isReady && onboard.isOnboarded === true) {
+    if (router.isReady && principal && profileComplete === true) {
       router.replace(afterSignIn(router.query.next));
     }
-  }, [onboard.isOnboarded, router.isReady, router.query.next]);
+  }, [principal, profileComplete, router.isReady, router.query.next]);
 
   return (
     <>
@@ -109,10 +97,7 @@ const Onboarding: ReactLayoutComponentType = ({}) => {
       </p>
 
       <div className="mt-5">
-        <OnboardingForm
-          onSubmit={handleSubmitOnboarding}
-          initialUsername={onboard.reservedUsername}
-        />
+        {signedInAs ? <OnboardingForm onSubmit={handleSubmitOnboarding} /> : principal && <LinkEmailForm />}
       </div>
 
       {/* Escape hatch — without this the page is a dead-end for a
@@ -127,7 +112,10 @@ const Onboarding: ReactLayoutComponentType = ({}) => {
         )}
         <button
           type="button"
-          onClick={() => logout('User left onboarding to switch accounts')}
+          onClick={async () => {
+            await logout('User left onboarding to switch accounts');
+            await router.replace('/auth/login');
+          }}
           className="text-[13px] text-ink-2 underline hover:text-ink"
         >
           Use a different account

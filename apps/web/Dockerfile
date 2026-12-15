@@ -10,7 +10,7 @@ WORKDIR /app
 # libssl at runtime — without this the container boots, then 500s
 # every DB-touching request with PrismaClientInitializationError
 # "libssl.so.3: cannot open shared object file". ca-certificates is
-# required for outbound HTTPS (Privy, Stripe, R2, Gate DexBuilder).
+# required for outbound HTTPS (Apple/Google keys, Resend, Stripe, R2, Gate DexBuilder).
 RUN apt-get update \
  && apt-get install -y --no-install-recommends openssl libssl3 ca-certificates \
  && rm -rf /var/lib/apt/lists/*
@@ -44,15 +44,17 @@ RUN pnpm --filter @backspace/db generate
 # NEXT_PUBLIC_* vars are inlined into the client bundle at `next build`
 # time, reading from the build process environment. Railway exposes
 # service variables to a Dockerfile build only when declared as ARG, so
-# without these the bundle bakes `undefined` — PrivyProvider never
-# mounts, usePrivy() stays ready:false, the Solana RPC falls back to
-# the public mainnet-beta endpoint (403s). Promote each ARG to ENV so
+# without these the bundle bakes `undefined` — e.g. the Google / Apple
+# sign-in buttons stay hidden and the Solana RPC falls back to the
+# public mainnet-beta endpoint (403s). Promote each ARG to ENV so
 # `next build` sees it.
 #
 # Adding an ARG also invalidates the downstream Docker layer cache
 # whenever that value changes — so a Railway env var update on any of
 # these names triggers a real rebuild instead of a cache-hit no-op.
-ARG NEXT_PUBLIC_PRIVY_APP_ID
+ARG NEXT_PUBLIC_GOOGLE_WEB_CLIENT_ID
+ARG NEXT_PUBLIC_APPLE_WEB_SERVICE_ID
+ARG NEXT_PUBLIC_APPLE_REDIRECT_URI
 ARG NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY
 ARG NEXT_PUBLIC_APP_URL
 ARG NEXT_PUBLIC_R2_PUBLIC_URL
@@ -71,7 +73,9 @@ ARG NEXT_PUBLIC_SOLANA_RPC_URL
 # itself is server-only via the /api/dflow/* proxy, not declared here).
 ARG NEXT_PUBLIC_DFLOW_PLATFORM_FEE_BPS
 ARG NEXT_PUBLIC_CDP_PROJECT_ID
-ENV NEXT_PUBLIC_PRIVY_APP_ID=$NEXT_PUBLIC_PRIVY_APP_ID \
+ENV NEXT_PUBLIC_GOOGLE_WEB_CLIENT_ID=$NEXT_PUBLIC_GOOGLE_WEB_CLIENT_ID \
+    NEXT_PUBLIC_APPLE_WEB_SERVICE_ID=$NEXT_PUBLIC_APPLE_WEB_SERVICE_ID \
+    NEXT_PUBLIC_APPLE_REDIRECT_URI=$NEXT_PUBLIC_APPLE_REDIRECT_URI \
     NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY=$NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY \
     NEXT_PUBLIC_APP_URL=$NEXT_PUBLIC_APP_URL \
     NEXT_PUBLIC_R2_PUBLIC_URL=$NEXT_PUBLIC_R2_PUBLIC_URL \

@@ -106,7 +106,7 @@ export function parseDateOfBirthFields(body: unknown): Pick<Private, 'dobYear' |
 
 /**
  * Whether a Private row holds a complete, valid date of birth (see isValidDateOfBirth). The 1900-01-01
- * column default, which web onboarding leaves when the date is skipped, counts as "not provided".
+ * column default on legacy rows counts as "not provided".
  * @param  priv private row, or null when the user has none
  * @return true when a date of birth was saved
  */

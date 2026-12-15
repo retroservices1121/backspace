@@ -1,0 +1,16 @@
+{
+  // Test build: compiles src + test to CommonJS so `node --test` runs them
+  // without type stripping. Output lives under dist/ (gitignored).
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "module": "CommonJS",
+    "declaration": false,
+    "sourceMap": false,
+    "incremental": false,
+    "rootDir": ".",
+    "outDir": "dist/test-build"
+  },
+  "include": ["src", "test"],
+  "exclude": ["node_modules", "dist"]
+}

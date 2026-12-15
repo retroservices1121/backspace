@@ -1,10 +1,10 @@
 import { prisma } from '@backspace/db';
-import { requireAdmin } from '@/lib/auth';
+import { requireAdminPage } from '@/lib/auth';
 
 export const dynamic = 'force-dynamic';
 
 export default async function CommunitiesPage() {
-  await requireAdmin();
+  await requireAdminPage();
   const communities = await prisma.community.findMany({
     take: 100,
     orderBy: { createdAt: 'desc' },

@@ -26,6 +26,8 @@ declare module '@coinbase/cdp-core' {
     };
   }): Promise<{ signature: Hex }>;
 
+  export function signOut(): Promise<void>;
+
   export function sendEvmTransaction(input: {
     evmAccount: Hex;
     network: 'base' | 'arbitrum' | 'ethereum';

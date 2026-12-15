@@ -1,7 +1,7 @@
 // POST /api/admin/snapshot-token-stats
 //
 // Admin-only manual trigger for the token-stats refresh. Mirrors the
-// cron route's behavior but auths via the user's Privy session +
+// cron route's behavior but auths via the user's Backspace session +
 // PlatformUserType.ADMIN check, so an operator can kick a one-off
 // snapshot from a logged-in browser without rotating CRON_SECRET.
 
