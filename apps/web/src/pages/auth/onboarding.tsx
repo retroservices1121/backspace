@@ -14,6 +14,8 @@ import { useRouter } from 'next/router';
 import { afterSignIn } from '@src/lib/markets/entry';
 import { logErrorSafely } from '@src/lib/safeErrorLog';
 
+import { useSession } from '@src/lib/auth/client';
+import LinkEmailForm from 'components/Auth/LinkEmailForm';
 import OnboardingForm from 'components/Auth/OnboardingForm';
 import { logEventScreen, Screens } from 'lib/events';
 import { APP } from 'pages';
@@ -29,7 +31,7 @@ const Onboarding: ReactLayoutComponentType = ({}) => {
   const onboard = useOnboarding();
   const auth = useAppSelector((state: RootState) => state.auth);
   const logout = useLogout();
-  const signedInAs = useAppSelector((state: RootState) => state.auth.email);
+  const signedInAs = useSession().principal?.email;
 
   useConstructor(() => {
     dispatch(setPageTitle(pageTitle));
@@ -99,9 +101,7 @@ const Onboarding: ReactLayoutComponentType = ({}) => {
       </p>
 
       <div className="mt-5">
-        <OnboardingForm
-          onSubmit={handleSubmitOnboarding}
-        />
+        {signedInAs ? <OnboardingForm onSubmit={handleSubmitOnboarding} /> : <LinkEmailForm />}
       </div>
 
       {/* Escape hatch — without this the page is a dead-end for a

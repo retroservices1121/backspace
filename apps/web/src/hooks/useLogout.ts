@@ -10,6 +10,7 @@
 //
 // Uses the provider-agnostic useWallet(), whose logout revokes the
 // Backspace session server-side and closes the embedded wallet.
+import { toast } from 'react-toastify';
 import { useWallet } from '@src/lib/wallet';
 import { useAppDispatch } from '@src/store/store';
 import { logout } from '@src/store/userSlice';
@@ -21,6 +22,8 @@ export default function useLogout() {
   return async (reason: string = 'user logout') => {
     try {
       await walletLogout();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Sign out failed. Reload to retry.');
     } finally {
       dispatch(logout(reason));
     }

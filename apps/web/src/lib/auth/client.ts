@@ -43,6 +43,32 @@ let accessToken: string | null = null;
 let accessTokenExpiresAt = 0;
 let refreshInFlight: Promise<string | null> | null = null;
 let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+const LOGOUT_PENDING = 'backspace.logout.pending';
+let generation = 0;
+let pending = false;
+
+function logoutPending() {
+  if (pending || typeof window === 'undefined') return pending;
+  try {
+    return window.localStorage.getItem(LOGOUT_PENDING) === '1';
+  } catch {
+    return document.cookie.split('; ').includes(LOGOUT_PENDING + '=1');
+  }
+}
+
+function markPending(value: boolean) {
+  pending = value;
+  try {
+    if (value) window.localStorage.setItem(LOGOUT_PENDING, '1');
+    else window.localStorage.removeItem(LOGOUT_PENDING);
+  } catch {
+    // Some browsers allow first-party cookies while blocking local storage.
+    if (typeof document !== 'undefined') {
+      document.cookie = `${LOGOUT_PENDING}=1; Path=/; SameSite=Lax; Max-Age=${value ? 2592000 : 0}`;
+    }
+  }
+}
+
 let initStarted = false;
 const listeners = new Set<() => void>();
 
@@ -72,7 +98,11 @@ function scheduleRefresh() {
   refreshTimer = setTimeout(() => { void refreshAccessToken(); }, delay);
 }
 
-function applyLogin(body: LoginBody) {
+function applyLogin(body: LoginBody, explicit = true) {
+  if (explicit) {
+    generation += 1;
+    markPending(false);
+  }
   accessToken = body.accessToken;
   accessTokenExpiresAt = Date.parse(body.accessTokenExpiresAt) || Date.now() + 10 * 60 * 1000;
   scheduleRefresh();
@@ -89,14 +119,21 @@ function clearLocal() {
 
 /** Rotates the refresh cookie and returns a new access token, or null when signed out. Single-flight. */
 export function refreshAccessToken(): Promise<string | null> {
+  if (logoutPending()) return Promise.resolve(null);
   if (!refreshInFlight) {
+    const initial = generation;
     // Tabs share one rotating cookie. Read it only after the prior response has set its replacement.
     const rotate = () => post<LoginBody>('refresh', {});
     refreshInFlight = (typeof navigator !== 'undefined' && navigator.locks
       ? navigator.locks.request('backspace-refresh', rotate)
       : rotate())
-      .then((body) => { applyLogin(body); return body.accessToken; })
+      .then((body) => {
+        if (initial !== generation || logoutPending()) return null;
+        applyLogin(body, false);
+        return body.accessToken;
+      })
       .catch((error) => {
+        if (initial !== generation) return null;
         // Only a definitive 401 ends the session; network blips keep state.
         if (error instanceof AuthRequestError && error.status === 401) clearLocal();
         else if (!state.ready) emit({ ready: true });
@@ -111,6 +148,10 @@ export function refreshAccessToken(): Promise<string | null> {
 export function initSession(): void {
   if (initStarted || typeof window === 'undefined') return;
   initStarted = true;
+  if (logoutPending()) {
+    void signOut().catch((error) => window.alert(error.message));
+    return;
+  }
   void refreshAccessToken();
 }
 
@@ -147,17 +188,31 @@ export function markHasProfile(): void {
   if (state.principal) emit({ hasProfile: true });
 }
 
-/** Revokes the server session and clears local state. Never throws. */
+export async function linkEmail(email: string, code?: string) {
+  const token = await getAccessToken();
+  if (!token) throw new Error('Sign in again to link your email.');
+  const result = await post<{ principal?: SessionPrincipal }>(
+    code === undefined ? 'email/start' : 'email/verify',
+    { email, code, link: true }, { Authorization: `Bearer ${token}` },
+  );
+  if (result.principal && result.principal.id === state.principal?.id) emit({ principal: result.principal });
+}
+
+/** Block cookie restoration until revocation succeeds or an explicit login replaces it. */
 export async function signOut(): Promise<void> {
-  if (refreshTimer) clearTimeout(refreshTimer);
-  if (refreshInFlight) await refreshInFlight;
+  const initial = ++generation;
+  markPending(true);
   const token = accessToken;
-  try {
-    await post('logout', {}, token ? { Authorization: `Bearer ${token}` } : {});
-  } catch {
-    // Local state is cleared regardless.
-  }
   clearLocal();
+  if (refreshInFlight) await refreshInFlight;
+  if (initial !== generation) return;
+  try {
+    const result = await post<{ ok: boolean }>('logout', {}, token ? { Authorization: `Bearer ${token}` } : {});
+    if (!result.ok) throw new Error('Logout was not confirmed.');
+    if (initial === generation) markPending(false);
+  } catch {
+    throw new Error('Could not sign out on the server. Reconnect and reload to retry before leaving this device.');
+  }
 }
 
 function subscribe(listener: () => void) {

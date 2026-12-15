@@ -43,7 +43,6 @@ export default function useAuthentication() {
     if (principalId) {
       dispatch(setStatus(AuthStatus.SignedIn));
       dispatch(setAuthId(principalId));
-      if (principalEmail) dispatch(setEmail(principalEmail));
       void announcePresence(principalId);
       // The access token is already in memory (the session restored or
       // signed in before principal was set), so /user/self is authenticated.
@@ -55,6 +54,10 @@ export default function useAuthentication() {
       disconnectPresence();
     }
   }, [session.ready, principalId]);
+
+  useEffect(() => {
+    if (principalEmail) dispatch(setEmail(principalEmail));
+  }, [principalEmail, dispatch]);
 
   // Routing on auth state changes. Sends users without a finished
   // onboarding row to /auth/onboarding — covers two cases:
