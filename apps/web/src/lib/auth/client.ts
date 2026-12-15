@@ -9,6 +9,7 @@
 //   Ably, CDP custom auth).
 
 import { useEffect, useState } from 'react';
+import { type TokenSession, sameSession, tokenSession } from '@backspace/shared';
 
 export type SessionPrincipal = { id: string; email: string | null };
 
@@ -129,6 +130,12 @@ export function refreshAccessToken(): Promise<string | null> {
       : rotate())
       .then((body) => {
         if (initial !== generation || logoutPending()) return null;
+        if (accessToken && !sameSession(tokenSession(accessToken), body.accessToken)) {
+          // A different login replaced the shared cookie. Reset account-specific UI and caches.
+          clearLocal();
+          window.location.reload();
+          return null;
+        }
         applyLogin(body, false);
         return body.accessToken;
       })
@@ -142,6 +149,12 @@ export function refreshAccessToken(): Promise<string | null> {
       .finally(() => { refreshInFlight = null; });
   }
   return refreshInFlight;
+}
+
+export async function refreshAfterUnauthorized(origin: TokenSession): Promise<string | null> {
+  if (!sameSession(origin, accessToken)) return null;
+  const fresh = await refreshAccessToken();
+  return fresh === accessToken && sameSession(origin, fresh) ? fresh : null;
 }
 
 /** Restores the session from the refresh cookie once per page load. */

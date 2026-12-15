@@ -92,6 +92,13 @@ async function main() {
       const pending = [];
       for (const identity of plan.identities) {
         if (pending.some(row => row.provider === identity.provider && row.providerSubject === identity.subject)) continue;
+        if (identity.provider === 'email') {
+          const owner = await prisma.authPrincipal.findFirst({ where: { email: identity.subject }, select: { id: true } });
+          if (owner && owner.id !== plan.did) {
+            stats.conflicts += 1;
+            continue;
+          }
+        }
         const existing = await prisma.authIdentity.findUnique({
           where: { provider_providerSubject: { provider: identity.provider, providerSubject: identity.subject } },
           select: { principalId: true },

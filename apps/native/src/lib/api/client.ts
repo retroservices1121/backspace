@@ -17,8 +17,8 @@ export function setAccessTokenGetter(getter: TokenGetter) {
 
 /** expo/fetch, retried once with a freshly rotated access token after a 401 on an authenticated call. */
 const fetchWithRefresh: FetchLike = async (url, init) => {
-  const response = await fetch(url, init);
   const sent = init.headers.Authorization?.startsWith('Bearer ') ? init.headers.Authorization.slice(7) : null;
+  const response = await fetch(url, init);
   if (response.status !== 401 || !sent) return response;
   const fresh = await refreshAfterUnauthorized(sent);
   if (!fresh || fresh === sent) return response;

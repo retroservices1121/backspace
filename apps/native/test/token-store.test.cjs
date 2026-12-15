@@ -1,3 +1,4 @@
+const { Buffer } = require('node:buffer');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const ts = require('typescript');
@@ -8,6 +9,7 @@ function setup() {
   let disk = null;
   let finish;
   const adapters = {
+    '@backspace/shared': shared,
     'react-native': { Platform: { OS: 'ios' } },
     'expo-secure-store': {
       getItemAsync: async () => disk,
@@ -42,4 +44,26 @@ for (const replacement of [null, 'new']) {
       assert.equal((await store.loadSession())?.accessToken ?? null, replacement);
     });
   }
+}
+
+const shared = {};
+const source = fs.readFileSync(require.resolve('@backspace/shared/src/session.ts'), 'utf8');
+new Function('exports', 'require', ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText)(shared, require('node:module').createRequire(require.resolve('@backspace/shared')));
+
+function session(sub, sid, version) {
+  return { ...login(sub), accessToken: 'header.' + Buffer.from(JSON.stringify({ sub, sid })).toString('base64url') + '.' + version };
+}
+
+for (const [sub, sid, allowed] of [['a', 'one', true], ['b', 'one', false], ['a', 'two', false]]) {
+  test(`401 retry after rotation or login to ${sub}/${sid}`, async () => {
+    const { store, respond } = setup();
+    const original = session('a', 'one', 1);
+    const next = session(sub, sid, 2);
+    await store.applyLogin(original);
+    const pending = store.refreshAfterUnauthorized(original.accessToken);
+    respond(next, 200);
+    assert.equal(await pending, allowed ? next.accessToken : null);
+    // Another 401 from the original batch arrives after the replacement.
+    assert.equal(await store.refreshAfterUnauthorized(original.accessToken), allowed ? next.accessToken : null);
+  });
 }

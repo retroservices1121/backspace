@@ -1050,6 +1050,7 @@ model AuthPrincipal {
   id            String         @id
   createdAt     DateTime       @default(now())
   // Lowercased, and only ever set from a verified source.
+  // Migration enforces unique lower(email) for non-null values (expression index unsupported by Prisma).
   email         String?
   emailVerified Boolean        @default(false)
   disabledAt    DateTime?

@@ -3,11 +3,12 @@
 // Proprietary and confidential
 // Author(s): See Git History
 
+import { type TokenSession, tokenSession } from '@backspace/shared';
 import axios, { AxiosRequestConfig } from 'axios';
 
-import { currentAccessToken, getAccessToken, refreshAccessToken } from './auth/client';
+import { currentAccessToken, getAccessToken, refreshAfterUnauthorized } from './auth/client';
 
-type RetryConfig = AxiosRequestConfig & { _bsRetried?: boolean };
+type RetryConfig = AxiosRequestConfig & { _bsRetried?: boolean; _bsOrigin?: TokenSession };
 
 /**
  * Axios instance for /api. Adds the Backspace access token (refreshed first
@@ -27,7 +28,10 @@ const instance = (token?: string | null) => {
 
   if (typeof window !== 'undefined' && token === undefined) {
     client.interceptors.request.use(async (config) => {
+      const request = config as RetryConfig;
+      if (request._bsRetried) return config; // Keep the bearer checked by the response interceptor.
       const fresh = await getAccessToken();
+      request._bsOrigin = tokenSession(fresh);
       config.headers = { ...(config.headers ?? {}) };
       if (fresh) config.headers.Authorization = `Bearer ${fresh}`;
       else delete config.headers.Authorization;
@@ -35,8 +39,8 @@ const instance = (token?: string | null) => {
     });
     client.interceptors.response.use(undefined, async (error) => {
       const config = error?.config as RetryConfig | undefined;
-      if (error?.response?.status !== 401 || !config || config._bsRetried) throw error;
-      const fresh = await refreshAccessToken();
+      if (error?.response?.status !== 401 || !config || config._bsRetried || !config._bsOrigin) throw error;
+      const fresh = await refreshAfterUnauthorized(config._bsOrigin);
       if (!fresh) throw error;
       config._bsRetried = true;
       config.headers = { ...(config.headers ?? {}), Authorization: `Bearer ${fresh}` };

@@ -31,7 +31,7 @@ export interface LinkStore {
   findIdentity(provider: string, subject: string): Promise<{ principalId: string } | null>;
   touchIdentity(provider: string, subject: string, data: { email: string | null; emailVerified: boolean; now: Date }): Promise<void>;
   findPrincipal(id: string): Promise<PrincipalRecord | null>;
-  /** Oldest principal whose verified email equals `email`. */
+  /** Principal whose verified email equals `email`. */
   findPrincipalByEmail(email: string): Promise<PrincipalRecord | null>;
   /** Users whose Private.email equals `email` case-insensitively (at most 2 needed). */
   findUsersByPrivateEmail(email: string): Promise<ExistingUserMatch[]>;
@@ -78,12 +78,20 @@ export async function resolvePrincipal(
     const principal = await store.findPrincipal(existing.principalId);
     if (!principal) throw new AuthError('invalid_identity', 500, 'Sign-in could not be completed.');
     assertEnabled(principal);
-    await store.touchIdentity(identity.provider, identity.subject, { email, emailVerified: identity.emailVerified, now });
     if ((!principal.emailVerified || !principal.email) && verifiedEmail) {
+      try {
+        await checkEmailOwnership(store, principal, verifiedEmail);
+      } catch (error) {
+        if (!(error instanceof AuthError) || error.code !== 'email_conflict') throw error;
+        // Keep the known subject signed in without exposing the disputed address.
+        await store.touchIdentity(identity.provider, identity.subject, { email: null, emailVerified: false, now });
+        return { principal, created: false, via: 'identity' };
+      }
       await store.setPrincipalEmail(principal.id, verifiedEmail);
       principal.email = verifiedEmail;
       principal.emailVerified = true;
     }
+    await store.touchIdentity(identity.provider, identity.subject, { email, emailVerified: identity.emailVerified, now });
     return { principal, created: false, via: 'identity' };
   }
 
@@ -142,6 +150,17 @@ export async function linkVerifiedEmail(store: LinkStore, id: string, email: str
   const principal = await store.findPrincipal(id);
   if (!principal) throw new AuthError('invalid_session', 401, 'Sign in again.');
   assertEnabled(principal);
+  email = email.trim().toLowerCase();
+  const identity = await checkEmailOwnership(store, principal, email);
+  const data = { email, emailVerified: true, now: new Date() };
+  if (identity) await store.touchIdentity('email', email, data);
+  else await store.createIdentity({ ...data, principalId: id, provider: 'email', subject: email });
+  await store.setPrincipalEmail(id, email);
+  return { id, email };
+}
+
+async function checkEmailOwnership(store: LinkStore, principal: PrincipalRecord, email: string) {
+  const { id } = principal;
   const identity = await store.findIdentity('email', email);
   const owner = await store.findPrincipalByEmail(email);
   if ((identity && identity.principalId !== id) || (owner && owner.id !== id) ||
@@ -153,9 +172,5 @@ export async function linkVerifiedEmail(store: LinkStore, id: string, email: str
       throw new AuthError('email_conflict', 409, 'This email belongs to an existing account. Sign in with email to recover it.');
     }
   }
-  const data = { email, emailVerified: true, now: new Date() };
-  if (identity) await store.touchIdentity('email', email, data);
-  else await store.createIdentity({ ...data, principalId: id, provider: 'email', subject: email });
-  await store.setPrincipalEmail(id, email);
-  return { id, email };
+  return identity;
 }

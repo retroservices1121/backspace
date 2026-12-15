@@ -13,6 +13,7 @@ const withTM = require('next-transpile-modules')([
   '@backspace/auth',
   '@backspace/db',
   '@backspace/markets',
+  '@backspace/shared',
   '@backspace/usernames',
   '@coinbase/cdp-core',
   '@coinbase/cdp-hooks',

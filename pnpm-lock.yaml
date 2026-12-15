@@ -293,6 +293,9 @@ importers:
       '@backspace/markets':
         specifier: workspace:*
         version: link:../../packages/markets
+      '@backspace/shared':
+        specifier: workspace:*
+        version: link:../../packages/shared
       '@backspace/usernames':
         specifier: workspace:^
         version: link:../../packages/usernames
@@ -627,6 +630,10 @@ importers:
         version: 5.9.3
 
   packages/shared:
+    dependencies:
+      base64-js:
+        specifier: 1.5.1
+        version: 1.5.1
     devDependencies:
       typescript:
         specifier: ^5.4.0

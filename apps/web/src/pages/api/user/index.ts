@@ -65,12 +65,11 @@ handler
       res.status(400).json({ error: 'invalid_username', message: REJECTION_COPY[format.reason] });
       return;
     }
-    const where = { username: { equals: input.username, mode: 'insensitive' as const } };
-    const [taken, reserved] = await Promise.all([
-      prisma.user.findFirst({ where, select: { id: true } }),
-      prisma.reservedUser.findFirst({ where, select: { id: true } }),
-    ]);
-    if (taken || reserved) {
+    const [availability] = await prisma.$queryRaw<Array<{ taken: boolean }>>`
+      SELECT EXISTS (SELECT 1 FROM "User" WHERE lower("username") = lower(${input.username}))
+          OR EXISTS (SELECT 1 FROM "ReservedUser" WHERE lower("username") = lower(${input.username})) AS taken
+    `;
+    if (availability.taken) {
       res.status(409).json({ error: 'username_unavailable', message: 'That username is unavailable.' });
       return;
     }

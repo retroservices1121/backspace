@@ -68,6 +68,7 @@ CREATE TABLE IF NOT EXISTS "AuthRateLimitEvent" (
 
 -- CreateIndex
 CREATE INDEX IF NOT EXISTS "AuthPrincipal_email_idx" ON "AuthPrincipal"("email");
+CREATE UNIQUE INDEX IF NOT EXISTS "AuthPrincipal_lower_email_key" ON "AuthPrincipal" (lower("email")) WHERE "email" IS NOT NULL;
 
 -- CreateIndex
 CREATE INDEX IF NOT EXISTS "AuthIdentity_principalId_idx" ON "AuthIdentity"("principalId");

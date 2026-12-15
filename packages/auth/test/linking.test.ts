@@ -102,3 +102,20 @@ test('verified email attaches to the current social account and cannot be taken 
   await assert.rejects(linkVerifiedEmail(store, 'bs_b', 'legacy@example.com'), { code: 'email_conflict' });
   assert.equal((await store.findPrincipal('bs_b'))?.email, null);
 });
+
+for (const owner of ['principal', 'identity', 'legacy', 'none']) {
+  test(`known social login with newly verified email and ${owner} owner`, async () => {
+    const store = storeWithPrivyUser();
+    const email = owner === 'legacy' ? 'alice@example.com' : 'other@example.com';
+    const social = { provider: 'google' as const, subject: 'known', email: null, emailVerified: false };
+    const { principal } = await resolvePrincipal(store, social);
+    if (owner === 'principal' || owner === 'identity') {
+      await store.createPrincipal({ id: 'other', email: owner === 'principal' ? email : null, emailVerified: owner === 'principal', now: new Date() });
+      if (owner === 'identity') await store.createIdentity({ principalId: 'other', provider: 'email', subject: email, email, emailVerified: true });
+    }
+    const result = await resolvePrincipal(store, { ...social, email: email.toUpperCase(), emailVerified: true });
+    assert.equal(result.principal.id, principal.id);
+    assert.equal(result.principal.email, owner === 'none' ? email : null);
+    assert.equal((await store.findPrincipal(principal.id))?.emailVerified, owner === 'none');
+  });
+}

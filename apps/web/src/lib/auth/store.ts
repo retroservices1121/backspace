@@ -85,7 +85,6 @@ export function stores(db: Prisma.TransactionClient) {
       findPrincipal: (id) => db.authPrincipal.findUnique({ where: { id }, select: { id: true, email: true, emailVerified: true, disabledAt: true } }),
       findPrincipalByEmail: (email) => db.authPrincipal.findFirst({
         where: { email, emailVerified: true },
-        orderBy: { createdAt: 'asc' },
         select: { id: true, email: true, emailVerified: true, disabledAt: true },
       }),
       async findUsersByPrivateEmail(email) {
@@ -152,13 +151,11 @@ export async function authTransaction<T>(work: (db: ReturnType<typeof stores>) =
   }
 }
 
-/** Verified email for an auth subject: the principal's, else any verified identity's. Lowercased. */
+/** Only the principal address has passed ownership checks. */
 export async function principalEmail(authId: string): Promise<string | null> {
   const principal = await prisma.authPrincipal.findUnique({
     where: { id: authId },
-    select: { email: true, emailVerified: true, identities: { where: { emailVerified: true, email: { not: null } }, select: { email: true }, orderBy: { createdAt: 'asc' }, take: 1 } },
+    select: { email: true, emailVerified: true },
   });
-  if (!principal) return null;
-  if (principal.email && principal.emailVerified) return principal.email.toLowerCase();
-  return principal.identities[0]?.email?.toLowerCase() ?? null;
+  return principal?.emailVerified ? principal.email?.toLowerCase() ?? null : null;
 }

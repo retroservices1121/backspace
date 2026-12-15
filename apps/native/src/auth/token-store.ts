@@ -5,6 +5,7 @@
 // before expiry; refreshAfterUnauthorized() forces a rotation after a 401.
 // Both are single-flight so concurrent requests share one refresh.
 
+import { sameSession, tokenSession } from '@backspace/shared';
 import * as SecureStore from 'expo-secure-store';
 import { fetch } from 'expo/fetch';
 import { Platform } from 'react-native';
@@ -146,9 +147,10 @@ export async function getAccessToken(): Promise<string | null> {
 
 /** After a 401 for `rejectedToken`: rotate once (shared by concurrent callers) and return the new token. */
 export async function refreshAfterUnauthorized(rejectedToken: string | null): Promise<string | null> {
-  if (!current) return null;
-  if (rejectedToken && current.accessToken !== rejectedToken) return current.accessToken; // someone already refreshed
-  return refresh();
+  const origin = tokenSession(rejectedToken);
+  if (!current || !sameSession(origin, current.accessToken)) return null;
+  const fresh = current.accessToken === rejectedToken ? await refresh() : current.accessToken;
+  return fresh === current?.accessToken && sameSession(origin, fresh) ? fresh : null;
 }
 
 /** Revokes the server session (best effort) and clears the device. */
