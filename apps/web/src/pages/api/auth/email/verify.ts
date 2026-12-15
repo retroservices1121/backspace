@@ -38,6 +38,10 @@ handler.post(async (req, res) => {
     if (linkId) {
       const principal = await authTransaction(({ linkStore }) =>
         linkVerifiedEmail(linkStore({ ip, userAgent: userAgent(req) }), linkId, result.email));
+      if (principal.id !== linkId) {
+        await completeLogin(req, res, key, { ...principal, emailVerified: true });
+        return;
+      }
       res.json({ principal });
       return;
     }

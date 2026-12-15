@@ -204,11 +204,14 @@ export function markHasProfile(): void {
 export async function linkEmail(email: string, code?: string) {
   const token = await getAccessToken();
   if (!token) throw new Error('Sign in again to link your email.');
-  const result = await post<{ principal?: SessionPrincipal }>(
+  const id = state.principal?.id;
+  const result = await post<LoginBody | { principal?: SessionPrincipal }>(
     code === undefined ? 'email/start' : 'email/verify',
     { email, code, link: true }, { Authorization: `Bearer ${token}` },
   );
-  if (result.principal && result.principal.id === state.principal?.id) emit({ principal: result.principal });
+  if (!id || state.principal?.id !== id) return;
+  if ('accessToken' in result) return applyLogin(result);
+  if (result.principal && result.principal.id === id) emit({ principal: result.principal });
 }
 
 /** Block cookie restoration until revocation succeeds or an explicit login replaces it. */

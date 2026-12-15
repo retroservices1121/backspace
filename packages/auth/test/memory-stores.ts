@@ -62,6 +62,14 @@ export class MemoryLinkStore implements LinkStore {
   identities: { principalId: string; provider: string; subject: string; email: string | null; emailVerified: boolean }[] = [];
   users: { userId: string; authId: string; privateEmail: string | null }[] = [];
   links: (ExistingUserMatch & { principalId: string; provider: string })[] = [];
+  async isPendingGoogleSignup(id: string) {
+    const rows = this.identities.filter(i => i.principalId === id);
+    return rows.length === 1 && rows[0]?.provider === 'google' && !this.users.some(u => u.authId === id);
+  }
+  async transferGoogleSignup(from: string, to: string) {
+    this.identities.find(i => i.principalId === from)!.principalId = to;
+    this.principals.get(from)!.disabledAt = new Date();
+  }
   async findIdentity(provider: string, subject: string) {
     const row = this.identities.find((i) => i.provider === provider && i.subject === subject);
     return row ? { principalId: row.principalId } : null;

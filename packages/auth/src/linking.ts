@@ -28,6 +28,8 @@ export type PrincipalRecord = { id: string; email: string | null; emailVerified:
 export type ExistingUserMatch = { userId: string; authId: string };
 
 export interface LinkStore {
+  isPendingGoogleSignup(id: string): Promise<boolean>;
+  transferGoogleSignup(from: string, to: string): Promise<void>;
   findIdentity(provider: string, subject: string): Promise<{ principalId: string } | null>;
   touchIdentity(provider: string, subject: string, data: { email: string | null; emailVerified: boolean; now: Date }): Promise<void>;
   findPrincipal(id: string): Promise<PrincipalRecord | null>;
@@ -151,6 +153,22 @@ export async function linkVerifiedEmail(store: LinkStore, id: string, email: str
   if (!principal) throw new AuthError('invalid_session', 401, 'Sign in again.');
   assertEnabled(principal);
   email = email.trim().toLowerCase();
+  // Only a profileless Google signup may switch principals after OTP proof.
+  // Keep existing account conflicts intact and reuse normal legacy claim auditing.
+  if (id.startsWith('bs_') && !principal.email && !principal.emailVerified &&
+      await store.isPendingGoogleSignup(id) && !await store.findIdentity('email', email) &&
+      !await store.findPrincipalByEmail(email)) {
+    const matches = await store.findUsersByPrivateEmail(email);
+    const legacyId = matches.length === 1 && matches[0]?.authId;
+    if (legacyId && canClaimLegacy(legacyId, await store.findPrincipal(legacyId))) {
+      const claimed = await resolvePrincipal(store, { provider: 'email', subject: email, email, emailVerified: true });
+      if (claimed.via !== 'user_email' || claimed.principal.id !== legacyId) {
+        throw new AuthError('email_conflict', 409, 'Sign in with email to recover this account.');
+      }
+      await store.transferGoogleSignup(id, legacyId);
+      return { id: legacyId, email };
+    }
+  }
   const identity = await checkEmailOwnership(store, principal, email);
   const data = { email, emailVerified: true, now: new Date() };
   if (identity) await store.touchIdentity('email', email, data);

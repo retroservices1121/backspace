@@ -11,7 +11,7 @@
 
 import type { JWTVerifyGetKey } from 'jose';
 import { AuthNotConfiguredError, IdentityTokenError } from '../errors';
-import { claimIsTrue, lowerEmail, sha256Hex, verifyIdToken, type VerifiedIdentity } from './social';
+import { lowerEmail, sha256Hex, verifyIdToken, type VerifiedIdentity } from './social';
 
 export const GOOGLE_ISSUERS = ['accounts.google.com', 'https://accounts.google.com'];
 export const GOOGLE_JWKS_URL = 'https://www.googleapis.com/oauth2/v3/certs';
@@ -39,10 +39,15 @@ export async function verifyGoogleIdToken(
       throw new IdentityTokenError('nonce_mismatch');
     }
   }
+  // Third-party mailbox ownership can change after Google verifies it.
+  const email = lowerEmail(payload.email);
+  const domain = email?.match(/^[^@\s]+@([^@\s]+)$/)?.[1];
+  const authoritative = !!domain && (domain === 'gmail.com' || domain === 'googlemail.com' ||
+    (typeof payload.hd === 'string' && payload.hd.toLowerCase() === domain));
   return {
     provider: 'google',
     subject: payload.sub as string,
-    email: lowerEmail(payload.email),
-    emailVerified: claimIsTrue(payload.email_verified),
+    email,
+    emailVerified: payload.email_verified === true && authoritative,
   };
 }

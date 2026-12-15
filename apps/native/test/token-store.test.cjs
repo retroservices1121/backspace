@@ -67,3 +67,14 @@ for (const [sub, sid, allowed] of [['a', 'one', true], ['b', 'one', false], ['a'
     assert.equal(await store.refreshAfterUnauthorized(original.accessToken), allowed ? next.accessToken : null);
   });
 }
+
+test('a bound email code can replace a pending Google signup with a legacy session', async () => {
+  const { store, respond } = setup();
+  await store.applyLogin({ ...login('pending'), accessTokenExpiresAt: new Date(Date.now() + 600000).toISOString() });
+  const pending = store.linkEmail('alice@example.com', '123456');
+  await new Promise(resolve => setImmediate(resolve));
+  respond(login('legacy'), 200);
+  await pending;
+  assert.equal(store.currentSession().principal.id, 'legacy');
+  assert.equal((await store.loadSession()).refreshToken, 'legacy');
+});

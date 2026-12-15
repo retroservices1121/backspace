@@ -71,6 +71,20 @@ export function stores(db: Prisma.TransactionClient) {
 
   function linkStore(audit: { ip: string | null; userAgent: string | null }): LinkStore {
     return {
+      async isPendingGoogleSignup(id) {
+        const identities = await db.authIdentity.findMany({ where: { principalId: id }, select: { provider: true }, take: 2 });
+        return identities.length === 1 && identities[0].provider === 'google' &&
+          !(await db.user.findUnique({ where: { authId: id }, select: { id: true } }));
+      },
+      async transferGoogleSignup(from, to) {
+        const { count } = await db.authIdentity.updateMany({
+          where: { principalId: from, provider: 'google' }, data: { principalId: to },
+        });
+        if (count !== 1) throw new Error('Google signup changed during recovery');
+        const now = new Date();
+        await db.authSession.updateMany({ where: { principalId: from, revokedAt: null }, data: { revokedAt: now } });
+        await db.authPrincipal.update({ where: { id: from }, data: { disabledAt: now } });
+      },
       findIdentity: (provider, subject) => db.authIdentity.findUnique({
         where: { provider_providerSubject: { provider, providerSubject: subject } },
         select: { principalId: true },

@@ -170,11 +170,14 @@ export async function linkEmail(email: string, code?: string) {
   const token = await getAccessToken();
   const id = current?.principal.id;
   if (!token || !id) throw new Error('Sign in again to link your email.');
-  const result = await authPost<{ principal?: StoredSession['principal'] }>(
+  const result = await authPost<LoginResponse | { principal?: StoredSession['principal'] }>(
     code === undefined ? 'email/start' : 'email/verify',
     { email, code, link: true }, { Authorization: `Bearer ${token}` },
   );
-  if (result.principal && current?.principal.id === id && result.principal.id === id) {
+  if (current?.principal.id !== id) return;
+  if ('accessToken' in result) {
+    await applyLogin(result);
+  } else if (result.principal && result.principal.id === id) {
     await save({ ...current, principal: result.principal });
   }
 }

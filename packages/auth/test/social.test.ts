@@ -79,3 +79,21 @@ test('Google: both issuers, configured audiences, email_verified, optional nonce
   await assert.rejects(verifyGoogleIdToken(wrongIss, { audiences, getKey }));
   await assert.rejects(verifyGoogleIdToken(noNonce, { audiences: [], getKey }), (e: unknown) => (e as { status?: number }).status === 503);
 });
+
+test('Google email authority requires verification and an exact Gmail or hosted domain', async () => {
+  const getKey = await jwks();
+  for (const [email, hd, verified, expected] of [
+    ['p@GOOGLEMAIL.com', undefined, true, true],
+    ['p@example.com', 'EXAMPLE.COM', true, true],
+    ['p@example.com', undefined, true, false],
+    ['p@example.com', 'other.example.com', true, false],
+    ['p@example.com', 'example.com', false, false],
+    ['p@notgmail.com', undefined, true, false],
+    ['p@gmail.com', undefined, 'true', false],
+    ['p@x@gmail.com', undefined, true, false],
+  ] as const) {
+    const token = await idToken({ email, hd, email_verified: verified }, { iss: 'accounts.google.com', aud: 'web' });
+    const identity = await verifyGoogleIdToken(token, { audiences: ['web'], getKey });
+    assert.equal(identity.emailVerified, expected, email);
+  }
+});

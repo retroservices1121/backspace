@@ -119,3 +119,28 @@ for (const owner of ['principal', 'identity', 'legacy', 'none']) {
     assert.equal((await store.findPrincipal(principal.id))?.emailVerified, owner === 'none');
   });
 }
+
+test('Google subject stays separate until a bound email code recovers the legacy profile', async () => {
+  const store = storeWithPrivyUser();
+  const email = 'alice@example.com';
+  const google = { provider: 'google' as const, subject: 'third-party', email, emailVerified: false };
+  const { principal } = await resolvePrincipal(store, google);
+  assert.equal((await resolvePrincipal(store, google)).principal.email, null);
+  assert.equal(store.links.length, 0);
+  const claimed = await linkVerifiedEmail(store, principal.id, email);
+  assert.equal(claimed.id, 'did:privy:cm123');
+  assert.equal(store.links[0]?.provider, 'email');
+  assert.equal((await store.findIdentity('email', email))?.principalId, claimed.id);
+  assert.ok((await store.findPrincipal(principal.id))?.disabledAt);
+  assert.equal((await resolvePrincipal(store, google)).principal.id, claimed.id);
+});
+
+test('a Google principal with an existing profile cannot transfer it through email recovery', async () => {
+  const store = storeWithPrivyUser();
+  const google = { provider: 'google' as const, subject: 'known', email: null, emailVerified: false };
+  const { principal } = await resolvePrincipal(store, google);
+  store.users.push({ userId: '3', authId: principal.id, privateEmail: null });
+  await assert.rejects(linkVerifiedEmail(store, principal.id, 'alice@example.com'), { code: 'email_conflict' });
+  assert.equal((await resolvePrincipal(store, google)).principal.id, principal.id);
+  assert.equal(store.links.length, 0);
+});

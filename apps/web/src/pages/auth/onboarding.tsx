@@ -30,8 +30,10 @@ const Onboarding: ReactLayoutComponentType = ({}) => {
   const router = useRouter();
   const onboard = useOnboarding();
   const auth = useAppSelector((state: RootState) => state.auth);
+  const profileComplete = useAppSelector((state: RootState) => state.user.state?.onboarded);
   const logout = useLogout();
-  const signedInAs = useSession().principal?.email;
+  const { principal } = useSession();
+  const signedInAs = principal?.email;
 
   useConstructor(() => {
     dispatch(setPageTitle(pageTitle));
@@ -85,10 +87,10 @@ const Onboarding: ReactLayoutComponentType = ({}) => {
   };
 
   useEffect(() => {
-    if (router.isReady && onboard.isOnboarded === true) {
+    if (router.isReady && principal && profileComplete === true) {
       router.replace(afterSignIn(router.query.next));
     }
-  }, [onboard.isOnboarded, router.isReady, router.query.next]);
+  }, [principal, profileComplete, router.isReady, router.query.next]);
 
   return (
     <>
@@ -101,7 +103,7 @@ const Onboarding: ReactLayoutComponentType = ({}) => {
       </p>
 
       <div className="mt-5">
-        {signedInAs ? <OnboardingForm onSubmit={handleSubmitOnboarding} /> : <LinkEmailForm />}
+        {signedInAs ? <OnboardingForm onSubmit={handleSubmitOnboarding} /> : principal && <LinkEmailForm />}
       </div>
 
       {/* Escape hatch — without this the page is a dead-end for a
@@ -116,7 +118,10 @@ const Onboarding: ReactLayoutComponentType = ({}) => {
         )}
         <button
           type="button"
-          onClick={() => logout('User left onboarding to switch accounts')}
+          onClick={async () => {
+            await logout('User left onboarding to switch accounts');
+            await router.replace('/auth/login');
+          }}
           className="text-[13px] text-ink-2 underline hover:text-ink"
         >
           Use a different account
