@@ -11,6 +11,7 @@
     "ios": {
       "bundleIdentifier": "to.backspace.app",
       "supportsTablet": true,
+      "usesAppleSignIn": true,
       "associatedDomains": [
         "applinks:backspace.to"
       ],

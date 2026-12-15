@@ -10,7 +10,7 @@ It does not wrap the existing website. Screens are built with React Native compo
 
 ## Current foundation
 
-- Native email-code sign-in (Privy) with encrypted session persistence
+- Backspace's own sign-in (Sign in with Apple, Google, emailed 6-digit code) with tokens in `expo-secure-store`
 - Sign-in is required: every tab and screen sits behind one auth gate
 - Onboarding (profile photo, username, display name, date of birth) for people without a Backspace profile
 - Communities, Messages and Profile tabs
@@ -25,7 +25,7 @@ Routes live in `src/app/` (Expo Router):
 | Route | What it is |
 | --- | --- |
 | `index.tsx` | Gate entry and fallback (never protected). Forwards to `/sign-in`, `/onboarding` or `/(tabs)/communities`; otherwise shows the branded loading state or a retry state |
-| `sign-in.tsx` | Email + one-time code sign-in. Heading is the Backspace wordmark with "Sign in to Backspace". Shows a setup notice when the Privy IDs are missing. No close/back control |
+| `sign-in.tsx` | Heading is the Backspace wordmark with "Sign in to Backspace". "Continue with Apple" (iOS), "Continue with Google" (only when the Google client IDs are configured; on iOS only alongside Apple), and email + 6-digit code. No close/back control |
 | `onboarding.tsx` | First-run profile setup (photo, username, display name, date of birth). No tab bar, no back control |
 | `(tabs)/communities/` | Communities tab (own Stack) |
 | `(tabs)/messages/` | Messages tab (own Stack) |
@@ -55,8 +55,8 @@ A 401 from `/user/self` signs the person out automatically, so they land on sign
 
 The root `Stack` wraps each group of routes in `Stack.Protected` keyed on that status. `index` is listed first and is never protected. Whenever a guard denies a route (cold start, deep link, hardware/system back, or a guard flipping), Expo Router falls back to `index`, which forwards to the right place. When a guard turns false, Expo Router also drops that route's history. So after sign-out, back cannot return to the tabs, and back cannot skip onboarding. A deep link opened while signed out or mid-onboarding is not resumed afterwards: the person lands on Communities.
 
-- Sign-in has no close control. After the code is verified, the sign-in guard turns off and the gate sends the person to onboarding or Communities. A signed-in person who opens `/sign-in` is forwarded the same way.
-- Sign out (Profile, or "Use a different account" on onboarding/error) calls the gate's `signOut()`, which ends the Privy session and clears the query cache, then replaces to `/sign-in`.
+- Sign-in has no close control. After sign-in succeeds, the sign-in guard turns off and the gate sends the person to onboarding or Communities. A signed-in person who opens `/sign-in` is forwarded the same way.
+- Sign out (Profile, or "Use a different account" on onboarding/error) calls the gate's `signOut()`, which revokes the server session (`POST /api/auth/logout`), clears the stored tokens and the query cache, then replaces to `/sign-in`.
 
 ## Onboarding
 
@@ -71,7 +71,7 @@ Form:
 
 Submit (`completeOnboarding()` in `@backspace/api-client`, in this order):
 
-1. `POST /api/user` with `{ username, name, authId, uuid }` (`name` is the display name, `authId` the Privy user id, `uuid` from `expo-crypto`).
+1. `POST /api/user` with `{ username, name, authId, uuid }` (`name` is the display name, `uuid` from `expo-crypto`; the server takes `authId` from the session and ignores any sent value).
 2. Avatar, now that the User row exists (`/media/upload-url` looks the caller up):
    - Photo picked: `POST /api/media/upload-url` with `{ type: 'AVATAR', id: uuid, fileName, contentType }`, then a `PUT` of the bytes to the returned presigned R2 URL with only `Content-Type` set (no Bearer token, not through the API client; `src/lib/media/avatar-upload.ts`), then `POST /api/media` with `{ type: 'AVATAR', host: 'R2', path, fileExtension, avatarUser: { connect: { authId } } }`.
    - No photo: `POST /api/media` with `path: default/user/<1–16>.png` and `fileExtension: 'PNG'` (web `defaultAvatar()`), with no upload.
@@ -119,9 +119,19 @@ pnpm install
 pnpm dev:native
 ```
 
-Copy `.env.example` to `.env.local`. Create a mobile app client for the new bundle `to.backspace.app` in the Backspace identity project, then set `EXPO_PUBLIC_PRIVY_APP_ID` and `EXPO_PUBLIC_PRIVY_CLIENT_ID`.
+Copy `.env.example` to `.env.local`. Email-code and Apple sign-in need no app-side keys (Apple uses the bundle ID `to.backspace.app`). For Google, set `EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID`, `EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID` and `EXPO_PUBLIC_GOOGLE_IOS_URL_SCHEME` (`app.config.ts` adds the Google Sign-In config plugin only when the URL scheme is set). See "Sign-in" below.
 
 Private Gate access is deliberately routed through the web API (`/api/native/markets/*`). The web server signs Gate DexBuilder Broker requests with the server-only `GATE_BROKER_API_KEY` and `GATE_BROKER_API_SECRET`; the app never receives a Gate key, secret or signature, and those names must never be added as `EXPO_PUBLIC_*` variables. The old `GATE_ACCOUNT_GATEWAY_URL` / `GATE_ACCOUNT_GATEWAY_TOKEN` gateway is deprecated and no longer read. The trading wallet is a Coinbase CDP embedded EOA signed in with a custom-auth JWT from `/api/native/markets/cdp/token`; set the public `EXPO_PUBLIC_CDP_PROJECT_ID` to enable it (see `MARKETS-LAUNCH.md` for the server-side CDP settings). Wallet registration, deposits and withdrawals run through `market/funding`.
+
+## Sign-in
+
+Backspace runs its own auth (`packages/auth`, web routes under `apps/web/src/pages/api/auth/`):
+
+- `src/auth/auth-provider.tsx` implements the `Session` context (`src/auth/session.tsx`): `sendEmailCode`, `verifyEmailCode`, `signInWithApple`, `signInWithGoogle`, `getAccessToken`, `logout`.
+- `src/auth/token-store.ts` keeps the access token (15 min) and rotating refresh token (30 days, sliding) in `expo-secure-store`. Access tokens are refreshed a minute before expiry, and the API client (`src/lib/api/client.ts`) retries once after a 401 with a freshly rotated token. Refreshes are single-flight.
+- Apple (`src/auth/social/apple.ts`): `expo-apple-authentication`, with a random nonce from `expo-crypto`; Apple gets `sha256(nonce)` and the server checks it. `ios.usesAppleSignIn` is on in `app.json`.
+- Google (`src/auth/social/google.ts`): `@react-native-google-signin/google-signin`.
+- Existing accounts are linked server-side by verified email at sign-in.
 
 ## Checks
 
@@ -153,7 +163,7 @@ EAS project: `@retroservices1121/backspace-native` (ID `086bd9b2-f220-4751-87bb-
 | `preview` | internal | `preview` |
 | `production` | App Store / TestFlight, remote build number, auto-increment | `production` |
 
-- **Environment variables** come from EAS environment variables (not `.env`, which is git-ignored and never uploaded). Builds and updates need the `EXPO_PUBLIC_*` values listed in `.env.example`. Sign-in needs `EXPO_PUBLIC_PRIVY_APP_ID` and `EXPO_PUBLIC_PRIVY_CLIENT_ID`; without them the sign-in screen shows a setup notice.
+- **Environment variables** come from EAS environment variables (not `.env`, which is git-ignored and never uploaded). Builds and updates need the `EXPO_PUBLIC_*` values listed in `.env.example`. Google sign-in needs the `EXPO_PUBLIC_GOOGLE_*` values; without them the Google button is hidden (Apple and email still work).
 - **EAS Update**: `runtimeVersion` uses the `fingerprint` policy, so any native change gets a new runtime. Publish with an explicit channel and environment, e.g. `eas update --channel production --environment production`.
 - **Submit**: `submit.production.ios` targets App Store Connect app `6826413100` on team `CT8B647USS`.
 - **Export compliance**: `ITSAppUsesNonExemptEncryption` is `false`. The app uses HTTPS (OS TLS) and cryptography only for authentication and wallet digital signatures (`react-native-quick-crypto` / Coinbase CDP, markets flag only). Apple treats both as exempt. Re-check this if the app adds encryption of user data for any other purpose.

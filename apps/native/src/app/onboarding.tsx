@@ -1,7 +1,6 @@
 import { completeOnboarding, runOnboardingFollowUps, type OnboardingFollowUp, type OnboardingFollowUpInput, type OnboardingFollowUpResult, type SelfResponse, type SimpleDate, type User } from '@backspace/api-client';
 import { REJECTION_COPY, USERNAME_MAX_LENGTH, validateUsernameFormat } from '@backspace/usernames';
 import { useQueryClient } from '@tanstack/react-query';
-import { randomUUID } from 'expo-crypto';
 import type { ImagePickerAsset } from 'expo-image-picker';
 import { router } from 'expo-router';
 import { useMemo, useState } from 'react';
@@ -180,7 +179,7 @@ export default function OnboardingScreen() {
       if (!dateOfBirth) return; // Validated above.
       // POST /user, then the avatar Media row (picked photo, or a default one), then private details with
       // the date of birth and the onboarded flag (see completeOnboarding).
-      const base = { authId: session.user.id, uuid: randomUUID(), displayName: name, email: session.user.email };
+      const base = { authId: session.user.id, displayName: name, email: session.user.email };
       let created: Awaited<ReturnType<typeof completeOnboarding>>;
       try {
         created = await completeOnboarding(apiClient, { ...base, username: handle, avatar, dateOfBirth });
@@ -196,7 +195,7 @@ export default function OnboardingScreen() {
         return;
       }
       const { user, ...result } = created;
-      await settle({ user, base, followUps: [] }, result);
+      await settle({ user, base: { ...base, uuid: user.uuid }, followUps: [] }, result);
     } catch (error) {
       setSubmitError(error instanceof Error ? error.message : 'Something went wrong. Try again.');
     } finally { setSubmitting(false); }

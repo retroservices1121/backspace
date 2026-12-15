@@ -26,7 +26,7 @@ function assertSavedRow(response: unknown, key: 'user' | 'result', message: stri
 
 /**
  * POST /private: the caller's private details (first/last name, date of birth; the server takes the email
- * from the verified Privy identity and ignores a sent one). A response
+ * from the caller's verified sign-in and ignores a sent one). A response
  * without a non-null `user` object is treated as a failure.
  */
 export async function createPrivate(client: ApiClient, body: CreatePrivateBody): Promise<void> {
@@ -89,7 +89,7 @@ export interface AvatarUpload {
 
 /** Everything the writes after POST /user need. `uuid` and `authId` belong to the User row. */
 export interface OnboardingFollowUpInput {
-  /** Privy user id (DID). */
+  /** Auth subject (User.authId) of the signed-in person. */
   authId: string;
   /** UUID of the User row; also the avatar owner id. */
   uuid: string;
@@ -105,10 +105,8 @@ export interface OnboardingFollowUpInput {
   userStateExists?: boolean;
 }
 
-export interface CompleteOnboardingInput extends OnboardingFollowUpInput {
+export interface CompleteOnboardingInput extends Omit<OnboardingFollowUpInput, 'uuid'> {
   username: string;
-  /** Freshly generated v4 UUID for the new User row; also the avatar owner id. */
-  uuid: string;
   dateOfBirth: SimpleDate;
 }
 
@@ -258,6 +256,6 @@ export async function runOnboardingFollowUps(
  * `runOnboardingFollowUps(client, input, failedFollowUps)`.
  */
 export async function completeOnboarding(client: ApiClient, input: CompleteOnboardingInput): Promise<CompleteOnboardingResult> {
-  const user = await createUser(client, { username: input.username, name: input.displayName, authId: input.authId, uuid: input.uuid });
-  return { user, ...(await runOnboardingFollowUps(client, input)) };
+  const user = await createUser(client, { username: input.username, name: input.displayName });
+  return { user, ...(await runOnboardingFollowUps(client, { ...input, uuid: user.uuid })) };
 }

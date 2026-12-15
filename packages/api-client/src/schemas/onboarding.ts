@@ -5,9 +5,6 @@ export interface CreateUserBody {
   username: string;
   /** Display name. */
   name: string;
-  /** Privy user id (DID). */
-  authId: string;
-  uuid: string;
 }
 
 /**

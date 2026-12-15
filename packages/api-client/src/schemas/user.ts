@@ -32,7 +32,7 @@ export const userSchema = z
   })
   .loose();
 
-/** `null` means signed in with Privy but no Backspace User row yet (needs onboarding). */
+/** `null` means signed in but no Backspace User row yet (needs onboarding). */
 export const selfResponseSchema = userSchema.nullable();
 
 export type User = z.infer<typeof userSchema>;
