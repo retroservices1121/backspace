@@ -25,7 +25,7 @@ Routes live in `src/app/` (Expo Router):
 | Route | What it is |
 | --- | --- |
 | `index.tsx` | Gate entry and fallback (never protected). Forwards to `/sign-in`, `/onboarding` or `/(tabs)/communities`; otherwise shows the branded loading state or a retry state |
-| `sign-in.tsx` | Heading is the Backspace wordmark with "Sign in to Backspace". "Continue with Apple" (iOS), "Continue with Google" (only when the Google client IDs are configured; on iOS only alongside Apple), and email + 6-digit code. No close/back control |
+| `sign-in.tsx` | Heading is the Backspace wordmark with "Sign in to Backspace". "Continue with Apple" (iOS), "Continue with Google" (only when configured and Apple is available on iOS), and email + 6-digit code. Android offers email only. No close/back control |
 | `onboarding.tsx` | First-run profile setup (photo, username, display name, date of birth). No tab bar, no back control |
 | `(tabs)/communities/` | Communities tab (own Stack) |
 | `(tabs)/messages/` | Messages tab (own Stack) |

@@ -24,8 +24,8 @@ export default function SignInScreen() {
   const [localError, setLocalError] = useState<string | null>(null);
   const busy = session.flow === 'sending' || session.flow === 'verifying';
   const showApple = Platform.OS === 'ios' && session.appleAvailable;
-  // Sign in with Apple is iOS-only. Android can offer Google independently.
-  const showGoogle = session.googleAvailable && (Platform.OS !== 'ios' || showApple);
+  // Offer Google only alongside Sign in with Apple, which is available on iOS only.
+  const showGoogle = session.googleAvailable && showApple;
 
   async function submit() {
     setLocalError(null);

@@ -9,7 +9,7 @@ import * as Yup from 'yup';
 import { FormDatePicker } from 'components/DatePicker/DatePicker';
 import FormInput, { ErrorMessage } from 'components/FormInput';
 import UploadPfp from 'components/UploadPfp';
-import { dateOfBirthError, latestClientDateOfBirth } from 'lib/dateOfBirth';
+import { latestClientDateOfBirth, onboardingDateOfBirthError } from 'lib/dateOfBirth';
 import { ButtonLarge } from 'styles/Buttons';
 import { FlexSpaceBetween, OldCol } from 'styles/Flex';
 import { Space } from 'styles/layout';
@@ -35,12 +35,10 @@ const OnboardingSchema = Yup.object().shape({
     .max(50, 'is too long')
     .trim()
     .required('is required'),
-  // Optional, but when picked it must pass the same rules as /api/private.
-  [OnboardingFields.DateOfBirth]: Yup.mixed().nullable().test(
-    'date-of-birth',
-    'Enter a real date of birth in the past.',
-    (value) => !dateOfBirthError(value),
-  ),
+  [OnboardingFields.DateOfBirth]: Yup.mixed().nullable().test('date-of-birth', (value, context) => {
+    const message = onboardingDateOfBirthError(value);
+    return message ? context.createError({ message }) : true;
+  }),
 });
 
 
@@ -111,7 +109,7 @@ const OnboardingForm = ({
       <Field
         name={OnboardingFields.DateOfBirth}
         component={FormDatePicker}
-        label="Date of Birth"
+        label="Date of Birth*"
         latest={latestClientDateOfBirth()}
       />
       <ErrorMessage name={OnboardingFields.DateOfBirth} />

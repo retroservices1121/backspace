@@ -40,7 +40,7 @@ The first sign-in with a **verified** email matching an unclaimed legacy account
 ### Console setup
 
 - **Apple Developer**: enable Sign in with Apple on App ID `to.backspace.app`. For the web, create a Services ID (→ `APPLE_WEB_SERVICE_ID` / `NEXT_PUBLIC_APPLE_WEB_SERVICE_ID`), enable Sign in with Apple on it, and register the domain `backspace.to` and the return URL (`https://backspace.to/auth/login` or `NEXT_PUBLIC_APPLE_REDIRECT_URI`). For Hide My Email users to receive mail, register `login@backspace.to` (or the `EMAIL_FROM` domain) under Sign in with Apple for Email Communication.
-- **Google Cloud** (OAuth consent screen + credentials): a *Web application* client (authorized JavaScript origin `https://backspace.to`) → `NEXT_PUBLIC_GOOGLE_WEB_CLIENT_ID`, `EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID`, and in `GOOGLE_CLIENT_IDS`; an *iOS* client for bundle `to.backspace.app` → `EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID` / `EXPO_PUBLIC_GOOGLE_IOS_URL_SCHEME`, also in `GOOGLE_CLIENT_IDS`; an *Android* client (package `to.backspace.app` + signing SHA-1) if Android ships.
+- **Google Cloud** (OAuth consent screen + credentials): a *Web application* client (authorized JavaScript origin `https://backspace.to`) → `NEXT_PUBLIC_GOOGLE_WEB_CLIENT_ID`, `EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID`, and in `GOOGLE_CLIENT_IDS`; an *iOS* client for bundle `to.backspace.app` → `EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID` / `EXPO_PUBLIC_GOOGLE_IOS_URL_SCHEME`, also in `GOOGLE_CLIENT_IDS`. Native Google sign-in is offered only alongside Apple on iOS.
 - **Resend**: add and verify the sending domain (SPF/DKIM DNS records, plus a DMARC record), create an API key → `RESEND_API_KEY`.
 
 ## Stripe

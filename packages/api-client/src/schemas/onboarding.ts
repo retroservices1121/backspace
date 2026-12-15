@@ -17,10 +17,10 @@ export interface CreatePrivateBody {
   firstName: string;
   lastName: string;
   email?: string;
-  dobYear?: number;
+  dobYear: number;
   /** 1–12. */
-  dobMonth?: number;
-  dobDay?: number;
+  dobMonth: number;
+  dobDay: number;
 }
 
 /** Body of PATCH /api/private: only the keys sent are written, always to the caller's own row. */

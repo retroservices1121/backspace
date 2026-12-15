@@ -41,15 +41,9 @@ const Onboarding: ReactLayoutComponentType = ({}) => {
   });
 
   const handleSubmitOnboarding = async (data: OnboardingFormState) => {
-    const toastId = toast.loading('Checking Username');
+    const toastId = toast.loading('Saving your profile');
     try {
-      // A previous attempt may already have created this account's row: resume it rather than
-      // creating another (its username is already this account's, so it is not re-checked).
-      const existing = await onboard.loadExistingUser();
-      toast.update(toastId, {
-        render: 'Creating Account',
-      });
-      const success = await onboard.submit(data, existing);
+      const success = await onboard.submit(data);
       if (success) {
         await dispatch(fetchUser(auth?.authId));
         toast.update(toastId, {

@@ -66,8 +66,7 @@ handler
   // a `user` relation in the body is ignored. The email is the caller's
   // verified sign-in email (AuthPrincipal / AuthIdentity); a body `email` is ignored. 400
   // `email_required` only when the sign-in has no verified email; 502
-  // `email_lookup_failed` when it could not be read. A date of birth is optional
-  // (web onboarding may skip it) but, when sent, must be complete and valid.
+  // `email_lookup_failed` when it could not be read. A complete, valid date of birth is required.
   // 409 `private_exists` when the row already exists, so clients can PATCH it
   // instead; 409 `email_taken` when the email belongs to another account.
   // Answers 200 `{ user }` with the saved row only when the write committed.
@@ -78,7 +77,7 @@ handler
       return;
     }
     const dob = parseDateOfBirthFields(req.body);
-    if (dob === 'invalid') {
+    if (!dob || dob === 'invalid') {
       res.status(400).json(INVALID_DOB);
       return;
     }
