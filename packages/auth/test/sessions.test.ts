@@ -33,21 +33,26 @@ test('reusing a rotated token revokes the whole family', async () => {
   const first = await startSession(store, 'bs_1', {}, t0);
   const second = await rotateSession(store, first.refreshToken, {}, t0);
   assert.ok(second.ok);
-  const later = new Date(t0.getTime() + 1000);
+  const later = new Date(t0.getTime() + 30_000);
   const reuse = await rotateSession(store, first.refreshToken, {}, later);
   assert.deepEqual(reuse, { ok: false, reason: 'reused' });
   assert.equal(await store.isFamilyActive(first.session.familyId), false);
   if (second.ok) assert.deepEqual(await rotateSession(store, second.refreshToken, {}, later), { ok: false, reason: 'revoked' });
 });
 
-test('immediate reuse also revokes the family', async () => {
+test('parallel requests receive the same successor, older replays revoke', async () => {
   const store = new MemorySessionStore();
   const t0 = new Date('2026-12-01T00:00:00Z');
   const first = await startSession(store, 'bs_1', {}, t0);
-  const a = await rotateSession(store, first.refreshToken, {}, t0);
-  const b = await rotateSession(store, first.refreshToken, {}, new Date(t0.getTime() + 2000));
+  const [a, b] = await Promise.all([
+    rotateSession(store, first.refreshToken, {}, t0),
+    rotateSession(store, first.refreshToken, {}, t0),
+  ]);
   assert.ok(a.ok);
-  assert.deepEqual(b, { ok: false, reason: 'reused' });
+  assert.deepEqual(b, a);
+  assert.deepEqual(await rotateSession(store, first.refreshToken, {}, new Date(t0.getTime() + 29_999)), a);
+  assert.ok((await rotateSession(store, a.refreshToken, {}, t0)).ok);
+  assert.deepEqual(await rotateSession(store, first.refreshToken, {}, t0), { ok: false, reason: 'reused' });
   assert.equal(await store.isFamilyActive(first.session.familyId), false);
 });
 

@@ -5,7 +5,7 @@
 
 import { emailSenderFromEnv, OTP_TTL_MS, signInCodeEmail, startEmailOtp } from '@backspace/auth';
 import {
-  applyAuthCors, clientIp, pepperFor, rateLimited, sendAuthError, signingKeyOr503,
+  applyAuthCors, clientIp, emailCodePepper, rateLimited, sendAuthError, signingKeyOr503,
 } from '@src/lib/auth/server';
 import { authTransaction } from '@src/lib/auth/store';
 import createHandler from '@src/lib/nextconnect';
@@ -17,6 +17,11 @@ handler.options((req, res) => { applyAuthCors(req, res); });
 handler.post(async (req, res) => {
   applyAuthCors(req, res);
   res.setHeader('Cache-Control', 'no-store');
+  const linkId = req.body?.link === true ? req.authId : undefined;
+  if (req.body?.link === true && !linkId) {
+    res.status(401).json({ code: 'invalid_session', error: 'Sign in again to link your email.' });
+    return;
+  }
   const key = signingKeyOr503(res);
   if (!key) return;
   const sender = emailSenderFromEnv();
@@ -25,7 +30,7 @@ handler.post(async (req, res) => {
     return;
   }
   try {
-    const result = await authTransaction(({ otpStore }) => startEmailOtp(otpStore, { email: req.body?.email, ip: clientIp(req), pepper: pepperFor(key) }));
+    const result = await authTransaction(({ otpStore }) => startEmailOtp(otpStore, { email: req.body?.email, ip: clientIp(req), pepper: emailCodePepper(key, linkId) }));
     if (result.ok === false) {
       // `in` narrowing: apps/web compiles without strictNullChecks.
       if ('retryAfterSeconds' in result) return rateLimited(res, result.retryAfterSeconds);

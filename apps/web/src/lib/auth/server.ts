@@ -1,6 +1,8 @@
 // Shared helpers for the /api/auth/* routes and the auth middleware.
 // Server-only.
 
+import { createHmac } from 'crypto';
+import { isIP } from 'net';
 import {
   AuthError, loadSigningKey, otpPepper, REFRESH_TOKEN_TTL_MS, signAccessToken, startSession,
   type IssuedSession, type SigningKey,
@@ -33,17 +35,25 @@ export function signingKeyOr503(res: NextApiResponse): SigningKey | null {
   }
 }
 
-export function pepperFor(key: SigningKey): Buffer {
-  return otpPepper(process.env, key);
+export function emailCodePepper(key: SigningKey, linkId?: string): Buffer {
+  // A link code cannot sign in or be used by a different principal.
+  const pepper = otpPepper(process.env, key);
+  return linkId ? createHmac('sha256', new Uint8Array(pepper)).update('link:' + linkId).digest() : pepper;
 }
 
 export function clientIp(req: NextApiRequest): string | null {
-  const cf = req.headers['cf-connecting-ip'];
-  if (typeof cf === 'string' && cf) return cf.trim().slice(0, 64);
-  const xff = req.headers['x-forwarded-for'];
-  const first = (Array.isArray(xff) ? xff[0] : xff)?.split(',')[0]?.trim();
-  if (first) return first.slice(0, 64);
-  return req.socket?.remoteAddress?.slice(0, 64) ?? null;
+  const secret = process.env.ADMIN_PROXY_SECRET;
+  const adminIp = req.headers['x-admin-client-ip'];
+  if (secret && req.headers['x-admin-proxy-secret'] === secret && typeof adminIp === 'string' && isIP(adminIp)) return adminIp;
+  const trusted = process.env.TRUST_PROXY ?? String(process.env.NODE_ENV === 'production');
+  if (trusted === 'true') {
+    const forwarded = req.headers['x-forwarded-for'];
+    const first = (Array.isArray(forwarded) ? forwarded[0] : forwarded)?.split(',')[0]?.trim();
+    if (first && isIP(first)) return first;
+    const real = req.headers['x-real-ip'];
+    if (typeof real === 'string' && isIP(real)) return real;
+  }
+  return req.socket?.remoteAddress ?? null;
 }
 
 export function userAgent(req: NextApiRequest): string | null {
@@ -88,7 +98,7 @@ export async function tokenResponse(
   res: NextApiResponse,
   key: SigningKey,
   issued: IssuedSession,
-  principal: { id: string; email: string | null },
+  principal: { id: string; email: string | null; emailVerified: boolean },
 ): Promise<LoginResponse> {
   const { token, expiresAt } = await signAccessToken(key, { sub: principal.id, sid: issued.session.familyId });
   const web = isWebClient(req);
@@ -98,7 +108,7 @@ export async function tokenResponse(
     accessTokenExpiresAt: expiresAt.toISOString(),
     refreshToken: web ? null : issued.refreshToken,
     refreshTokenExpiresAt: issued.session.expiresAt.toISOString(),
-    principal: { id: principal.id, email: principal.email },
+    principal: { id: principal.id, email: principal.emailVerified ? principal.email : null },
     hasProfile: await hasProfile(principal.id),
   };
 }
@@ -108,7 +118,7 @@ export async function completeLogin(
   req: NextApiRequest,
   res: NextApiResponse,
   key: SigningKey,
-  principal: { id: string; email: string | null },
+  principal: { id: string; email: string | null; emailVerified: boolean },
 ): Promise<void> {
   const issued = await startSession(sessionStore, principal.id, { ip: clientIp(req), userAgent: userAgent(req) });
   res.setHeader('Cache-Control', 'no-store');

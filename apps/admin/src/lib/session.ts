@@ -60,10 +60,20 @@ export function secondsUntilExpiry(token: string | undefined): number {
   }
 }
 
-export async function upstream(path: string, body: unknown): Promise<{ status: number; data: Record<string, unknown> }> {
+export async function upstream(path: string, body: unknown, requestHeaders?: Headers): Promise<{ status: number; data: Record<string, unknown> }> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  const secret = process.env.ADMIN_PROXY_SECRET;
+  const trusted = process.env.TRUST_PROXY ?? String(process.env.NODE_ENV === 'production');
+  if (secret && trusted === 'true' && requestHeaders) {
+    const ip = requestHeaders.get('x-forwarded-for')?.split(',')[0]?.trim() || requestHeaders.get('x-real-ip');
+    if (ip) {
+      headers['X-Admin-Client-IP'] = ip;
+      headers['X-Admin-Proxy-Secret'] = secret;
+    }
+  }
   const response = await fetch(`${authApiUrl()}/auth/${path}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify(body ?? {}),
     cache: 'no-store',
   });

@@ -89,8 +89,9 @@ function stores(db: Prisma.TransactionClient) {
         select: { id: true, email: true, emailVerified: true, disabledAt: true },
       }),
       async findUsersByPrivateEmail(email) {
+        // Prisma uses LIKE for startsWith on Postgres. Escape the literal underscore.
         const users = await db.user.findMany({
-          where: { private: { is: { email: { equals: email, mode: 'insensitive' } } } },
+          where: { authId: { not: { startsWith: 'bs\\_' } }, private: { is: { email: { equals: email, mode: 'insensitive' } } } },
           select: { id: true, authId: true },
           take: 2,
         });

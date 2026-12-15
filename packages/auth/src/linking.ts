@@ -6,7 +6,7 @@
 //   2. Verified email matches an AuthPrincipal → link the identity to it.
 //   3. Verified email matches a User's Private.email (case-insensitive) →
 //      this is an account from before first-party auth (User.authId is a
-//      'did:privy:...' DID or a legacy Firebase UID). Create (or reuse) the
+//      'did:privy:...' DID or a legacy Firebase UID). Create the
 //      principal whose id IS that User.authId and link the identity, so the
 //      User row keeps working without rewriting authId.
 //   4. Otherwise a new principal 'bs_' + uuid.
@@ -110,14 +110,12 @@ export async function resolvePrincipal(
       throw new AuthError('ambiguous_account', 409, 'More than one Backspace account uses this email. Contact support to sign in.');
     }
     const match = users[0];
-    if (match) {
-      let principal = await store.findPrincipal(match.authId);
-      let created = false;
-      if (!principal) {
-        principal = await store.createPrincipal({ id: match.authId, email: verifiedEmail, emailVerified: true, now });
-        created = true;
-      }
-      const result = await link(principal, 'user_email', created);
+    // Legacy Private.email came from the previous provider's verified identity.
+    // Only unclaimed DIDs and Firebase UIDs qualify. Existing principals
+    // can only match through their own verified address above.
+    if (match?.authId && !match.authId.startsWith('bs_') && !(await store.findPrincipal(match.authId))) {
+      const principal = await store.createPrincipal({ id: match.authId, email: verifiedEmail, emailVerified: true, now });
+      const result = await link(principal, 'user_email', true);
       if (result.via === 'user_email' && store.recordExistingUserLink) {
         await store.recordExistingUserLink({ ...match, principalId: principal.id, provider: identity.provider });
       }
@@ -132,4 +130,27 @@ export async function resolvePrincipal(
     now,
   });
   return link(principal, 'new', true);
+}
+
+/** Called after a principal-bound OTP was consumed, inside a serializable transaction. */
+export async function linkVerifiedEmail(store: LinkStore, id: string, email: string) {
+  const principal = await store.findPrincipal(id);
+  if (!principal) throw new AuthError('invalid_session', 401, 'Sign in again.');
+  assertEnabled(principal);
+  const identity = await store.findIdentity('email', email);
+  const owner = await store.findPrincipalByEmail(email);
+  if ((identity && identity.principalId !== id) || (owner && owner.id !== id) ||
+      (principal.emailVerified && principal.email && principal.email !== email)) {
+    throw new AuthError('email_conflict', 409, 'This email is already linked to an account. Sign in with that account or use another address.');
+  }
+  for (const user of await store.findUsersByPrivateEmail(email)) {
+    if (user.authId !== id && !user.authId.startsWith('bs_') && !(await store.findPrincipal(user.authId))) {
+      throw new AuthError('email_conflict', 409, 'This email belongs to an existing account. Sign in with email to recover it.');
+    }
+  }
+  const data = { email, emailVerified: true, now: new Date() };
+  if (identity) await store.touchIdentity('email', email, data);
+  else await store.createIdentity({ ...data, principalId: id, provider: 'email', subject: email });
+  await store.setPrincipalEmail(id, email);
+  return { id, email };
 }

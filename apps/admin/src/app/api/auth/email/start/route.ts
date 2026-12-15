@@ -3,6 +3,6 @@ import { upstream } from '@/lib/session';
 
 export async function POST(req: NextRequest) {
   const { email } = (await req.json().catch(() => ({}))) as { email?: unknown };
-  const { status, data } = await upstream('email/start', { email });
+  const { status, data } = await upstream('email/start', { email }, req.headers);
   return NextResponse.json({ ok: status === 200, error: data.error ?? null }, { status, headers: { 'Cache-Control': 'no-store' } });
 }

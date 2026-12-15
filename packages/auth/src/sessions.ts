@@ -7,9 +7,9 @@
 // row joins the family with a fresh 30-day sliding expiry.
 //
 // Reuse detection: presenting a token that was already rotated revokes the
-// whole family, including immediate reuse.
+// whole family except for retries of the immediate predecessor within 30s.
 
-import { createHash, randomBytes, randomUUID } from 'crypto';
+import { createHash, createHmac, randomBytes, randomUUID } from 'crypto';
 
 export const REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -81,8 +81,13 @@ export type RotateResult =
   | ({ ok: true } & IssuedSession)
   | { ok: false; reason: 'invalid' | 'expired' | 'revoked' | 'reused' };
 
-async function issueInFamily(store: SessionStore, previous: SessionRecord, id: string, meta: SessionMeta, now: Date): Promise<IssuedSession> {
-  const refreshToken = generateRefreshToken();
+// A random successor id plus the presented secret lets retries reconstruct
+// the same token without storing a recoverable secret in the database.
+function successorToken(token: string, id: string) {
+  return createHmac('sha256', token).update(id).digest('base64url');
+}
+
+async function issueInFamily(store: SessionStore, previous: SessionRecord, id: string, refreshToken: string, meta: SessionMeta, now: Date): Promise<IssuedSession> {
   const session = await store.createSession({
     id,
     familyId: previous.familyId,
@@ -110,6 +115,13 @@ export async function rotateSession(
 
   const handleRetired = async (row: SessionRecord): Promise<RotateResult> => {
     if (!row.replacedById) return { ok: false, reason: 'revoked' }; // logged out / family revoked
+    if (row.revokedAt && now.getTime() - row.revokedAt.getTime() < 30_000) {
+      const refreshToken = successorToken(presentedToken, row.replacedById);
+      const session = await store.findSessionByHash(hashRefreshToken(refreshToken));
+      if (session && session.id === row.replacedById && !session.revokedAt && session.expiresAt > now) {
+        return { ok: true, session, refreshToken };
+      }
+    }
     await store.revokeFamily(row.familyId, now);
     return { ok: false, reason: 'reused' };
   };
@@ -124,7 +136,7 @@ export async function rotateSession(
     const latest = await store.findSessionByHash(current.refreshTokenHash);
     return handleRetired(latest ?? { ...current, revokedAt: now, replacedById: nextId });
   }
-  return { ok: true, ...(await issueInFamily(store, current, nextId, meta, now)) };
+  return { ok: true, ...(await issueInFamily(store, current, nextId, successorToken(presentedToken, nextId), meta, now)) };
 }
 
 /** Logout: revokes the family of the presented refresh token (no-op when unknown). */

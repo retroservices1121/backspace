@@ -24,12 +24,18 @@ Backspace runs its own auth (`packages/auth`, routes under `pages/api/auth/`): S
 | `APPLE_BUNDLE_ID` | Accepted Apple `aud` for the iOS app, default `to.backspace.app`. |
 | `APPLE_WEB_SERVICE_ID` | Apple Services ID used by Sign in with Apple on the web (also accepted as `aud`). |
 | `GOOGLE_CLIENT_IDS` | Comma-separated accepted Google `aud` values: the web client ID (used by both the website and the native SDK's `webClientId`) and the iOS client ID. Google sign-in answers 503 when empty. |
+| `TRUST_PROXY` | Set on web and admin. Defaults to true in production and false elsewhere. Enable only behind an edge that overwrites forwarded IP headers. Uses the first X-Forwarded-For address, then X-Real-IP. |
+| `ADMIN_PROXY_SECRET` | Optional shared server secret on web and admin. Enables per-client OTP limits for proxied admin requests when admin trusts its edge. Without it, admin shares an egress IP bucket. |
 | `ADMIN_ORIGIN` | Optional exact origin (e.g. `https://admin.backspace.to`) allowed to call `/api/auth/*` cross-origin. Not needed when the admin app proxies (its default). |
 | `NEXT_PUBLIC_GOOGLE_WEB_CLIENT_ID` | Web build, public. Shows the Google button on `/auth/login` (hidden when unset). |
 | `NEXT_PUBLIC_APPLE_WEB_SERVICE_ID` | Web build, public. Shows "Continue with Apple" on `/auth/login` (hidden when unset). |
 | `NEXT_PUBLIC_APPLE_REDIRECT_URI` | Web build, public, optional. Return URL registered on the Services ID; default `<origin>/auth/login`. |
 
-Existing accounts keep working: the first sign-in with a **verified** email that matches an account's `Private.email` links to that account without changing `User.authId` (a `user.claim_account` audit row is written). Unverified emails never link. For people whose old sign-in hid their email, see `packages/db/scripts/import-privy-identities.cjs` (optional, run by hand from an exported user file).
+Social accounts without a verified address use `POST /api/auth/email/start` and `POST /api/auth/email/verify` with a bearer token and `link: true` in both request bodies. Verification updates the current principal. Only a valid code can produce an ownership conflict (HTTP 409).
+
+Concurrent refreshes can recover the same live successor for 30 seconds. Replaying an older token or retrying after that window revokes the family.
+
+The first sign-in with a **verified** email matching an unclaimed legacy account's `Private.email` links to that account without changing `User.authId` (a `user.claim_account` audit row is written). Once a principal exists, only its verified email can match a new identity. Unverified emails never link. For people whose old sign-in hid their email, see `packages/db/scripts/import-privy-identities.cjs` (optional, run by hand from an exported user file).
 
 ### Console setup
 

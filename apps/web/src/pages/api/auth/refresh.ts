@@ -1,6 +1,6 @@
 // POST /api/auth/refresh { refreshToken }   (web: httpOnly cookie + X-Backspace-Client: web)
-// Rotates the refresh token and returns a new access token. Presenting a
-// token that was already rotated revokes the whole session (401).
+// Rotates the refresh token and returns a new access token. A replay
+// outside the immediate successor grace period revokes the whole session (401).
 
 import { rotateSession } from '@backspace/auth';
 import prisma from '@src/api2/prisma';
@@ -34,7 +34,7 @@ handler.post(async (req, res) => {
     }
     const principal = await prisma.authPrincipal.findUnique({
       where: { id: result.session.principalId },
-      select: { id: true, email: true, disabledAt: true },
+      select: { id: true, email: true, emailVerified: true, disabledAt: true },
     });
     if (!principal || principal.disabledAt) {
       await authTransaction(({ sessionStore }) => sessionStore.revokeFamily(result.session.familyId, new Date()));
@@ -42,7 +42,7 @@ handler.post(async (req, res) => {
       res.status(401).json({ code: 'session_revoked', error: 'Your session has ended. Sign in again.' });
       return;
     }
-    res.json(await tokenResponse(req, res, key, result, { id: principal.id, email: principal.email }));
+    res.json(await tokenResponse(req, res, key, result, principal));
   } catch (error) {
     sendAuthError(res, error);
   }

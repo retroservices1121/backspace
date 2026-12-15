@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { AuthError, resolvePrincipal } from '../src';
+import { AuthError, linkVerifiedEmail, resolvePrincipal } from '../src';
 import { MemoryLinkStore } from './memory-stores';
 
 function storeWithPrivyUser() {
@@ -54,15 +54,15 @@ test('new people get a bs_ principal with their verified email', async () => {
   assert.equal(r.created, true);
 });
 
-test('a principal pre-created by the Privy import (no email) is reused by DID', async () => {
+test('a principal pre-created by the Privy import (no email) requires a known identity', async () => {
   const store = storeWithPrivyUser();
   await store.createPrincipal({ id: 'did:privy:cm123', email: null, emailVerified: false, now: new Date() });
   await store.createIdentity({ principalId: 'did:privy:cm123', provider: 'apple', subject: 'apple-hidden', email: null, emailVerified: false });
   const viaApple = await resolvePrincipal(store, { provider: 'apple', subject: 'apple-hidden', email: null, emailVerified: false });
   assert.equal(viaApple.principal.id, 'did:privy:cm123');
   const viaEmail = await resolvePrincipal(store, { provider: 'email', subject: 'alice@example.com', email: 'alice@example.com', emailVerified: true });
-  assert.equal(viaEmail.principal.id, 'did:privy:cm123');
-  assert.equal(viaEmail.created, false);
+  assert.notEqual(viaEmail.principal.id, 'did:privy:cm123');
+  assert.equal(viaEmail.created, true);
 });
 
 test('ambiguous email matches and disabled principals are refused', async () => {
@@ -74,4 +74,27 @@ test('ambiguous email matches and disabled principals are refused', async () => 
   const p = await s2.createPrincipal({ id: 'bs_x', email: 'off@example.com', emailVerified: true, now: new Date() });
   s2.principals.get(p.id)!.disabledAt = new Date();
   await assert.rejects(resolvePrincipal(s2, { provider: 'email', subject: 'off@example.com', email: 'off@example.com', emailVerified: true }), (e: unknown) => e instanceof AuthError && e.code === 'account_disabled');
+});
+
+test('stale private addresses cannot claim existing principals or first-party subjects', async () => {
+  const store = storeWithPrivyUser();
+  await store.createPrincipal({ id: 'did:privy:cm123', email: 'other@example.com', emailVerified: true, now: new Date() });
+  store.users.push({ authId: 'bs_old', userId: '3', privateEmail: 'new@example.com' });
+  for (const email of ['alice@example.com', 'new@example.com']) {
+    const result = await resolvePrincipal(store, { provider: 'google', subject: email, email, emailVerified: true });
+    assert.equal(result.via, 'new');
+  }
+  assert.equal(store.links.length, 0);
+});
+
+test('verified email attaches to the current social account and cannot be taken over', async () => {
+  const store = storeWithPrivyUser();
+  for (const id of ['bs_a', 'bs_b']) await store.createPrincipal({ id, email: null, emailVerified: false, now: new Date() });
+  const email = 'mine@example.com';
+  await linkVerifiedEmail(store, 'bs_a', email);
+  assert.equal((await store.findPrincipalByEmail(email))?.id, 'bs_a');
+  assert.equal((await store.findIdentity('email', email))?.principalId, 'bs_a');
+  await assert.rejects(linkVerifiedEmail(store, 'bs_b', email), { code: 'email_conflict' });
+  await assert.rejects(linkVerifiedEmail(store, 'bs_b', 'legacy@example.com'), { code: 'email_conflict' });
+  assert.equal((await store.findPrincipal('bs_b'))?.email, null);
 });
