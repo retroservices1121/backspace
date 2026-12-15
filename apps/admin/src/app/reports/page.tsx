@@ -1,10 +1,10 @@
 import { prisma, ReportStatus } from '@backspace/db';
-import { requireAdmin } from '@/lib/auth';
+import { requireAdminPage } from '@/lib/auth';
 
 export const dynamic = 'force-dynamic';
 
 export default async function ReportsPage() {
-  await requireAdmin();
+  await requireAdminPage();
   const reports = await prisma.report.findMany({
     where: { status: { in: [ReportStatus.OPEN, ReportStatus.REVIEWING] } },
     orderBy: { createdAt: 'desc' },

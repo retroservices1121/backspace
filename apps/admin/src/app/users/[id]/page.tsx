@@ -1,13 +1,13 @@
 import { prisma, PlatformUserType } from '@backspace/db';
 import { notFound } from 'next/navigation';
-import { requireAdmin } from '@/lib/auth';
+import { requireAdminPage } from '@/lib/auth';
 import { VerifyToggle } from './VerifyToggle';
 import { RoleSelect } from './RoleSelect';
 
 export const dynamic = 'force-dynamic';
 
 export default async function UserDetail({ params }: { params: { id: string } }) {
-  await requireAdmin();
+  await requireAdminPage();
 
   const user = await prisma.user.findUnique({
     where: { id: BigInt(params.id) },
