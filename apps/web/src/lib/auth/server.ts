@@ -4,7 +4,7 @@
 import { createHmac } from 'crypto';
 import { isIP } from 'net';
 import {
-  AuthError, loadSigningKey, otpPepper, REFRESH_TOKEN_TTL_MS, signAccessToken, startSession,
+  AuthError, authRequestError, loadSigningKey, otpPepper, REFRESH_TOKEN_TTL_MS, signAccessToken, startSession,
   type IssuedSession, type SigningKey,
 } from '@backspace/auth';
 import prisma from '@src/api2/prisma';
@@ -63,6 +63,20 @@ export function userAgent(req: NextApiRequest): string | null {
 
 export function isWebClient(req: NextApiRequest): boolean {
   return req.headers[WEB_CLIENT_HEADER] === 'web';
+}
+
+export function validateAuthRequest(req: NextApiRequest, res: NextApiResponse): boolean {
+  const status = authRequestError({
+    contentType: req.headers['content-type'],
+    origin: req.headers.origin,
+    referer: req.headers.referer,
+    host: req.headers.host,
+    configuredOrigin: process.env.NEXT_PUBLIC_APP_URL,
+    requiresOrigin: isWebClient(req) || !!req.headers.cookie,
+  });
+  if (!status) return true;
+  res.status(status).json({ error: status === 415 ? 'Expected JSON.' : 'Untrusted origin.' });
+  return false;
 }
 
 function cookieAttrs(maxAgeSeconds: number): string {

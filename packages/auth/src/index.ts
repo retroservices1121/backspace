@@ -15,3 +15,4 @@ export * from './email';
 export * from './providers/social';
 export * from './providers/apple';
 export * from './providers/google';
+export * from './request';

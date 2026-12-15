@@ -10,7 +10,7 @@ export function SignOutButton() {
     setPending(true);
     setFailed(false);
     try {
-      const response = await fetch('/api/auth/logout', { method: 'POST' });
+      const response = await fetch('/api/auth/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
       if (!response.ok || (await response.json()).ok !== true) throw new Error('Sign out failed');
       window.location.href = '/login';
     } catch {

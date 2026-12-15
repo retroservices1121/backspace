@@ -2,7 +2,7 @@
 
 import { googleAudiencesFromEnv, resolvePrincipal, verifyGoogleIdToken } from '@backspace/auth';
 import {
-  applyAuthCors, clientIp, completeLogin, sendAuthError, signingKeyOr503, userAgent,
+  applyAuthCors, validateAuthRequest, clientIp, completeLogin, sendAuthError, signingKeyOr503, userAgent,
 } from '@src/lib/auth/server';
 import { authTransaction } from '@src/lib/auth/store';
 import createHandler from '@src/lib/nextconnect';
@@ -13,6 +13,7 @@ handler.options((req, res) => { applyAuthCors(req, res); });
 
 handler.post(async (req, res) => {
   applyAuthCors(req, res);
+  if (!validateAuthRequest(req, res)) return;
   res.setHeader('Cache-Control', 'no-store');
   const key = signingKeyOr503(res);
   if (!key) return;

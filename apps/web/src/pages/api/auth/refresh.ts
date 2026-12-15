@@ -5,7 +5,7 @@
 import { rotateSession } from '@backspace/auth';
 import prisma from '@src/api2/prisma';
 import {
-  applyAuthCors, clearRefreshCookie, clientIp, isWebClient, presentedRefreshToken, sendAuthError, signingKeyOr503,
+  applyAuthCors, validateAuthRequest, clearRefreshCookie, clientIp, isWebClient, presentedRefreshToken, sendAuthError, signingKeyOr503,
   tokenResponse, userAgent,
 } from '@src/lib/auth/server';
 import { authTransaction } from '@src/lib/auth/store';
@@ -17,6 +17,7 @@ handler.options((req, res) => { applyAuthCors(req, res); });
 
 handler.post(async (req, res) => {
   applyAuthCors(req, res);
+  if (!validateAuthRequest(req, res)) return;
   res.setHeader('Cache-Control', 'no-store');
   const key = signingKeyOr503(res);
   if (!key) return;
