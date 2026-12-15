@@ -85,8 +85,55 @@ test('stale private addresses cannot claim existing principals or first-party su
   await store.createPrincipal({ id: 'did:privy:cm123', email: 'other@example.com', emailVerified: true, now: new Date() });
   store.users.push({ authId: 'bs_old', userId: '3', privateEmail: 'new@example.com' });
   for (const email of ['alice@example.com', 'new@example.com']) {
-    const result = await resolvePrincipal(store, { provider: 'google', subject: email, email, emailVerified: true });
-    assert.equal(result.via, 'new');
+    for (const provider of ['google', 'email'] as const) {
+      await assert.rejects(resolvePrincipal(store, { provider, subject: email, email, emailVerified: true }),
+        { code: 'email_conflict', status: 409, message: /contact support/ });
+    }
+  }
+  assert.equal(store.principals.size, 1);
+  assert.equal(store.identities.length, 0);
+  const email = 'other@example.com';
+  const recovered = await resolvePrincipal(store, { provider: 'email', subject: email, email, emailVerified: true });
+  assert.equal(recovered.principal.id, 'did:privy:cm123');
+  assert.equal(store.links.length, 0);
+});
+
+test('a pending Google signup cannot attach a stale private address through a bound code', async () => {
+  const store = storeWithPrivyUser();
+  await store.createPrincipal({ id: 'did:privy:cm123', email: 'other@example.com', emailVerified: true, now: new Date() });
+  const email = 'alice@example.com';
+  const { principal } = await resolvePrincipal(store, { provider: 'google', subject: 'pending', email, emailVerified: false });
+  await assert.rejects(linkVerifiedEmail(store, principal.id, email), { code: 'email_conflict' });
+  assert.equal((await store.findPrincipal(principal.id))?.email, null);
+  assert.equal(await store.findIdentity('email', email), null);
+});
+
+test('social login and OTP share an imported alias without replacing the primary email', async () => {
+  const store = new MemoryLinkStore();
+  const id = 'did:privy:cm123';
+  const email = 'alice@example.com';
+  await store.createPrincipal({ id, email: 'primary@example.com', emailVerified: true, now: new Date() });
+  await store.createIdentity({ principalId: id, provider: 'email', subject: email, email, emailVerified: true });
+  for (const provider of ['apple', 'google', 'email'] as const) {
+    const result = await resolvePrincipal(store, { provider, subject: email, email: email.toUpperCase(), emailVerified: true });
+    assert.equal(result.principal.id, id);
+    assert.equal(result.principal.email, 'primary@example.com');
+    assert.equal(result.created, false);
+    assert.equal((await store.findIdentity(provider, email))?.principalId, id);
+  }
+  assert.equal(store.principals.size, 1);
+});
+
+test('conflicting principal or legacy ownership blocks an imported alias before linking', async () => {
+  const store = storeWithPrivyUser();
+  await store.createPrincipal({ id: 'imported', email: null, emailVerified: false, now: new Date() });
+  await store.createPrincipal({ id: 'other', email: 'taken@example.com', emailVerified: true, now: new Date() });
+  for (const email of ['taken@example.com', 'alice@example.com']) {
+    await store.createIdentity({ principalId: 'imported', provider: 'email', subject: email, email, emailVerified: true });
+    for (const provider of ['google', 'email'] as const) {
+      await assert.rejects(resolvePrincipal(store, { provider, subject: email, email, emailVerified: true }), { code: 'email_conflict' });
+    }
+    assert.equal(await store.findIdentity('google', email), null);
   }
   assert.equal(store.links.length, 0);
 });

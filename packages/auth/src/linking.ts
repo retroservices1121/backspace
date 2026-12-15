@@ -3,7 +3,7 @@
 //
 // Order:
 //   1. Known identity (provider, subject) → its principal.
-//   2. Verified email matches an AuthPrincipal → link the identity to it.
+//   2. Verified email matches an email identity or principal → link the identity to it.
 //   3. Verified email matches a User's Private.email (case-insensitive) →
 //      this is an account from before first-party auth (User.authId is a
 //      'did:privy:...' DID or a legacy Firebase UID). Create the
@@ -65,6 +65,25 @@ function canClaimLegacy(id: string, principal: PrincipalRecord | null) {
   return !principal || (id.startsWith('did:privy:') && (!principal.emailVerified || !principal.email));
 }
 
+function emailConflict() {
+  return new AuthError('email_conflict', 409, 'This email is linked to an existing account. Use your original sign-in method or contact support to recover the account.');
+}
+
+async function emailOwnership(store: LinkStore, email: string) {
+  const identity = await store.findIdentity('email', email);
+  const principal = await store.findPrincipalByEmail(email);
+  const users = await store.findUsersByPrivateEmail(email);
+  if (users.length > 1) {
+    throw new AuthError('ambiguous_account', 409, 'More than one Backspace account uses this email. Contact support to sign in.');
+  }
+  const ownerId = identity?.principalId ?? principal?.id;
+  const match = users[0];
+  if (ownerId && ((principal && principal.id !== ownerId) || (match && match.authId !== ownerId))) {
+    throw emailConflict();
+  }
+  return { identity, principal, ownerId, match };
+}
+
 export async function resolvePrincipal(
   store: LinkStore,
   identity: IdentityInput,
@@ -76,6 +95,10 @@ export async function resolvePrincipal(
   const verifiedEmail = identity.emailVerified && email ? email : null;
 
   const existing = await store.findIdentity(identity.provider, identity.subject);
+  if (existing && identity.provider === 'email' && verifiedEmail) {
+    const { ownerId } = await emailOwnership(store, verifiedEmail);
+    if (ownerId !== existing.principalId) throw emailConflict();
+  }
   if (existing) {
     const principal = await store.findPrincipal(existing.principalId);
     if (!principal) throw new AuthError('invalid_identity', 500, 'Sign-in could not be completed.');
@@ -118,17 +141,18 @@ export async function resolvePrincipal(
   };
 
   if (verifiedEmail) {
-    const byEmail = await store.findPrincipalByEmail(verifiedEmail);
-    if (byEmail) return link(byEmail, 'principal_email', false);
-
-    const users = await store.findUsersByPrivateEmail(verifiedEmail);
-    if (users.length > 1) {
-      throw new AuthError('ambiguous_account', 409, 'More than one Backspace account uses this email. Contact support to sign in.');
+    const { ownerId, principal: byEmail, match } = await emailOwnership(store, verifiedEmail);
+    if (ownerId) {
+      // Imported email identities can be aliases. Preserve the verified primary address.
+      const owner = byEmail ?? await store.findPrincipal(ownerId);
+      if (!owner) throw emailConflict();
+      return link(owner, 'principal_email', false);
     }
-    const match = users[0];
+
     // Legacy Private.email came from the previous provider's verified identity.
     const prior = match?.authId ? await store.findPrincipal(match.authId) : null;
-    if (match?.authId && canClaimLegacy(match.authId, prior)) {
+    if (match) {
+      if (!match.authId || !canClaimLegacy(match.authId, prior)) throw emailConflict();
       const principal = prior ?? await store.createPrincipal({ id: match.authId, email: verifiedEmail, emailVerified: true, now });
       const result = await link(principal, 'user_email', !prior);
       if (result.via === 'user_email' && store.recordExistingUserLink) {
@@ -178,17 +202,10 @@ export async function linkVerifiedEmail(store: LinkStore, id: string, email: str
 }
 
 async function checkEmailOwnership(store: LinkStore, principal: PrincipalRecord, email: string) {
-  const { id } = principal;
-  const identity = await store.findIdentity('email', email);
-  const owner = await store.findPrincipalByEmail(email);
-  if ((identity && identity.principalId !== id) || (owner && owner.id !== id) ||
+  const { identity, ownerId, match } = await emailOwnership(store, email);
+  if ((ownerId && ownerId !== principal.id) || (match && match.authId !== principal.id) ||
       (principal.emailVerified && principal.email && principal.email !== email)) {
-    throw new AuthError('email_conflict', 409, 'This email is already linked to an account. Sign in with that account or use another address.');
-  }
-  for (const user of await store.findUsersByPrivateEmail(email)) {
-    if (user.authId !== id && canClaimLegacy(user.authId, await store.findPrincipal(user.authId))) {
-      throw new AuthError('email_conflict', 409, 'This email belongs to an existing account. Sign in with email to recover it.');
-    }
+    throw emailConflict();
   }
   return identity;
 }

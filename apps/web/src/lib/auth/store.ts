@@ -106,7 +106,7 @@ export function stores(db: Prisma.TransactionClient) {
         return db.$queryRaw<Array<{ userId: string; authId: string }>>`
           SELECT u."id"::text AS "userId", u."authId"
           FROM "User" u JOIN "Private" p ON p."userId" = u."id"
-          WHERE lower(p."email") = lower(${email}) AND left(u."authId", 3) <> 'bs_'
+          WHERE lower(p."email") = lower(${email})
           LIMIT 2
         `;
       },
