@@ -1,9 +1,25 @@
 {
-  "extends": "../../tsconfig.base.json",
+  // Standalone on purpose (like packages/markets): apps/web compiles this
+  // package with TypeScript 4.9, which rejects the root base config's
+  // "Bundler" resolution. Keep the sources TypeScript 4.9 compatible.
   "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "node",
+    "lib": ["ES2022", "DOM"],
+    "types": ["node"],
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "noEmit": true,
     "outDir": "dist",
     "rootDir": "src",
     "declaration": true
   },
-  "include": ["src"]
+  "include": ["src"],
+  "exclude": ["node_modules", "dist", "test"]
 }

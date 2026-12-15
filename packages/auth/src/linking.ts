@@ -1,0 +1,135 @@
+// Maps a verified login (Apple / Google / email code, later X) to an
+// AuthPrincipal, linking existing accounts by VERIFIED email only.
+//
+// Order:
+//   1. Known identity (provider, subject) → its principal.
+//   2. Verified email matches an AuthPrincipal → link the identity to it.
+//   3. Verified email matches a User's Private.email (case-insensitive) →
+//      this is an account from before first-party auth (User.authId is a
+//      'did:privy:...' DID or a legacy Firebase UID). Create (or reuse) the
+//      principal whose id IS that User.authId and link the identity, so the
+//      User row keeps working without rewriting authId.
+//   4. Otherwise a new principal 'bs_' + uuid.
+// An unverified email never links to anything.
+
+import { randomUUID } from 'crypto';
+import { AuthError } from './errors';
+
+export type IdentityProvider = 'apple' | 'google' | 'email' | 'x';
+
+export type IdentityInput = {
+  provider: IdentityProvider;
+  subject: string;
+  email: string | null;
+  emailVerified: boolean;
+};
+
+export type PrincipalRecord = { id: string; email: string | null; emailVerified: boolean; disabledAt: Date | null };
+export type ExistingUserMatch = { userId: string; authId: string };
+
+export interface LinkStore {
+  findIdentity(provider: string, subject: string): Promise<{ principalId: string } | null>;
+  touchIdentity(provider: string, subject: string, data: { email: string | null; emailVerified: boolean; now: Date }): Promise<void>;
+  findPrincipal(id: string): Promise<PrincipalRecord | null>;
+  /** Oldest principal whose verified email equals `email`. */
+  findPrincipalByEmail(email: string): Promise<PrincipalRecord | null>;
+  /** Users whose Private.email equals `email` case-insensitively (at most 2 needed). */
+  findUsersByPrivateEmail(email: string): Promise<ExistingUserMatch[]>;
+  createPrincipal(data: { id: string; email: string | null; emailVerified: boolean; now: Date }): Promise<PrincipalRecord>;
+  setPrincipalEmail(id: string, email: string): Promise<void>;
+  createIdentity(data: { principalId: string; provider: string; subject: string; email: string | null; emailVerified: boolean; now: Date }): Promise<void>;
+  /** Audit hook: an existing User was linked to a first-party principal. */
+  recordExistingUserLink?(data: ExistingUserMatch & { principalId: string; provider: string }): Promise<void>;
+}
+
+export type LinkResult = {
+  principal: PrincipalRecord;
+  created: boolean;
+  via: 'identity' | 'principal_email' | 'user_email' | 'new';
+};
+
+export function newPrincipalId(): string {
+  return 'bs_' + randomUUID();
+}
+
+function assertEnabled(principal: PrincipalRecord): PrincipalRecord {
+  if (principal.disabledAt) throw new AuthError('account_disabled', 403, 'This account is disabled. Contact support.');
+  return principal;
+}
+
+export async function resolvePrincipal(
+  store: LinkStore,
+  identity: IdentityInput,
+  options: { now?: Date; makeId?: () => string } = {},
+): Promise<LinkResult> {
+  const now = options.now ?? new Date();
+  if (!identity.subject) throw new AuthError('invalid_identity', 400, 'Sign-in could not be verified.');
+  const email = identity.email ? identity.email.trim().toLowerCase() : null;
+  const verifiedEmail = identity.emailVerified && email ? email : null;
+
+  const existing = await store.findIdentity(identity.provider, identity.subject);
+  if (existing) {
+    const principal = await store.findPrincipal(existing.principalId);
+    if (!principal) throw new AuthError('invalid_identity', 500, 'Sign-in could not be completed.');
+    assertEnabled(principal);
+    await store.touchIdentity(identity.provider, identity.subject, { email, emailVerified: identity.emailVerified, now });
+    if (!principal.email && verifiedEmail) {
+      await store.setPrincipalEmail(principal.id, verifiedEmail);
+      principal.email = verifiedEmail;
+      principal.emailVerified = true;
+    }
+    return { principal, created: false, via: 'identity' };
+  }
+
+  const link = async (principal: PrincipalRecord, via: LinkResult['via'], created: boolean): Promise<LinkResult> => {
+    assertEnabled(principal);
+    try {
+      await store.createIdentity({ principalId: principal.id, provider: identity.provider, subject: identity.subject, email, emailVerified: identity.emailVerified, now });
+    } catch (error) {
+      // A concurrent first sign-in with the same identity won; use its link.
+      const raced = await store.findIdentity(identity.provider, identity.subject);
+      if (!raced) throw error;
+      const racedPrincipal = await store.findPrincipal(raced.principalId);
+      if (!racedPrincipal) throw error;
+      return { principal: assertEnabled(racedPrincipal), created: false, via: 'identity' };
+    }
+    if (!principal.email && verifiedEmail) {
+      await store.setPrincipalEmail(principal.id, verifiedEmail);
+      principal.email = verifiedEmail;
+      principal.emailVerified = true;
+    }
+    return { principal, created, via };
+  };
+
+  if (verifiedEmail) {
+    const byEmail = await store.findPrincipalByEmail(verifiedEmail);
+    if (byEmail) return link(byEmail, 'principal_email', false);
+
+    const users = await store.findUsersByPrivateEmail(verifiedEmail);
+    if (users.length > 1) {
+      throw new AuthError('ambiguous_account', 409, 'More than one Backspace account uses this email. Contact support to sign in.');
+    }
+    const match = users[0];
+    if (match) {
+      let principal = await store.findPrincipal(match.authId);
+      let created = false;
+      if (!principal) {
+        principal = await store.createPrincipal({ id: match.authId, email: verifiedEmail, emailVerified: true, now });
+        created = true;
+      }
+      const result = await link(principal, 'user_email', created);
+      if (result.via === 'user_email' && store.recordExistingUserLink) {
+        await store.recordExistingUserLink({ ...match, principalId: principal.id, provider: identity.provider });
+      }
+      return result;
+    }
+  }
+
+  const principal = await store.createPrincipal({
+    id: (options.makeId ?? newPrincipalId)(),
+    email: verifiedEmail,
+    emailVerified: Boolean(verifiedEmail),
+    now,
+  });
+  return link(principal, 'new', true);
+}

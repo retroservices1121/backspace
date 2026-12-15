@@ -43,7 +43,7 @@ export const TRADEMARK_BLOCKLIST: ReadonlySet<string> = new Set([
   'uniswap', 'curve', 'aave', 'compound', 'makerdao', 'lido',
   'chainlink', 'arbitrum', 'optimism', 'base', 'starknet', 'zksync',
   'polymarket', 'kalshi', 'manifold', 'augur', 'gnosis', 'azuro',
-  'privy', 'walletconnect', 'reown', 'ably',
+  'walletconnect', 'reown', 'ably',
   // Media / news
   'cnn', 'bbc', 'fox', 'foxnews', 'nyt', 'nytimes', 'wapo', 'wsj',
   'reuters', 'bloomberg', 'forbes', 'cnbc', 'espn', 'nba', 'nfl', 'mlb', 'nhl',

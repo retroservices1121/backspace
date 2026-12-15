@@ -30,10 +30,11 @@ model User {
   username             String          @unique
   name                 String
   authId               String          @unique //Authentication Identifier
-  // Set on first successful claim of a legacy Firebase-Auth account by a
-  // Privy login that matched on email. Holds the prior `authId` (the
-  // Firebase UID) so the migration is auditable and reversible. Null for
-  // users created directly under Privy.
+  // Set by the earlier claim flow when a legacy Firebase-Auth account was
+  // re-keyed to a 'did:privy:' DID. Holds the prior `authId` (the Firebase
+  // UID) so that migration stays auditable. First-party sign-in links
+  // accounts without rewriting authId (see AuthPrincipal), so new claims
+  // leave this null.
   legacyAuthId         String?         @unique
   bio                  String          @default("")
   verified             Boolean         @default(false)
@@ -693,12 +694,11 @@ model Wallet {
   address     String
   verifiedAt  DateTime?
   isPrimary   Boolean   @default(false)
-  // Privy embedded (custodial-by-us) wallets vs externally-connected
+  // Embedded (custodial-by-us) wallets vs externally-connected
   custodial   Boolean   @default(false)
   // How this row got here. Values are
   // free-form strings rather than an enum so future sources
   // (e.g. 'wallet-connect', 'imported-csv') don't need a migration.
-  //   - 'privy-embedded'    — created by Privy on login
   //   - 'wallet-connect'    — externally linked EVM wallet
   //   - 'audit-solana'      — Solana wallet inferred from a Dflow swap
   source      String?
@@ -873,7 +873,7 @@ model Trade {
 // Trade's NOT NULL guarantees to accommodate both venues.
 //
 // Like Trade, this is a record-only audit row: the swap executed
-// on-chain via Dflow's aggregator, signed by the user's Privy wallet.
+// on-chain via Dflow's aggregator, signed by the user's embedded wallet.
 // Balances + transaction history are read live from Solana RPC (the
 // chain is the source of truth) — this table just lets the app surface
 // recent activity / power future leaderboards without hitting RPC.
@@ -1036,4 +1036,90 @@ model GateWithdrawalAttempt {
   updatedAt        DateTime  @updatedAt
 
   @@index([userId, createdAt])
+}
+
+// ─── Backspace first-party auth ───────────────────────────────────────
+//
+// AuthPrincipal.id is the auth subject: the value that lives in
+// User.authId and in req.authId on the web API. New principals get
+// 'bs_' + uuid. Accounts created under the previous identity vendor keep
+// their existing authId ('did:privy:...' or a legacy Firebase UID): the
+// first verified-email sign-in creates a principal whose id IS that
+// authId, so no User row is rewritten.
+model AuthPrincipal {
+  id            String         @id
+  createdAt     DateTime       @default(now())
+  // Lowercased, and only ever set from a verified source.
+  email         String?
+  emailVerified Boolean        @default(false)
+  disabledAt    DateTime?
+  identities    AuthIdentity[]
+  sessions      AuthSession[]
+
+  @@index([email])
+}
+
+// One row per linked login method. provider: 'apple' | 'google' |
+// 'email' (later 'x'). providerSubject is Apple/Google `sub`, or the
+// lowercased address for 'email'.
+model AuthIdentity {
+  id              String        @id @default(uuid())
+  principal       AuthPrincipal @relation(fields: [principalId], references: [id], onDelete: Cascade)
+  principalId     String
+  provider        String
+  providerSubject String
+  email           String?
+  emailVerified   Boolean       @default(false)
+  createdAt       DateTime      @default(now())
+  lastUsedAt      DateTime      @default(now())
+
+  @@unique([provider, providerSubject])
+  @@index([principalId])
+}
+
+// One row per refresh token. Rotation creates a new row in the same
+// family (familyId = id of the family's first row, also the `sid` claim
+// of access tokens) and points the old row at it via replacedById.
+// Presenting an already-rotated token revokes the whole family.
+model AuthSession {
+  id               String        @id @default(uuid())
+  familyId         String
+  principal        AuthPrincipal @relation(fields: [principalId], references: [id], onDelete: Cascade)
+  principalId      String
+  refreshTokenHash String        @unique
+  createdAt        DateTime      @default(now())
+  expiresAt        DateTime
+  lastUsedAt       DateTime      @default(now())
+  revokedAt        DateTime?
+  replacedById     String?
+  userAgent        String?
+  ip               String?
+
+  @@index([principalId])
+  @@index([familyId])
+}
+
+// Emailed one-time sign-in codes. Only an HMAC of the code is stored.
+model EmailOtp {
+  id         String    @id @default(uuid())
+  email      String
+  codeHash   String
+  createdAt  DateTime  @default(now())
+  expiresAt  DateTime
+  attempts   Int       @default(0)
+  consumedAt DateTime?
+  ip         String?
+
+  @@index([email, createdAt])
+  @@index([ip, createdAt])
+}
+
+// Append-only rate-limit events (e.g. 'otp-verify-ip:<ip>'), counted in
+// a sliding window. Old rows are safe to delete at any time.
+model AuthRateLimitEvent {
+  id        BigInt   @id @default(autoincrement())
+  key       String
+  createdAt DateTime @default(now())
+
+  @@index([key, createdAt])
 }

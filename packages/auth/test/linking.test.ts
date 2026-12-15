@@ -1,0 +1,77 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { AuthError, resolvePrincipal } from '../src';
+import { MemoryLinkStore } from './memory-stores';
+
+function storeWithPrivyUser() {
+  const store = new MemoryLinkStore();
+  store.users.push({ userId: '1', authId: 'did:privy:cm123', privateEmail: 'Alice@Example.com' });
+  store.users.push({ userId: '2', authId: 'firebase-uid-xyz', privateEmail: 'legacy@example.com' });
+  return store;
+}
+
+test('an existing Privy user signing in with a verified email keeps their account (principal id = DID)', async () => {
+  const store = storeWithPrivyUser();
+  const result = await resolvePrincipal(store, { provider: 'email', subject: 'alice@example.com', email: 'alice@example.com', emailVerified: true });
+  assert.equal(result.principal.id, 'did:privy:cm123');
+  assert.equal(result.via, 'user_email');
+  assert.deepEqual(store.links, [{ userId: '1', authId: 'did:privy:cm123', principalId: 'did:privy:cm123', provider: 'email' }]);
+  // A later Google login with the same verified email lands on the same principal.
+  const google = await resolvePrincipal(store, { provider: 'google', subject: 'g-1', email: 'ALICE@example.com', emailVerified: true });
+  assert.equal(google.principal.id, 'did:privy:cm123');
+  assert.equal(google.via, 'principal_email');
+  // And the identity is now known directly.
+  assert.equal((await resolvePrincipal(store, { provider: 'google', subject: 'g-1', email: null, emailVerified: false })).principal.id, 'did:privy:cm123');
+});
+
+test('Apple private-relay emails link when verified', async () => {
+  const store = new MemoryLinkStore();
+  store.users.push({ userId: '3', authId: 'did:privy:relay', privateEmail: 'abc@privaterelay.appleid.com' });
+  const r = await resolvePrincipal(store, { provider: 'apple', subject: '000.apple', email: 'abc@privaterelay.appleid.com', emailVerified: true });
+  assert.equal(r.principal.id, 'did:privy:relay');
+});
+
+test('legacy Firebase users are linked the same way (no authId rewrite)', async () => {
+  const store = storeWithPrivyUser();
+  const r = await resolvePrincipal(store, { provider: 'apple', subject: 'apple-1', email: 'legacy@example.com', emailVerified: true });
+  assert.equal(r.principal.id, 'firebase-uid-xyz');
+});
+
+test('an unverified email never links to an existing account', async () => {
+  const store = storeWithPrivyUser();
+  const r = await resolvePrincipal(store, { provider: 'google', subject: 'g-2', email: 'alice@example.com', emailVerified: false }, { makeId: () => 'bs_new' });
+  assert.equal(r.principal.id, 'bs_new');
+  assert.equal(r.principal.email, null);
+  assert.equal(r.via, 'new');
+  assert.equal(store.links.length, 0);
+});
+
+test('new people get a bs_ principal with their verified email', async () => {
+  const store = new MemoryLinkStore();
+  const r = await resolvePrincipal(store, { provider: 'email', subject: 'new@example.com', email: 'new@example.com', emailVerified: true });
+  assert.match(r.principal.id, /^bs_[0-9a-f-]{36}$/);
+  assert.equal(r.principal.email, 'new@example.com');
+  assert.equal(r.created, true);
+});
+
+test('a principal pre-created by the Privy import (no email) is reused by DID', async () => {
+  const store = storeWithPrivyUser();
+  await store.createPrincipal({ id: 'did:privy:cm123', email: null, emailVerified: false, now: new Date() });
+  await store.createIdentity({ principalId: 'did:privy:cm123', provider: 'apple', subject: 'apple-hidden', email: null, emailVerified: false });
+  const viaApple = await resolvePrincipal(store, { provider: 'apple', subject: 'apple-hidden', email: null, emailVerified: false });
+  assert.equal(viaApple.principal.id, 'did:privy:cm123');
+  const viaEmail = await resolvePrincipal(store, { provider: 'email', subject: 'alice@example.com', email: 'alice@example.com', emailVerified: true });
+  assert.equal(viaEmail.principal.id, 'did:privy:cm123');
+  assert.equal(viaEmail.created, false);
+});
+
+test('ambiguous email matches and disabled principals are refused', async () => {
+  const store = new MemoryLinkStore();
+  store.users.push({ userId: '1', authId: 'a', privateEmail: 'dup@example.com' }, { userId: '2', authId: 'b', privateEmail: 'DUP@example.com' });
+  await assert.rejects(resolvePrincipal(store, { provider: 'email', subject: 'dup@example.com', email: 'dup@example.com', emailVerified: true }), (e: unknown) => e instanceof AuthError && e.code === 'ambiguous_account');
+
+  const s2 = new MemoryLinkStore();
+  const p = await s2.createPrincipal({ id: 'bs_x', email: 'off@example.com', emailVerified: true, now: new Date() });
+  s2.principals.get(p.id)!.disabledAt = new Date();
+  await assert.rejects(resolvePrincipal(s2, { provider: 'email', subject: 'off@example.com', email: 'off@example.com', emailVerified: true }), (e: unknown) => e instanceof AuthError && e.code === 'account_disabled');
+});
