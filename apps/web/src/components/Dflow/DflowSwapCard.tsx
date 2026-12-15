@@ -5,8 +5,9 @@
 //
 // The card auto-refreshes the quote 250ms after the user finishes
 // typing — quote pricing expires in seconds so we re-quote close to
-// submit time. The wallet stays Privy-only: no external Solana
-// adapters here.
+// submit time. Swaps need the embedded Solana wallet; the web wallet
+// provider (lib/wallet/providers/cdp.ts) does not offer one yet, so the
+// card shows a notice instead of the submit button.
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
@@ -18,6 +19,7 @@ import {
 } from '@src/lib/dflow';
 import { useDflowSwap } from '@src/hooks/useDflowSwap';
 import { useSolanaBalances } from '@src/hooks/useSolanaBalances';
+import { SOLANA_UNAVAILABLE_MESSAGE } from '@src/lib/wallet/providers/cdp';
 
 import type { TokenData } from '@src/hooks/useToken';
 
@@ -55,7 +57,6 @@ export function DflowSwapCard(props: Props | LegacyProps) {
     signature,
     refreshQuote,
     submit,
-    provisionWallet,
     isReady,
   } = useDflowSwap();
 
@@ -276,12 +277,9 @@ export function DflowSwapCard(props: Props | LegacyProps) {
           Loading wallet…
         </div>
       ) : !isReady ? (
-        <button
-          onClick={() => provisionWallet().catch(() => undefined)}
-          className="mt-3 w-full rounded-xl bg-amber-400/80 py-2.5 text-sm font-semibold text-ink transition hover:bg-amber-300"
-        >
-          Create Solana wallet to swap
-        </button>
+        <div className="mt-3 rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-xs text-white/60">
+          {SOLANA_UNAVAILABLE_MESSAGE}
+        </div>
       ) : (
         <div className="mt-3 flex justify-end">
           <button

@@ -10,13 +10,32 @@ Single source of truth for env vars `apps/web` needs to run end-to-end on Railwa
 | --- | --- |
 | `DATABASE_URL` | Postgres connection string. Railway-managed; same value lives in `packages/db/.env` for local migrations. |
 
-## Backspace sign-in (Privy)
+## Backspace sign-in (first-party)
+
+Backspace runs its own auth (`packages/auth`, routes under `pages/api/auth/`): Sign in with Apple, Google, and emailed 6-digit codes, issuing ES256 access tokens (15 min) and rotating refresh tokens (30 days, sliding). Public keys are served at `GET /api/auth/jwks`.
 
 | Var | Notes |
 | --- | --- |
-| `NEXT_PUBLIC_PRIVY_APP_ID` | Client Privy app ID, embedded in the browser bundle. |
-| `PRIVY_APP_ID` | Server-side Privy app ID for API token verification. |
-| `PRIVY_APP_SECRET` | Server-only Privy credential. |
+| `AUTH_JWT_PRIVATE_KEY` | **Server-only. Required in production** (auth endpoints answer 503 without it). EC P-256 private key, PKCS8 PEM (literal `\n` accepted) or base64 of the PEM. Generate: `openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out auth.pem` then `base64 -w0 auth.pem`. Outside production an ephemeral key is generated with a warning. Rotating it signs everyone out. |
+| `AUTH_JWT_KID` | Key id published in the JWKS (e.g. `bs-2026-12`). Optional; derived from the key when unset. |
+| `AUTH_OTP_PEPPER` | **Server-only.** Optional secret mixed into the stored email-code hashes (`openssl rand -hex 32`). Derived from the JWT key when unset. |
+| `RESEND_API_KEY` | **Server-only. Required in production for email codes** (`/api/auth/email/start` answers 503 without it; the code is never logged in production). Outside production, codes are printed to the server log instead. |
+| `EMAIL_FROM` | Sender, default `Backspace <login@backspace.to>`. The domain must be verified in Resend. |
+| `APPLE_BUNDLE_ID` | Accepted Apple `aud` for the iOS app, default `to.backspace.app`. |
+| `APPLE_WEB_SERVICE_ID` | Apple Services ID used by Sign in with Apple on the web (also accepted as `aud`). |
+| `GOOGLE_CLIENT_IDS` | Comma-separated accepted Google `aud` values: the web client ID (used by both the website and the native SDK's `webClientId`) and the iOS client ID. Google sign-in answers 503 when empty. |
+| `ADMIN_ORIGIN` | Optional exact origin (e.g. `https://admin.backspace.to`) allowed to call `/api/auth/*` cross-origin. Not needed when the admin app proxies (its default). |
+| `NEXT_PUBLIC_GOOGLE_WEB_CLIENT_ID` | Web build, public. Shows the Google button on `/auth/login` (hidden when unset). |
+| `NEXT_PUBLIC_APPLE_WEB_SERVICE_ID` | Web build, public. Shows "Continue with Apple" on `/auth/login` (hidden when unset). |
+| `NEXT_PUBLIC_APPLE_REDIRECT_URI` | Web build, public, optional. Return URL registered on the Services ID; default `<origin>/auth/login`. |
+
+Existing accounts keep working: the first sign-in with a **verified** email that matches an account's `Private.email` links to that account without changing `User.authId` (a `user.claim_account` audit row is written). Unverified emails never link. For people whose old sign-in hid their email, see `packages/db/scripts/import-privy-identities.cjs` (optional, run by hand from an exported user file).
+
+### Console setup
+
+- **Apple Developer**: enable Sign in with Apple on App ID `to.backspace.app`. For the web, create a Services ID (→ `APPLE_WEB_SERVICE_ID` / `NEXT_PUBLIC_APPLE_WEB_SERVICE_ID`), enable Sign in with Apple on it, and register the domain `backspace.to` and the return URL (`https://backspace.to/auth/login` or `NEXT_PUBLIC_APPLE_REDIRECT_URI`). For Hide My Email users to receive mail, register `login@backspace.to` (or the `EMAIL_FROM` domain) under Sign in with Apple for Email Communication.
+- **Google Cloud** (OAuth consent screen + credentials): a *Web application* client (authorized JavaScript origin `https://backspace.to`) → `NEXT_PUBLIC_GOOGLE_WEB_CLIENT_ID`, `EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID`, and in `GOOGLE_CLIENT_IDS`; an *iOS* client for bundle `to.backspace.app` → `EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID` / `EXPO_PUBLIC_GOOGLE_IOS_URL_SCHEME`, also in `GOOGLE_CLIENT_IDS`; an *Android* client (package `to.backspace.app` + signing SHA-1) if Android ships.
+- **Resend**: add and verify the sending domain (SPF/DKIM DNS records, plus a DMARC record), create an API key → `RESEND_API_KEY`.
 
 ## Stripe
 
@@ -65,7 +84,7 @@ Required only if `Media` rows with `host=FIREBASE` or `host=SUPABASE` still exis
 | Var | Notes |
 | --- | --- |
 | `CRON_SECRET` | **Server-only.** Bearer token used by Railway cron services. Generate with `openssl rand -hex 32`. |
-| `ADMIN_BOOTSTRAP_SECRET` | **Server-only.** One-shot token for `POST /api/admin/bootstrap` (promotes the first signed-in caller to ADMIN), sent in the `X-Bootstrap-Secret` header (the Authorization slot already carries the Privy session token). The route refuses 409 once any admin exists; **unset this var after first admin is set** so the endpoint hard-disables. Generate with `openssl rand -hex 32`. |
+| `ADMIN_BOOTSTRAP_SECRET` | **Server-only.** One-shot token for `POST /api/admin/bootstrap` (promotes the first signed-in caller to ADMIN), sent in the `X-Bootstrap-Secret` header (the Authorization slot already carries the Backspace access token). The route refuses 409 once any admin exists; **unset this var after first admin is set** so the endpoint hard-disables. Generate with `openssl rand -hex 32`. |
 
 ## Gate DexBuilder markets
 
@@ -87,7 +106,7 @@ Rules for the Broker credentials:
 
 ### Gate trading wallets and CDP custom auth
 
-Set these in addition to the Broker variables above. Keep the current Backspace/Privy sign-in configuration.
+Set these in addition to the Broker variables above and the Backspace sign-in configuration. The CDP JWT `sub` is `User.uuid`, independent of the sign-in method, so existing CDP wallets keep mapping.
 
 | Var | Where | Notes |
 | --- | --- | --- |
@@ -115,7 +134,7 @@ Solana DEX aggregator for spot swaps. See `apps/web/src/lib/dflow/`.
 
 | Var | Notes |
 | --- | --- |
-| `NEXT_PUBLIC_SOLANA_RPC_URL` | Solana mainnet RPC. Used by the Privy embedded wallet (via `solanaClusters` in `_app.tsx`) and the browser-side broadcast path. Public RPC (`api.mainnet-beta.solana.com`) works for dev but is rate-limited; use Helius/QuickNode in prod. |
+| `NEXT_PUBLIC_SOLANA_RPC_URL` | Solana mainnet RPC for the browser-side broadcast path. (Web swaps are currently disabled: the web wallet has no embedded Solana wallet.) Public RPC (`api.mainnet-beta.solana.com`) works for dev but is rate-limited; use Helius/QuickNode in prod. |
 | `DFLOW_API_KEY` | **Server-only.** Required `x-api-key` for every Dflow endpoint (`/quote`, `/swap`, `/tokens`). Request from `hello@dflow.net`. Server-side proxies in `pages/api/dflow/*` inject this header so the key never reaches the client bundle. |
 | `DFLOW_FEE_ACCOUNT` | **Server-only.** Backspace-controlled SPL token account that receives the `platformFeeBps` cut on every Dflow swap. Optional — without it, no platform fee is charged. |
 | `NEXT_PUBLIC_DFLOW_PLATFORM_FEE_BPS` | Platform fee in basis points (e.g. `30` = 0.30%). Exposed to the client for display only; the server enforces the actual fee on every quote/swap. Defaults to `0` if unset. |
@@ -134,6 +153,8 @@ Solana DEX aggregator for spot swaps. See `apps/web/src/lib/dflow/`.
 ```bash
 openssl rand -hex 32   # ADMIN_BOOTSTRAP_SECRET
 openssl rand -hex 32   # CRON_SECRET
+openssl rand -hex 32   # AUTH_OTP_PEPPER
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 | base64 -w0   # AUTH_JWT_PRIVATE_KEY
 ```
 
 ## After deploy
@@ -141,13 +162,14 @@ openssl rand -hex 32   # CRON_SECRET
 1. Register the Stripe webhook → set `STRIPE_WEBHOOK_SECRET`, redeploy.
 2. Configure the cron service in Railway → it shares `CRON_SECRET` with the web service.
 3. Sign up the first user via the app, then promote them. The route
-   needs **both** the Privy session token (so it knows _which_ user
+   needs **both** a Backspace access token (so it knows _which_ user
    to promote) and the bootstrap secret (proving the operator
    authorized it). Easiest is from the signed-in browser's DevTools
    Console:
    ```js
-   const token = document.cookie.split('; ')
-     .find(r => r.startsWith('firebaseToken='))?.split('=')[1];
+   const { accessToken: token } = await fetch('/api/auth/refresh', {
+     method: 'POST', headers: { 'X-Backspace-Client': 'web' },
+   }).then(r => r.json());
    fetch('/api/admin/bootstrap', {
      method: 'POST',
      headers: {

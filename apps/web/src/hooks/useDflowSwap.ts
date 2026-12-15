@@ -106,11 +106,8 @@ export function useDflowSwap() {
     setSignature(null);
   }, []);
 
-  // Privy's `createOnLogin` only provisions one wallet type. Backspace
-  // auto-creates the Ethereum embedded wallet (the previous prediction provider needs it), so
-  // we provision Solana lazily — the first time the user opens a swap.
-  // CDP's provider auto-creates both via createOnLogin:true; this call
-  // is a no-op for already-provisioned wallets in either provider.
+  // Explicit Solana provisioning. The current web wallet provider has no
+  // Solana wallet and rejects with a clear message (surfaced as `error`).
   const provisionWallet = useCallback(async () => {
     setError(null);
     try {

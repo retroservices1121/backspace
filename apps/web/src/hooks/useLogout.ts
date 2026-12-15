@@ -8,8 +8,8 @@
 // user straight back in on the next render. Always go through this
 // hook.
 //
-// Uses the provider-agnostic useWallet() rather than reaching into
-// @privy-io/react-auth directly — see lib/wallet/.
+// Uses the provider-agnostic useWallet(), whose logout revokes the
+// Backspace session server-side and closes the embedded wallet.
 import { useWallet } from '@src/lib/wallet';
 import { useAppDispatch } from '@src/store/store';
 import { logout } from '@src/store/userSlice';

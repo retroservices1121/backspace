@@ -52,23 +52,14 @@ const INITIAL_STATE: OnboardingFormState = {
   [OnboardingFields.DateOfBirth]: null,
 };
 
-type OnboardingFormProps = Parameters<FormType<OnboardingFormState>>[0] & {
-  initialUsername?: string | null;
-};
+type OnboardingFormProps = Parameters<FormType<OnboardingFormState>>[0];
 
 const OnboardingForm = ({
   onSubmit,
-  initialUsername,
 }: OnboardingFormProps) => (
   <Formik
     onSubmit={onSubmit}
-    initialValues={{
-      ...INITIAL_STATE,
-      ...(initialUsername
-        ? { [OnboardingFields.Username]: initialUsername }
-        : {}),
-    }}
-    enableReinitialize
+    initialValues={INITIAL_STATE}
     validationSchema={OnboardingSchema}
   >
     <Form>

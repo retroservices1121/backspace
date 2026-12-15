@@ -1,7 +1,7 @@
 // POST /api/realtime/token
 //
 // Mints a short-lived Ably TokenRequest for the authenticated
-// browser. The Privy session decides clientId — the browser cannot
+// browser. The verified session decides clientId — the browser cannot
 // claim a clientId of its choosing.
 //
 // The Ably client uses authUrl to call this on every reconnect /
@@ -22,7 +22,7 @@ handler
       res.status(HttpStatus.UNAUTHORIZED).end('Not authorized');
       return;
     }
-    // The clientId we sign into the token is the Privy DID stored
+    // The clientId we sign into the token is the auth subject stored
     // on User.authId. Fall back to req.authId if the User row isn't
     // resolvable yet (e.g. mid-onboarding) so realtime still works
     // for the bootstrap flow.

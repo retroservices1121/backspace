@@ -1,6 +1,6 @@
 // Provider-agnostic wallet interface.
 //
-// Every wallet provider (Privy today, CDP tomorrow) implements
+// Every wallet provider (the CDP embedded wallet today) implements
 // WalletProvider. Components consume the unified shape via useWallet()
 // in lib/wallet/useWallet.ts — they never reach into the underlying
 // provider's SDK directly.
@@ -15,7 +15,7 @@
 // every provider, don't add a one-off shim.
 
 export type WalletUser = {
-  /** Stable per-provider user identifier (Privy DID, CDP user id, …). */
+  /** Backspace auth subject (User.authId). */
   id: string;
   email?: string | null;
 };
@@ -42,7 +42,7 @@ export type EvmWallet = {
   /** Origin of this wallet — 'embedded' for the provider-issued one,
    *  'external' for a wallet the user linked (MetaMask, Coinbase, …). */
   source: 'embedded' | 'external';
-  /** Provider's underlying wallet client type ('privy', 'metamask',
+  /** Provider's underlying wallet client type ('cdp', 'metamask',
    *  'coinbase_wallet', …). Free-form because providers differ.
    *  Components should not branch on this; expose flags here if you
    *  need to. */
@@ -90,7 +90,7 @@ export type WalletProvider = AuthSurface & {
 
   solanaWallets: SolanaWallet[];
   embeddedSolanaWallet: SolanaWallet | null;
-  /** Some providers (Privy) lazily create the Solana wallet on demand
+  /** Some providers lazily create the Solana wallet on demand
    *  rather than at sign-in; others (CDP with createOnLogin:true)
    *  provision it automatically. This method is the explicit-create
    *  path; if a Solana wallet already exists it returns it idempotently. */

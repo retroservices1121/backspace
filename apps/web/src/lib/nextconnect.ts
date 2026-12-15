@@ -1,14 +1,17 @@
 // Copyright 2022 NewSocial Inc. - All Rights Reserved
 // Author(s): See Git History
 //
-// Auth middleware. Migrated from Firebase Admin's verifyIdToken to Privy's
-// verifyAuthToken (2026-05-08). The User.authId column now stores the Privy
-// DID (`did:privy:...`) instead of the Firebase UID. Existing Firebase users
-// claim their account via the email-link flow which mints them a Privy
-// session and rewrites their authId in-place.
+// Auth middleware. Verifies Backspace's own ES256 access token
+// (@backspace/auth, issued by /api/auth/*) and sets req.authId to its `sub`,
+// the AuthPrincipal id. User.authId holds the same value: 'bs_<uuid>' for
+// new accounts, or the identifier an older account already had (a
+// 'did:privy:...' DID or a legacy Firebase UID), so existing lookups by
+// authId keep working unchanged. Revoked sessions (logout, refresh-token
+// reuse, disabled principal) are rejected via the token's `sid`.
 
 import { isDevelopment } from '@src/utils/common_utils';
-import { verifyPrivyToken } from '@backspace/auth';
+import { loadSigningKey, verifyAccessToken } from '@backspace/auth';
+import { isSessionActive } from '@src/lib/auth/server';
 import chalk from 'chalk';
 import HttpStatus from 'http-status-codes';
 import { NextApiRequest as Req, NextApiResponse as Res } from 'next';
@@ -27,17 +30,18 @@ type RequestBase = {
 
 export type Request<Params extends RequestBase> = Required<Params>;
 
-const PRIVY_CFG = {
-  appId: process.env.PRIVY_APP_ID!,
-  appSecret: process.env.PRIVY_APP_SECRET!,
-};
-
 const validate = async (token: string): Promise<string | null> => {
+  let claims: { sub: string; sid: string };
   try {
-    const claims = await verifyPrivyToken(token, PRIVY_CFG);
-    return claims.userId;
+    claims = await verifyAccessToken(token, loadSigningKey().publicKey);
   } catch (error) {
-    console.warn('Not able to verify Privy token');
+    // Expired, malformed, wrong key, or auth not configured: anonymous.
+    return null;
+  }
+  try {
+    return (await isSessionActive(claims.sub, claims.sid)) ? claims.sub : null;
+  } catch (error) {
+    console.warn('Session check failed', (error as Error)?.name);
     return null;
   }
 };

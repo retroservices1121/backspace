@@ -1,14 +1,9 @@
 // Returns the caller's waitlist row, if any. Email comes from the
-// Privy access token server-side — never the client — so a logged-in
+// verified sign-in server-side — never the client — so a logged-in
 // user cannot read another email's reservation.
-import { getPrivyUserEmailById } from '@backspace/auth';
+import { principalEmail } from '@src/lib/auth/store';
 import prisma from '@src/api2/prisma';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
-
-const PRIVY_CFG = {
-  appId: process.env.PRIVY_APP_ID!,
-  appSecret: process.env.PRIVY_APP_SECRET!,
-};
 
 export type WaitlistMeResponse =
   | { found: false }
@@ -23,11 +18,10 @@ export type WaitlistMeResponse =
 const handler = createHandler();
 
 handler.use(requireAuthMiddleware).get(async (req, res) => {
-  // req.authId is guaranteed by requireAuthMiddleware — the verified
-  // Privy DID. Resolve the email from that, not the access token (the
-  // access token is not an identity token and getUser rejects it).
-  const email = await getPrivyUserEmailById(req.authId, PRIVY_CFG).catch((err) => {
-    console.error('Privy getUser failed during waitlist/me', err);
+  // req.authId is guaranteed by requireAuthMiddleware. The email is the
+  // principal's verified sign-in email, never a client-supplied value.
+  const email = await principalEmail(req.authId).catch((err) => {
+    console.error('Email lookup failed during waitlist/me', err);
     return null;
   });
   if (!email) {

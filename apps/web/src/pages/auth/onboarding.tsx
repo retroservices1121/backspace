@@ -1,7 +1,6 @@
-// First-run profile setup. Runs after Privy sign-in but before
+// First-run profile setup. Runs after sign-in but before
 // the app shell unlocks — claims a handle, captures display
-// name + dob, and (if a waitlist row exists for the email)
-// honors the reservation.
+// name and date of birth.
 
 import React, { useEffect } from 'react';
 import { ReactLayoutComponentType } from 'react-layout';
@@ -43,15 +42,6 @@ const Onboarding: ReactLayoutComponentType = ({}) => {
       // A previous attempt may already have created this account's row: resume it rather than
       // creating another (its username is already this account's, so it is not re-checked).
       const existing = await onboard.loadExistingUser();
-      if (!existing && !(await onboard.checkUsername(data.username))) {
-        toast.update(toastId, {
-          render: 'Username is taken :(',
-          type: 'error',
-          isLoading: false,
-          autoClose: 3000,
-        });
-        return;
-      }
       toast.update(toastId, {
         render: 'Creating Account',
       });
@@ -77,7 +67,7 @@ const Onboarding: ReactLayoutComponentType = ({}) => {
       // Any thrown error (a failed API call, etc.) must still resolve
       // the loading toast — otherwise it spins forever and the user is
       // stuck with no feedback. Surface the server's message when it
-      // gave one (e.g. the private-beta waitlist gate's 403).
+      // gave one.
       logErrorSafely('Onboarding submit failed', err);
       const serverMessage =
         (err as any)?.response?.data?.message ??
@@ -111,7 +101,6 @@ const Onboarding: ReactLayoutComponentType = ({}) => {
       <div className="mt-5">
         <OnboardingForm
           onSubmit={handleSubmitOnboarding}
-          initialUsername={onboard.reservedUsername}
         />
       </div>
 

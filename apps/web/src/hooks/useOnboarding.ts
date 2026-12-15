@@ -3,17 +3,17 @@
 // Proprietary and confidential
 // Author(s): See Git History
 
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { MediaUse } from '@prisma/client';
 import { useAxios } from '@src/hooks/useAxios';
 import useUser from '@src/hooks/useUser';
+import type { CreateUserBody } from '@src/lib/createUserInput';
 import { dateOfBirthError } from '@src/lib/dateOfBirth';
 import { mediaStorage } from '@src/lib/media';
 import { CreateMediaBody } from '@src/types/requests/media';
-import { CreatePrivateUserBody, CreateUserBody, CreateUserStateBody } from '@src/types/requests/user';
+import { CreatePrivateUserBody, CreateUserStateBody } from '@src/types/requests/user';
 import { getFileExtension } from '@src/utils/common_utils';
 import { defaultAvatar } from '@src/utils/constants';
-import { v4 as uuidv4 } from 'uuid';
 
 import { RootState,  useAppSelector } from 'store/store';
 import { OnboardingFields, OnboardingFormState } from 'types/auth';
@@ -43,40 +43,6 @@ export const useOnboarding = () => {
   const { user } = useUser();
   const auth  = useAppSelector((state: RootState) => state.auth);
   const [isOnboarded, setIsOnboarded] = useState<boolean>(user?.state?.onboarded);
-  const [reservedUsername, setReservedUsername] = useState<string | null>(null);
-
-  // If this email pre-claimed a username on the landing-page waitlist,
-  // surface it so the form can pre-fill. The check endpoint already
-  // treats the caller's own reservation as available, so they can submit
-  // it without a conflict.
-  useEffect(() => {
-    if (!auth?.authId) return;
-    let cancelled = false;
-    (async () => {
-      try {
-        const { data } = await axios.get('waitlist/me');
-        if (cancelled) return;
-        if (data?.found && data.username) {
-          setReservedUsername(data.username);
-        }
-      } catch {
-        // Anonymous, or no Privy email — nothing to pre-fill.
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [auth?.authId]);
-
-  const checkUsername = async (username: string) => {
-    // /api/waitlist/check is the consolidated check: format + User table
-    // + ReservedUser + WaitlistEntry (excluding caller's own reservation).
-    const { data } = await axios.get(
-      `waitlist/check?u=${encodeURIComponent(username)}`,
-    );
-    return Boolean(data?.available);
-  };
-
   /**
    * Reloads the caller's own User row (GET /user/self). A previous attempt may have created it even if its
    * response was lost, so every submit starts here. Throws when it cannot be loaded: nothing is written
@@ -119,8 +85,6 @@ export const useOnboarding = () => {
     const profile = existing ?? await createUser({
       username: formState[OnboardingFields.Username],
       name: `${firstName} ${lastName}`,
-      authId: auth.authId,
-      uuid: uuidv4(),
     });
     if (!profile) return false;
     const connectMe = { connect: { authId: auth.authId } };
@@ -180,9 +144,7 @@ export const useOnboarding = () => {
 
   return {
     isOnboarded,
-    checkUsername,
     loadExistingUser,
     submit: submitOnboarding,
-    reservedUsername,
   };
 };

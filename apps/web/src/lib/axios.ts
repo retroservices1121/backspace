@@ -3,22 +3,48 @@
 // Proprietary and confidential
 // Author(s): See Git History
 
-import axios from 'axios';
+import axios, { AxiosRequestConfig } from 'axios';
 
-import { getAuthCookie } from './cookies';
+import { currentAccessToken, getAccessToken, refreshAccessToken } from './auth/client';
 
-const instance = (token = getAuthCookie()) => {
+type RetryConfig = AxiosRequestConfig & { _bsRetried?: boolean };
 
-  return axios.create({
+/**
+ * Axios instance for /api. Adds the Backspace access token (refreshed first
+ * when it is about to expire) and retries once after a 401 with a freshly
+ * rotated token. Pass `token` to force a specific bearer.
+ */
+const instance = (token?: string | null) => {
+  const client = axios.create({
     baseURL: '/api',
-    headers:{
-      'Content-Type':'application/json',
-      'Access-Control-Allow-Origin':'*',
-      'Authorization':`Bearer ${token}`,
+    headers: {
+      'Content-Type': 'application/json',
       'Accept': 'application/json',
+      ...(token ?? currentAccessToken() ? { 'Authorization': `Bearer ${token ?? currentAccessToken()}` } : {}),
     },
     timeout: 30000,
   });
+
+  if (typeof window !== 'undefined' && token === undefined) {
+    client.interceptors.request.use(async (config) => {
+      const fresh = await getAccessToken();
+      config.headers = { ...(config.headers ?? {}) };
+      if (fresh) config.headers.Authorization = `Bearer ${fresh}`;
+      else delete config.headers.Authorization;
+      return config;
+    });
+    client.interceptors.response.use(undefined, async (error) => {
+      const config = error?.config as RetryConfig | undefined;
+      if (error?.response?.status !== 401 || !config || config._bsRetried) throw error;
+      const fresh = await refreshAccessToken();
+      if (!fresh) throw error;
+      config._bsRetried = true;
+      config.headers = { ...(config.headers ?? {}), Authorization: `Bearer ${fresh}` };
+      return client.request(config);
+    });
+  }
+
+  return client;
 };
 
 export default instance;

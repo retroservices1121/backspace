@@ -2,19 +2,15 @@
 // Unauthorized copying of this file, via any medium is strictly prohibited
 // Proprietary and confidential
 // Author(s): See Git History
+//
+// The access token is no longer stored in a JavaScript cookie: it lives in
+// memory (lib/auth/client.ts) and the refresh token in an httpOnly cookie.
+// This only removes the cookie older builds wrote.
 
 import cookie from 'js-cookie';
 
-export const authTokenName = 'firebaseToken';
+export const legacyAuthTokenName = 'firebaseToken';
 
-export const getAuthCookie = () => {
-  return cookie.get(authTokenName);
-};
-
-export const setAuthCookie = (token) => {
-  cookie.set(authTokenName, token, { expires: 14 });
-};
-
-export const removeAuthCookie = () => {
-  cookie.remove(authTokenName);
+export const removeLegacyAuthCookie = () => {
+  cookie.remove(legacyAuthTokenName);
 };

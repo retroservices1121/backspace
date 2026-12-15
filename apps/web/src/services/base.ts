@@ -2,15 +2,14 @@
 // Author(s): See Git History
 import { fetchBaseQuery } from '@reduxjs/toolkit/dist/query';
 
-import { getAuthCookie } from '@src/lib/cookies';
+import { getAccessToken } from '@src/lib/auth/client';
 
-// Privy access tokens are written to the auth cookie by useAuthenticate; lift
-// them off the cookie at request time instead of pulling a Firebase user
-// object out of redux.
+// The Backspace access token comes from the in-memory session (refreshed
+// first when it is about to expire).
 export const baseQuery = fetchBaseQuery({
   baseUrl: '/api/',
-  prepareHeaders: (headers) => {
-    const token = getAuthCookie();
+  prepareHeaders: async (headers) => {
+    const token = await getAccessToken();
     if (token) {
       headers.set('authorization', `Bearer ${token}`);
     }

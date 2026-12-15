@@ -1,6 +1,5 @@
-// Privy access tokens are written to the auth cookie by useAuthenticate, so
-// callers no longer need to thread a token through this hook — the axios
-// factory reads the cookie itself.
+// The axios factory attaches the Backspace access token itself (refreshing
+// it when needed), so callers no longer thread a token through this hook.
 import axios from 'lib/axios';
 
 export const useAxios = () => axios();

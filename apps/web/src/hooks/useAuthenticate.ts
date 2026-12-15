@@ -1,20 +1,17 @@
 // Copyright 2022 NewSocial Inc. - All Rights Reserved
 // Author(s): See Git History
 //
-// Migrated from Firebase Auth's onAuthStateChanged to Privy's usePrivy
-// (2026-05-08), then re-abstracted to useWallet() (2026-05-20) so the
-// hook doesn't care which auth provider is mounted. Same redux-side
-// surface — sets authId/email/status — so downstream code that reads
-// from authSlice does not need to change.
+// Syncs Backspace's own session (lib/auth/client.ts) into redux. Same
+// redux-side surface as before — sets authId/email/status — so downstream
+// code that reads from authSlice does not need to change.
 //
-// `authId` is the provider's stable user id (Privy DID 'did:privy:...'
-// today, CDP user id post-migration). The User row's authId column
-// was renamed in semantics across the Firebase → Privy switch; the
-// CDP swap keeps the same shape.
+// `authId` is the auth subject (AuthPrincipal id), which is exactly what
+// User.authId holds: 'bs_<uuid>' for new accounts, or the identifier an
+// older account already had.
 
 import { useEffect } from 'react';
-import { useWallet } from '@src/lib/wallet';
-import { removeAuthCookie, setAuthCookie } from '@src/lib/cookies';
+import { initSession, useSession } from '@src/lib/auth/client';
+import { removeLegacyAuthCookie } from '@src/lib/cookies';
 import { announcePresence, disconnectPresence } from '@src/lib/presence';
 import { APP } from '@src/pages';
 import { AuthStatus, clearAuthSlice, setAuthId, setEmail, setStatus } from '@src/store/authSlice';
@@ -31,50 +28,38 @@ export default function useAuthentication() {
   const fetchAttempted = useAppSelector((state: RootState) => state.user.fetchAttempted);
   const bootstrapping = useAppSelector((state: RootState) => state.user.bootstrapping);
 
-  const { ready, authenticated, user, getAccessToken } = useWallet();
+  const session = useSession();
+  const principalId = session.principal?.id ?? null;
+  const principalEmail = session.principal?.email ?? null;
 
-  // Handle redux + cookie sync as wallet-provider state evolves
+  useEffect(() => { initSession(); removeLegacyAuthCookie(); }, []);
+
+  // Handle redux sync as the session evolves
   useEffect(() => {
-    if (!ready) {
+    if (!session.ready) {
       dispatch(setStatus(AuthStatus.Unknown));
       return;
     }
-    if (authenticated && user) {
-      const did = user.id; // provider-stable user id
-      const email = user.email ?? null;
+    if (principalId) {
       dispatch(setStatus(AuthStatus.SignedIn));
-      dispatch(setAuthId(did));
-      if (email) dispatch(setEmail(email));
-      void announcePresence(did);
-      // The access-token cookie MUST be written before autoLogin runs.
-      // lib/axios reads the cookie synchronously when it builds a
-      // request, so firing autoLogin first sends the initial
-      // /user/self call out unauthenticated — it 401s, the app sees
-      // "no user", and bounces a fully-onboarded user back to
-      // onboarding. Sequence it: token -> cookie -> autoLogin.
-      getAccessToken()
-        .then((token) => {
-          if (token) setAuthCookie(token);
-        })
-        .catch((err) => {
-          console.error('getAccessToken failed during auth sync', err);
-        })
-        .finally(() => {
-          dispatch(autoLogin(did));
-        });
+      dispatch(setAuthId(principalId));
+      if (principalEmail) dispatch(setEmail(principalEmail));
+      void announcePresence(principalId);
+      // The access token is already in memory (the session restored or
+      // signed in before principal was set), so /user/self is authenticated.
+      dispatch(autoLogin(principalId));
     } else {
       dispatch(setStatus(AuthStatus.SignedOut));
-      removeAuthCookie();
       dispatch(clearAuthSlice());
-      dispatch(logout('privy unauthenticated'));
+      dispatch(logout('signed out'));
       disconnectPresence();
     }
-  }, [ready, authenticated, user]);
+  }, [session.ready, principalId]);
 
   // Routing on auth state changes. Sends users without a finished
   // onboarding row to /auth/onboarding — covers two cases:
   //   1. User has a User row but UserState.onboarded is false (legacy).
-  //   2. Brand-new Privy login with no User row at all (first-time signup).
+  //   2. Brand-new sign-in with no User row at all (first-time signup).
   // Gate on fetchAttempted so we do not flicker-redirect during the
   // initial /user/self request.
   useEffect(() => {

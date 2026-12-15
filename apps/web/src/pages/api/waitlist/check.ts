@@ -3,7 +3,7 @@
 // reservation is treated as "available" — so a user who reserved their
 // handle on the landing page can submit it through onboarding without
 // hitting their own conflict.
-import { getPrivyUserEmailById } from '@backspace/auth';
+import { principalEmail } from '@src/lib/auth/store';
 import {
   REJECTION_COPY,
   type UsernameRejection,
@@ -12,11 +12,6 @@ import {
 } from '@backspace/usernames';
 import prisma from '@src/api2/prisma';
 import createHandler from '@src/lib/nextconnect';
-
-const PRIVY_CFG = {
-  appId: process.env.PRIVY_APP_ID!,
-  appSecret: process.env.PRIVY_APP_SECRET!,
-};
 
 export type WaitlistCheckResponse =
   | { available: true; normalized: string }
@@ -34,11 +29,11 @@ handler.get(async (req, res) => {
 
   // Resolve the caller's email (best-effort — anonymous callers fall
   // through to the strictest checks below). req.authId is the verified
-  // Privy DID set by the createHandler middleware; resolve the email
-  // from it rather than the access token.
+  // auth subject set by the createHandler middleware; the email is the
+  // principal's verified sign-in email.
   let callerEmail: string | null = null;
   if (req.authId) {
-    callerEmail = await getPrivyUserEmailById(req.authId, PRIVY_CFG).catch(() => null);
+    callerEmail = await principalEmail(req.authId).catch(() => null);
     if (callerEmail) callerEmail = callerEmail.toLowerCase();
   }
 
@@ -65,7 +60,7 @@ handler.get(async (req, res) => {
 
   // Not the caller's own reservation — apply the normal format rules.
   const format = validateUsernameFormat(raw);
-  if (!format.ok) {
+  if ('reason' in format) {
     const body: WaitlistCheckResponse = {
       available: false,
       reason: format.reason,

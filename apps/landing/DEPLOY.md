@@ -2,7 +2,7 @@
 
 Marketing landing page with waitlist + username reservation. Reads/writes
 the same Postgres as `apps/web` (the social app), so reservations made
-here are honored when the user later signs up via Privy.
+here are honored when the user later signs up with the same verified email.
 
 ## Railway service config
 

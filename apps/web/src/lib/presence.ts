@@ -4,7 +4,7 @@
 // Model:
 //   - One global presence channel: `presence:global`. The client's
 //     Ably token (issued by /api/realtime/token) carries the user's
-//     Privy DID as clientId, so presence claims are server-authoritative
+//     auth subject (User.authId) as clientId, so presence claims are server-authoritative
 //     — the browser cannot pick its own clientId.
 //   - Online status (Online / Idle / Away) is published as the presence
 //     `data` payload. `idle-js` drives the transitions on the

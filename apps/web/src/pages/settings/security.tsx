@@ -1,6 +1,5 @@
-// Account credentials (email, password, linked wallets, MFA) are managed
-// in the Privy account UI — this settings page only exposes the account-
-// removal contact path now.
+// Sign-in is passwordless (email code, Apple, Google). This settings page
+// explains that and exposes the account-removal contact path.
 import React from 'react';
 import { ReactLayoutComponentType } from 'react-layout';
 import { useSelector } from 'react-redux';
@@ -16,7 +15,7 @@ const Security: ReactLayoutComponentType = () => {
     <div className="font-display text-ink flex flex-col gap-5">
       <Section
         title="Sign-in & credentials"
-        sub="Email, password, linked wallets, and multi-factor settings are managed in your Privy account. Open the account menu in the top-right of the app to make changes."
+        sub="Backspace has no password. Sign in with a one-time code sent to your email, or with Apple or Google using the same verified email. To change your sign-in email, contact support."
       />
 
       <Section

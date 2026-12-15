@@ -27,7 +27,7 @@ export const MINT = {
 } as const;
 
 /** Solana RPC the embedded wallet broadcasts through. Returning
- *  undefined leaves Privy on the public mainnet-beta default. */
+ *  undefined leaves the public mainnet-beta default. */
 export function solanaRpcUrl(): string | undefined {
   const url = process.env.NEXT_PUBLIC_SOLANA_RPC_URL;
   return url && url.length > 0 ? url : undefined;

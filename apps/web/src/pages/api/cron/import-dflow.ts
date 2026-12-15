@@ -2,7 +2,7 @@
 //
 // Scheduled token-catalog import. Same body as
 // /api/admin/import-dflow but gated on CRON_SECRET in the
-// Authorization header instead of a Privy session — Railway cron
+// Authorization header instead of a user session — Railway cron
 // doesn't carry user identity.
 //
 // Cadence is decided by the Railway cron config calling this endpoint

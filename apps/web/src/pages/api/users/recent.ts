@@ -8,7 +8,7 @@
 //
 // Auth-required for parity with the rest of the app. Public
 // discovery would be fine here in principle, but every other route
-// gates on Privy session and we don't want to surprise crawlers.
+// gates on the signed-in session and we don't want to surprise crawlers.
 
 import prisma from '@src/api2/prisma';
 import { getUserByAuthId } from '@src/api2/user';
