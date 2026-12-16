@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiClient } from '@/lib/api/client';
 import { communityKeys } from '@/lib/api/query-keys';
 import { useAblyTopic } from '@/lib/realtime/ably';
-import { CHANNEL_MESSAGE_EVENT, channelTopic, flattenMessages, type MessagePage, nextMessageCursor, removeMessage, toRichText, upsertMessages } from './community-core';
+import { CHANNEL_MESSAGE_EVENT, channelTopic, fetchUntilCached, flattenMessages, type MessagePage, nextMessageCursor, removeMessage, toRichText, upsertMessages } from './community-core';
 
 type Pages = InfiniteData<MessagePage<ChannelMessage>, string | undefined>;
 
@@ -73,15 +73,21 @@ export function useChannelChat({ channelId, channelUuid, communityUuid, enabled 
     });
   }, [queryClient, key]);
 
-  // Merge the newest page without moving the history cursor or replaying every page.
+  // Merge the newest messages without moving the history cursor or replaying every page. After a long
+  // disconnect, walk back until the cache is reached; past the cap, drop the stale history instead of
+  // showing it with a hole in between (older pages reload through pagination).
   const [refreshing, setRefreshing] = useState(false);
   useEffect(() => {
     if (!enabled || refreshing || !pending.current || query.isFetching || !query.data) return;
     pending.current = false;
     setRefreshing(true);
     const original = queryClient.getQueryCache().find({ queryKey: key });
-    void getChannelMessages(apiClient, channelId).then((latest) => {
-      if (original && original === queryClient.getQueryCache().find({ queryKey: key })) upsert(latest);
+    const cached = new Set(query.data.pages.flatMap((page) => page.messages.map((message) => message.uuid)));
+    const fetchPage = (lastId?: string) => getChannelMessages(apiClient, channelId, lastId);
+    void fetchUntilCached(fetchPage, cached, CHANNEL_MESSAGES_PAGE_SIZE).then(({ messages: latest, connected: bridged }) => {
+      if (!original || original !== queryClient.getQueryCache().find({ queryKey: key })) return;
+      if (bridged) upsert(latest);
+      else queryClient.setQueryData<Pages>(key, { pages: [{ messages: flattenMessages([latest]), hasMore: true }], pageParams: [undefined] });
     }).catch(refreshDeniedAccess).finally(() => setRefreshing(false));
   }, [enabled, refreshing, connected, signal, query.isFetching, query.data, queryClient, key, channelId, upsert, refreshDeniedAccess]);
 

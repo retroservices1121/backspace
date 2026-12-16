@@ -105,6 +105,11 @@ export const trendingCommunitySchema = z
 
 export type TrendingCommunity = z.infer<typeof trendingCommunitySchema>;
 
+/** GET /community/{uuid}: public preview of a joinable, non-archived community (no rooms or members). */
+export const communityPreviewSchema = trendingCommunitySchema.extend({ banner: optionalMedia });
+
+export type CommunityPreview = z.infer<typeof communityPreviewSchema>;
+
 /** POST /community 201 body. */
 export const createdCommunitySchema = z
   .object({

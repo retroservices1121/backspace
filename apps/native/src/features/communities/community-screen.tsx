@@ -24,13 +24,13 @@ export function CommunityScreen({ uuid }: { uuid: string }) {
   else if (!display && state.isError) body = <EmptyState title="Community unavailable" message={state.error instanceof Error ? state.error.message : 'Something went wrong.'} onRetry={() => { state.refetch().catch(() => undefined); }} />;
   else if (!display) body = <EmptyState title="Community not found" message="It may be private, archived, or you may have left it." onRetry={() => { state.refetch().catch(() => undefined); }} />;
   else body = <ScrollView contentContainerStyle={{ paddingBottom: insets.bottom + 32 }} refreshControl={<RefreshControl refreshing={state.isRefetching} onRefresh={() => { state.refetch().catch(() => undefined); }} tintColor={colors.brand2} />}>
-    <Banner media={community?.banner} />
+    <Banner media={community ? community.banner : preview?.banner} />
     <View style={styles.identity}>
       <View style={styles.avatarRing}><CommunityAvatar name={display.name} media={display.avatar} size={72} /></View>
       <Text style={styles.name}>{display.name}</Text>
       <Text style={styles.meta}>{formatMemberCount(memberCountOf(display))}</Text>
       {display.description ? <Text style={styles.description}>{display.description}</Text> : null}
-      <MembershipButton community={community} preview={preview} isMember={state.isMember} owner={community ? ownsCommunity(community, state.me) : false} />
+      <MembershipButton community={community} preview={preview} isMember={state.isMember} isBlocked={state.isBlocked} owner={community ? ownsCommunity(community, state.me) : false} />
     </View>
     {community ? <>
       <Rooms community={community} role={state.role} />
@@ -51,10 +51,12 @@ function Banner({ media }: { media?: MediaRow | null }) {
   return <LinearGradient colors={['rgba(88,34,251,0.55)', 'rgba(123,76,255,0.18)', colors.canvas]} style={styles.banner} />;
 }
 
-function MembershipButton({ community, preview, isMember, owner }: { community?: Community; preview?: TrendingCommunity; isMember: boolean; owner: boolean }) {
+function MembershipButton({ community, preview, isMember, isBlocked, owner }: { community?: Community; preview?: TrendingCommunity; isMember: boolean; isBlocked: boolean; owner: boolean }) {
   const join = useJoinCommunity();
   const leave = useLeaveCommunity();
   if (owner) return <Text style={styles.ownerNote}>You own this community</Text>;
+  // A ban is a membership row; leaving would lift it, so the server refuses and we offer nothing.
+  if (isBlocked) return <Text style={styles.blockedNote}>You have been blocked from this community</Text>;
   if (isMember && community) {
     const confirmLeave = () => Alert.alert(`Leave ${community.name}?`, 'You can join again later if the community allows it.', [
       { text: 'Cancel', style: 'cancel' },
@@ -98,6 +100,7 @@ const styles = StyleSheet.create({
   name: { color: colors.ink, fontSize: 24, fontWeight: '800', letterSpacing: -0.6, marginTop: 10, textAlign: 'center' },
   meta: { color: colors.ink3, fontSize: 13, marginTop: 4 },
   description: { color: colors.ink2, fontSize: 14, lineHeight: 20, textAlign: 'center', marginTop: 10, maxWidth: 420 },
+  blockedNote: { color: colors.ink3, fontSize: 12, fontWeight: '700', marginTop: 14, textAlign: 'center' },
   ownerNote: { color: colors.brand2, fontSize: 12, fontWeight: '700', marginTop: 14 },
   primary: { marginTop: 16, minWidth: 120, height: 42, borderRadius: 999, backgroundColor: colors.brand, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 24 },
   primaryText: { color: colors.ink, fontSize: 15, fontWeight: '800' },

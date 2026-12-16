@@ -6,6 +6,8 @@ import {
   type ChannelWithMessages,
   channelWithMessagesSchema,
   type Community,
+  type CommunityPreview,
+  communityPreviewSchema,
   communitySchema,
   type CreateCommunityBody,
   type CreatedCommunity,
@@ -34,12 +36,20 @@ export function getTrendingCommunities(client: ApiClient, limit = 10): Promise<T
   return client.request(`/communities/trending?limit=${safe}`, { schema: z.array(trendingCommunitySchema) });
 }
 
+/**
+ * GET /community/{uuid}: preview of a joinable, non-archived community by **uuid**. Private, archived or
+ * unknown communities answer 404 (`ApiError`).
+ */
+export function getCommunity(client: ApiClient, uuid: string): Promise<CommunityPreview> {
+  return client.request(`/community/${enc(uuid)}`, { schema: communityPreviewSchema });
+}
+
 /** POST /member/{communityId}: joins as MEMBER (idempotent: an existing membership is returned as-is). */
 export function joinCommunity(client: ApiClient, communityId: string): Promise<Partial<Member>> {
   return client.request(`/member/${enc(communityId)}`, { method: 'POST', schema: memberRowSchema });
 }
 
-/** DELETE /member/{communityId}: leaves the community. */
+/** DELETE /member/{communityId}: leaves the community. Blocked members get 403 (a ban cannot be left). */
 export function leaveCommunity(client: ApiClient, communityId: string): Promise<Partial<Member>> {
   return client.request(`/member/${enc(communityId)}`, { method: 'DELETE', schema: memberRowSchema });
 }

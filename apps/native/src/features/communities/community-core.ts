@@ -185,6 +185,31 @@ export function nextMessageCursor<T extends MessageLike>(page: MessagePage<T>): 
   return page.hasMore ? nextLastId(page.messages, 1) : undefined;
 }
 
+/** Most pages fetched to bridge a realtime gap before the cached history is dropped instead. */
+export const CATCH_UP_MAX_PAGES = 5;
+
+/**
+ * Newest messages, fetched page by page (newest first) until they reach a message already cached or the
+ * start of history. `connected: false` means the cap was hit and a gap remains: replace the cache with
+ * `messages` instead of merging, so the list never shows history with missing messages in between.
+ */
+export async function fetchUntilCached<T extends MessageLike>(
+  fetchPage: (lastId?: string) => Promise<T[]>, cachedUuids: ReadonlySet<string>, pageSize: number, maxPages = CATCH_UP_MAX_PAGES,
+): Promise<{ messages: T[]; connected: boolean }> {
+  const messages: T[] = [];
+  let lastId: string | undefined;
+  for (let i = 0; i < maxPages; i++) {
+    const batch = await fetchPage(lastId);
+    messages.push(...batch);
+    if (cachedUuids.size === 0 || batch.length < pageSize || batch.some((message) => cachedUuids.has(message.uuid))) {
+      return { messages, connected: true };
+    }
+    lastId = nextLastId(batch, 1);
+    if (!lastId) return { messages, connected: true };
+  }
+  return { messages, connected: false };
+}
+
 export function removeMessage<T extends MessageLike>(pages: readonly MessagePage<T>[], uuid: string): MessagePage<T>[] {
   return pages.map((page) => ({ ...page, messages: page.messages.filter((message) => message.uuid !== uuid) }));
 }

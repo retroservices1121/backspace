@@ -206,3 +206,34 @@ test('membership rollback preserves concurrent joins, leaves and refreshed rows'
   assert.deepEqual(core.rollbackMembership([b], 'b', b, 0), [b]);
   assert.equal(core.rollbackMembership(undefined, 'c', c, 0), undefined);
 });
+
+test('fetchUntilCached walks back until it reaches cached messages, or reports a gap at the cap', async () => {
+  const m = (id) => ({ id: String(id), uuid: `m${id}`, createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, id)).toISOString() });
+  // Server history: ids 1..50, pages of 10, newest first, `lastId` exclusive.
+  const all = Array.from({ length: 50 }, (_, i) => m(i + 1)).reverse();
+  const calls = [];
+  const fetchPage = async (lastId) => {
+    calls.push(lastId);
+    const start = lastId ? all.findIndex((x) => x.id === lastId) + 1 : 0;
+    return all.slice(start, start + 10);
+  };
+  // Cache holds 1..15: pages 50..41, 40..31, 30..21, 20..11 → the fourth page overlaps.
+  const cached = new Set(all.filter((x) => Number(x.id) <= 15).map((x) => x.uuid));
+  const bridged = await core.fetchUntilCached(fetchPage, cached, 10);
+  assert.equal(bridged.connected, true);
+  assert.deepEqual(calls, [undefined, '41', '31', '21']);
+  assert.equal(bridged.messages.length, 40);
+
+  calls.length = 0;
+  const gap = await core.fetchUntilCached(fetchPage, cached, 10, 2);
+  assert.equal(gap.connected, false);
+  assert.equal(gap.messages.length, 20);
+  assert.deepEqual(calls, [undefined, '41']);
+
+  const quiet = await core.fetchUntilCached(fetchPage, new Set(['m50']), 10);
+  assert.equal(quiet.connected, true);
+  assert.equal(quiet.messages.length, 10);
+
+  const short = await core.fetchUntilCached(async () => [m(1)], new Set(['other']), 10);
+  assert.equal(short.connected, true, 'a short page is the start of history');
+});

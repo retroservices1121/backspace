@@ -1,4 +1,4 @@
-import { type Community, getMyCommunities, getTrendingCommunities, joinCommunity, leaveCommunity, type MediaRow, type TrendingCommunity } from '@backspace/api-client';
+import { type Community, type CommunityPreview, getCommunity, getMyCommunities, isApiError, getTrendingCommunities, joinCommunity, leaveCommunity, type MediaRow, type TrendingCommunity } from '@backspace/api-client';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { Alert, AppState } from 'react-native';
@@ -127,26 +127,45 @@ export function useLeaveCommunity() {
 }
 
 /**
- * One community by uuid. There is no "get one community" route, so it comes from GET /communities (the
- * caller's memberships) and, for communities the caller has not joined, from the trending list as a preview.
+ * One community by uuid. Full rows (rooms, members) only come from GET /communities (the caller's
+ * memberships); for other communities GET /community/{uuid} returns a public preview (trending rows are
+ * used while it loads).
  */
 export function useCommunity(uuid: string | undefined, watchAccess = false) {
   const mine = useMyCommunities(watchAccess);
   const trending = useTrendingCommunities();
   const me = useMyIdentity();
   const community = uuid ? mine.data?.find((item) => item.uuid === uuid) : undefined;
-  const preview = uuid && !community ? trending.data?.find((item) => item.uuid === uuid) : undefined;
+  const lookup = useQuery({
+    queryKey: communityKeys.preview(uuid ?? ''),
+    queryFn: async (): Promise<CommunityPreview | null> => {
+      try {
+        return await getCommunity(apiClient, uuid ?? '');
+      } catch (error) {
+        // Private, archived or unknown: a definite "not found", not an error to retry.
+        if (isApiError(error) && error.status === 404) return null;
+        throw error;
+      }
+    },
+    enabled: Boolean(uuid) && mine.isSuccess && !community,
+    staleTime: 60_000,
+  });
+  const fromTrending = uuid && !community ? trending.data?.find((item) => item.uuid === uuid) : undefined;
+  const preview: CommunityPreview | undefined = community ? undefined : lookup.data ?? fromTrending;
   const isMember = community ? isMemberOf(community, me) || community.optimistic === true : false;
+  const role = community ? roleFor(community.members, me) : 'EVERYONE';
   return {
     community,
     preview,
     me,
     isMember,
-    role: community ? roleFor(community.members, me) : 'EVERYONE',
-    isLoading: mine.isLoading || (!community && trending.isLoading),
-    isError: mine.isError && (watchAccess || !community),
-    error: mine.error,
+    /** Banned: the membership row stays (the server refuses to delete it), so offer neither Join nor Leave. */
+    isBlocked: role === 'BLOCKED',
+    role,
+    isLoading: mine.isLoading || (!community && !preview && (lookup.isLoading || lookup.isFetching)),
+    isError: (mine.isError && (watchAccess || !community)) || (!community && !preview && lookup.isError),
+    error: mine.error ?? lookup.error,
     isRefetching: mine.isRefetching,
-    refetch: () => Promise.all([mine.refetch(), trending.refetch()]),
+    refetch: () => Promise.all([mine.refetch(), trending.refetch(), ...(community ? [] : [lookup.refetch()])]),
   };
 }
