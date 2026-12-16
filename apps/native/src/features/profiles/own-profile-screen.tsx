@@ -1,6 +1,6 @@
 import { router } from 'expo-router';
 import { useState } from 'react';
-import { ActivityIndicator, Alert, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Alert, type AlertButton, Platform, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuthGate } from '@/auth/auth-gate';
 import { EmptyState, LoadingState } from '@/components/screen-state';
@@ -38,13 +38,17 @@ export function OwnProfileScreen() {
     ]);
   }
 
+  /**
+   * Android alerts show at most three buttons, so iOS gets an explicit Cancel while Android relies on
+   * `cancelable` (back button or tapping outside dismisses it).
+   */
   function openMenu() {
-    Alert.alert('Account', undefined, [
+    const actions: AlertButton[] = [
       { text: 'Edit profile', onPress: () => router.push('/settings/profile') },
       { text: 'Settings', onPress: () => router.push('/settings') },
       { text: 'Sign out', style: 'destructive', onPress: confirmSignOut },
-      { text: 'Cancel', style: 'cancel' },
-    ]);
+    ];
+    Alert.alert('Account', undefined, Platform.OS === 'ios' ? [...actions, { text: 'Cancel', style: 'cancel' }] : actions, { cancelable: true });
   }
 
   const actions = <>

@@ -30,7 +30,7 @@ export function SettingsScreen() {
       <SettingsRow first label="Display name" value={user?.name || '—'} />
       <SettingsRow label="Username" value={user ? `@${user.username}` : '—'} />
       <SettingsRow label="Email" value={session.user?.email ?? 'Not linked'} />
-      <SettingsRow label="Edit profile" detail="Display name and bio" chevron icon={(c) => <PencilIcon color={c} />} onPress={() => router.push(SETTINGS_ROUTES.editProfile)} />
+      <SettingsRow label="Edit profile" detail="Photo, banner, name and bio" chevron icon={(c) => <PencilIcon color={c} />} onPress={() => router.push(SETTINGS_ROUTES.editProfile)} />
     </SettingsSection>
     {me.isError && user ? <Text accessibilityRole="alert" style={settingsStyles.inlineError}>Could not refresh your account. Pull down to try again.</Text> : null}
 

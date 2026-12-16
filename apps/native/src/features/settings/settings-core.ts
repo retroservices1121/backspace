@@ -83,32 +83,6 @@ export function displayWallets(wallets: readonly WalletLike[], primaryAddress: s
   return rows.map((row, index) => ({ row, index })).sort((a, b) => rank(a.row) - rank(b.row) || a.index - b.index).map(({ row }) => row);
 }
 
-/** Web profile limits (settings/account): display name up to 50 characters, bio up to 300. */
-export const MAX_NAME_LENGTH = 50;
-export const MAX_BIO_LENGTH = 300;
-
-export type ProfileDraft = { name: string; bio: string };
-export type ProfileDraftErrors = Partial<Record<keyof ProfileDraft, string>>;
-
-export function validateProfileDraft(draft: ProfileDraft): ProfileDraftErrors {
-  const errors: ProfileDraftErrors = {};
-  const name = draft.name.trim();
-  if (!name) errors.name = 'Enter a display name.';
-  else if (name.length > MAX_NAME_LENGTH) errors.name = `Use ${MAX_NAME_LENGTH} characters or fewer.`;
-  if (draft.bio.trim().length > MAX_BIO_LENGTH) errors.bio = `Use ${MAX_BIO_LENGTH} characters or fewer.`;
-  return errors;
-}
-
-/** Only the trimmed fields that changed, so saving an untouched form sends nothing. */
-export function profileChanges(initial: ProfileDraft, draft: ProfileDraft): Partial<ProfileDraft> {
-  const changes: Partial<ProfileDraft> = {};
-  const name = draft.name.trim();
-  const bio = draft.bio.trim();
-  if (name !== initial.name.trim()) changes.name = name;
-  if (bio !== initial.bio.trim()) changes.bio = bio;
-  return changes;
-}
-
 /** "1.0.0 (42)", "1.0.0", or "Unknown" when nothing is known. */
 export function versionLabel(version: string | null | undefined, build: string | null | undefined): string {
   const v = version?.trim();

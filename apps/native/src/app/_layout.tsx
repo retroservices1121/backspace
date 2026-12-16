@@ -50,7 +50,6 @@ function RootStack() {
       <Stack.Screen name="user/[username]/following" />
       <Stack.Screen name="search" options={{ animation: 'fade_from_bottom' }} />
       <Stack.Screen name="settings/profile" />
-      <Stack.Screen name="bookmarks" />
       <Stack.Screen name="settings/index" />
       <Stack.Screen name="settings/appearance" />
       <Stack.Screen name="settings/security" />

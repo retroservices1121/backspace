@@ -6,8 +6,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 
 const {
-  MAX_BIO_LENGTH, MAX_NAME_LENGTH, PRIVACY_URL, SUPPORT_EMAIL, TERMS_URL, accountDeletionMailto, chainLabel, displayWallets,
-  profileChanges, shortAddress, validateProfileDraft, versionLabel,
+  PRIVACY_URL, SUPPORT_EMAIL, TERMS_URL, accountDeletionMailto, chainLabel, displayWallets, shortAddress, versionLabel,
 } = require('../dist/test-build/features/settings/settings-core.js');
 
 test('legal links and support address match the web constants', () => {
@@ -85,16 +84,4 @@ test('displayWallets marks the added trading wallet primary when it matches the 
   assert.equal(rows[0].address, '0xDEF');
   assert.equal(rows[0].primary, true);
   assert.equal(rows[1].key, 'w2');
-});
-
-test('validateProfileDraft enforces name and bio limits', () => {
-  assert.deepEqual(validateProfileDraft({ name: 'Ada', bio: '' }), {});
-  assert.ok(validateProfileDraft({ name: '   ', bio: '' }).name);
-  assert.ok(validateProfileDraft({ name: 'x'.repeat(MAX_NAME_LENGTH + 1), bio: '' }).name);
-  assert.ok(validateProfileDraft({ name: 'Ada', bio: 'x'.repeat(MAX_BIO_LENGTH + 1) }).bio);
-});
-
-test('profileChanges sends only trimmed changed fields', () => {
-  assert.deepEqual(profileChanges({ name: 'Ada', bio: 'hi' }, { name: ' Ada ', bio: 'hi' }), {});
-  assert.deepEqual(profileChanges({ name: 'Ada', bio: 'hi' }, { name: 'Ada L', bio: '' }), { name: 'Ada L', bio: '' });
 });
