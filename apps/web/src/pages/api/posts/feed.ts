@@ -3,6 +3,19 @@
 // Proprietary and confidential
 // Author(s): See Git History
 
+// GET /posts/feed?filter=<discover|recent|following|community|accuracy>
+//                 [&before=<post id>][&limit=<1..50>]
+//
+// Query params:
+//   filter  required. Which feed to build (see FilterOptions).
+//   before  optional. Id of the last post the client already has; the
+//           response continues after it in the same sort order (Prisma
+//           cursor + skip 1). Omit for the first page.
+//   limit   optional. Page size, default 20 (the original fixed size),
+//           clamped to 1..50.
+// Response: Post[] (unchanged shape). Without before/limit the call is
+// identical to the original web call (first 20 posts). A page shorter
+// than `limit` means there is nothing more to load.
 
 import { Permissions, Prisma } from '@prisma/client';
 import prisma from '@src/api2/prisma';
@@ -13,23 +26,38 @@ import { resolve } from 'path';
 
 import { Post, User } from 'types/prisma';
 
+const DEFAULT_PAGE_SIZE = 20;
+const MAX_PAGE_SIZE = 50;
+
 const handler = createHandler();
 
 handler
   .use(requireAuthMiddleware)
   .get(async (req, res) => {
     const { 
-      query: { filter },
+      query: { filter, before, limit },
       authId,
     } = req;
-    let posts : any[]; 
+    let posts : any[] = [];
+
+    const beforeStr = typeof before === 'string' ? before : undefined;
+    if (beforeStr !== undefined && !/^\d+$/.test(beforeStr)) {
+      res.status(HttpStatus.BAD_REQUEST).end('invalid before');
+      return;
+    }
+    const parsedLimit = typeof limit === 'string' ? parseInt(limit, 10) : NaN;
+    const take = Number.isFinite(parsedLimit)
+      ? Math.min(Math.max(parsedLimit, 1), MAX_PAGE_SIZE)
+      : DEFAULT_PAGE_SIZE;
+
     let user : User.DefaultUser = await prisma.user.findUnique({
       where: { authId },
       include: User.defaultArgs.include,
     });
 
     const postFindManyBase : Prisma.PostFindManyArgs = {
-      take: 20,
+      take,
+      ...(beforeStr ? { cursor: { id: BigInt(beforeStr) }, skip: 1 } : {}),
       include: {
         ...Post.include,
         // Scope likes/reposts/bookmarks to the requesting user so the
@@ -39,9 +67,12 @@ handler
         reposts:   { where: { user: { authId } } },
         bookmarks: { where: { user: { authId } } },
       },
-      orderBy: {
-        createdAt: Prisma.SortOrder.desc,
-      },
+      // id tiebreak keeps the order deterministic so cursors never skip
+      // or repeat rows with identical createdAt.
+      orderBy: [
+        { createdAt: Prisma.SortOrder.desc },
+        { id: Prisma.SortOrder.desc },
+      ],
     };
 
     switch (filter) {
@@ -75,8 +106,17 @@ handler
         if (!user) break;
         posts = await prisma.post.findMany({
           ...postFindManyBase,
+          // Posts *authored by* followed accounts (this used to compare
+          // post.id to user ids by mistake). Same visibility as DISCOVER,
+          // plus posts in communities the caller belongs to, so following
+          // someone never exposes gated channel posts.
           where: {
-            id: { in: user.following?.map((follow) => follow.accountId) },
+            authorId: { in: user.following?.map((follow) => follow.accountId) ?? [] },
+            OR: [
+              { message: { channel: { readPermission: Permissions.EVERYONE } } },
+              { profileId: { gte: 0 } },
+              { message: { communityId: { in: user.memberships?.map((m) => m.communityId) ?? [] } } },
+            ],
           },
         });
         break;
@@ -111,6 +151,7 @@ handler
           orderBy: [
             { author: { accuracy: { rankingScore: Prisma.SortOrder.desc } } },
             { createdAt: Prisma.SortOrder.desc },
+            { id: Prisma.SortOrder.desc },
           ],
           where: {
             createdAt: { gte: since },
@@ -124,7 +165,8 @@ handler
       }
       default:
         console.error(`Unsupported Filter of ${filter}`);
-        res.status(HttpStatus.INTERNAL_SERVER_ERROR);
+        res.status(HttpStatus.BAD_REQUEST).end('unsupported filter');
+        return;
     }
 
     res.json(posts);

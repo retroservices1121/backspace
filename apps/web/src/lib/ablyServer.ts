@@ -37,14 +37,13 @@ export function ablyLite() {
   return { publish };
 }
 
-// Server-issued TokenRequest. Bakes the authenticated user's DID in
-// as `clientId` so the client can't spoof identity. Default cap is
-// "subscribe + publish + presence" on every channel — narrow this if
-// we ever introduce admin-only channels. TTL defaults to Ably's own
-// 60 minutes; the browser auto-refreshes via authUrl.
-export async function createTokenRequest(clientId: string) {
-  return rest().auth.createTokenRequest({
-    clientId,
-    capability: { '*': ['subscribe', 'publish', 'presence'] },
-  });
+export type AblyCapability = { [resource: string]: Ably.Types.capabilityOp[] };
+
+// Server-issued TokenRequest. Bakes the authenticated user's auth
+// subject in as `clientId` so the client can't spoof identity. The
+// capability is computed per caller by /api/realtime/token (only the
+// topics they may read; see buildUserCapability there). TTL defaults to
+// Ably's own 60 minutes; the browser auto-refreshes via authCallback.
+export async function createTokenRequest(clientId: string, capability: AblyCapability) {
+  return rest().auth.createTokenRequest({ clientId, capability });
 }

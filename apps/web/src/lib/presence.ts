@@ -16,10 +16,10 @@
 
 import { Types } from 'ably';
 
+import { PRESENCE_CHANNEL } from '@src/lib/ably';
 import { ablyClient, disposeAblyClient } from '@src/lib/ablyClient';
 import { OnlinePresence } from '@src/types/documents';
 
-const PRESENCE_CHANNEL = 'presence:global';
 
 type Idle = {
   start(): void;

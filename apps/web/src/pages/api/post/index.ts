@@ -4,6 +4,7 @@
 // Author(s): See Git History
 
 
+import { getCallerId, getChannelAccess, parseBigIntId } from '@src/api2/access';
 import prisma from '@src/api2/prisma';
 import { Mention, MentionSource, NotificationType, Prisma } from '@prisma/client';
 import { findMentions } from '@src/lib/mention';
@@ -27,7 +28,7 @@ handler
       query: { id, uuid },
       authId,
     } = req;
-    //TODO add 'allowed to access' check
+    if (!id && !uuid) return res.status(400).end('id or uuid is required');
     const post = await prisma.post.findUnique({
       where: {
         id: id ? BigInt(id as string) : undefined,
@@ -40,6 +41,14 @@ handler
         bookmarks: { where: { user: { authId } } },
       },
     });
+    // Posts made into a community channel are only visible to callers who
+    // can read that channel. Hidden posts look like missing ones (null).
+    const channelId = (post as { message?: { channelId?: bigint } | null } | null)?.message?.channelId;
+    if (post && channelId !== undefined) {
+      const meId = await getCallerId(authId);
+      const access = meId === null ? null : await getChannelAccess({ id: channelId }, meId);
+      if (!access?.canRead) return res.json(null);
+    }
     res.json(post);
   })
   .post(async (req, res) => {
@@ -49,6 +58,21 @@ handler
       body,
     } = req;
     const typedBody : PostBody = body;
+
+    // Community posts: the caller must be allowed to write in the target
+    // channel, and the community is taken from the channel (the client's
+    // community id is not trusted).
+    let target: { channelId: bigint; communityId: bigint } | null = null;
+    if (!typedBody.profile) {
+      const channelId = parseBigIntId(typedBody.channel?.value?.id);
+      if (channelId === null) return res.status(400).end('channel is required');
+      const meId = await getCallerId(authId);
+      if (meId === null) return res.status(403).end('forbidden');
+      const access = await getChannelAccess({ id: channelId }, meId);
+      if (!access) return res.status(404).end('channel not found');
+      if (!access.canWrite) return res.status(403).end('forbidden');
+      target = { channelId: access.channel.id, communityId: access.channel.communityId };
+    }
 
     // Auto-attach a Token from $SYMBOL mentions in the body when the
     // composer didn't explicitly pick one via TokenPicker. Resolves
@@ -145,7 +169,7 @@ handler
           },
         }
         : undefined,
-      message: !typedBody.profile ?
+      message: target ?
         {
           create: {
             text: typedBody.text,
@@ -156,12 +180,12 @@ handler
             },
             community: {
               connect: {
-                id: BigInt(typedBody.community.value.id),
+                id: target.communityId,
               },
             },
             channel: {
               connect: {
-                id: BigInt(typedBody.channel.value.id),
+                id: target.channelId,
               },
             },
           },
@@ -208,19 +232,23 @@ handler
       body,
     } = req;
     const typedBody : PostBody = body;
+    // Only the author may edit a post. (This used to update any post id
+    // and re-connect its author to the caller.)
+    const postId = parseBigIntId(typedBody.id);
+    if (postId === null) return res.status(400).end('invalid id');
+    const meId = await getCallerId(authId);
+    const existing = await prisma.post.findUnique({ where: { id: postId }, select: { authorId: true } });
+    if (!existing) return res.status(404).end('post not found');
+    if (meId === null || existing.authorId !== meId) return res.status(403).end('forbidden');
+
     const update : Prisma.PostUpdateInput & { gateMarketId?: string | null } = {
       text: typedBody.text,
       enableComments: typedBody.commentsEnabled,
       gateMarketId: typedBody.marketId || null,
-      author: {
-        connect: {
-          authId: authId,
-        },
-      },
     };
     const post = await prisma.post.update({
       where: {
-        id: BigInt(typedBody.id),
+        id: postId,
       },
       data: update,
       include: {

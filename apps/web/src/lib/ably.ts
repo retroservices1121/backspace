@@ -13,6 +13,10 @@ export enum SubEvents {
   MESSAGE = 'message',
 }
 
+// Global online-presence channel (lib/presence.ts). Clients enter/update
+// presence here; they never publish messages on it.
+export const PRESENCE_CHANNEL = 'presence:global';
+
 export const buildID = (topic: string, event: string = '_') => {
   return `${topic}:${event}`;
 };

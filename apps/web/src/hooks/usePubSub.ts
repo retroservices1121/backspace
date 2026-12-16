@@ -10,6 +10,9 @@ import { buildID, SubEvents } from 'lib/ably';
 
 const ably = ablyClient();
 
+// Ably error code: operation not permitted with the token's capability.
+const CAPABILITY_DENIED = 40160;
+
 export type SubPubChannel = {
   id: string,
   topic: string,
@@ -36,11 +39,26 @@ export const usePubSub = () => {
       console.debug(`Received a message in realtime on topic ${id}`);
       callback(message);
     };
-    if (event) { //Filter on client-side
-      channel.subscribe(event, standardCallback);
-    } else { //Subscribe to all
-      channel.subscribe(standardCallback);
-    }
+    const attach = () => (event
+      ? channel.subscribe(event, standardCallback) //Filter on client-side
+      : channel.subscribe(standardCallback)); //Subscribe to all
+    attach().catch(async (err: Types.ErrorInfo) => {
+      // Token capabilities are scoped per user at mint time
+      // (/api/realtime/token). A topic joined after that (new DM or
+      // community) fails with 40160 until we re-authorize once.
+      if (err?.code !== CAPABILITY_DENIED) {
+        console.error(`Ably subscribe failed on ${id}`, err);
+        return;
+      }
+      try {
+        if (event) channel.unsubscribe(event, standardCallback);
+        else channel.unsubscribe(standardCallback);
+        await ably.auth.authorize();
+        await attach();
+      } catch (retryErr) {
+        console.error(`Ably subscribe not permitted on ${id}`, retryErr);
+      }
+    });
     //Save in map
     const newSub : SubPubChannel = {
       id,

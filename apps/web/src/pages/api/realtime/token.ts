@@ -1,19 +1,53 @@
 // POST /api/realtime/token
 //
 // Mints a short-lived Ably TokenRequest for the authenticated
-// browser. The verified session decides clientId — the browser cannot
+// client. The verified session decides clientId — the client cannot
 // claim a clientId of its choosing.
 //
-// The Ably client uses authUrl to call this on every reconnect /
-// token expiry. The route is intentionally narrow: GET is rejected
-// so tokens aren't fetchable via a stray browser navigation.
+// Capability is scoped to what the caller may read:
+//   - conversation[<id>]  for every DM conversation they are a member of
+//   - channel[<uuid>]     for every readable channel in communities they
+//                         own or belong to (role >= readPermission)
+//   - presence:global     presence enter/update + subscribe
+// Clients only subscribe; all chat messages are published server-side
+// by the API routes with the master key, so no client gets `publish`.
+//
+// Capabilities are fixed at mint time. When a user joins a conversation
+// or community afterwards, the client re-authorizes (hooks/usePubSub.ts
+// calls auth.authorize() on a capability error) to pick up the new topic.
+//
+// The Ably client calls this on every reconnect / token expiry. The
+// route is intentionally narrow: GET is rejected so tokens aren't
+// fetchable via a stray browser navigation.
 
-import { getUserByAuthId } from '@src/api2/user';
-import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
-import { createTokenRequest } from '@src/lib/ablyServer';
 import HttpStatus from 'http-status-codes';
 
+import {
+  getCallerId,
+  getConversationIdsForUser,
+  getReadableChannelUuidsForUser,
+} from '@src/api2/access';
+import { buildChannelTopic, buildSubscriptionChannel, PRESENCE_CHANNEL } from '@src/lib/ably';
+import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
+import { AblyCapability, createTokenRequest } from '@src/lib/ablyServer';
+
 const handler = createHandler();
+
+async function buildUserCapability(userId: bigint | null): Promise<AblyCapability> {
+  const capability: AblyCapability = {
+    [PRESENCE_CHANNEL]: ['presence', 'subscribe'],
+  };
+  // No User row yet (mid-onboarding): presence only.
+  if (userId === null) return capability;
+
+  const [conversationIds, channelUuids] = await Promise.all([
+    getConversationIdsForUser(userId),
+    getReadableChannelUuidsForUser(userId),
+  ]);
+  for (const id of conversationIds) capability[buildSubscriptionChannel(id)] = ['subscribe'];
+  for (const uuid of channelUuids) capability[buildChannelTopic(uuid)] = ['subscribe'];
+  return capability;
+}
 
 handler
   .use(requireAuthMiddleware)
@@ -22,27 +56,19 @@ handler
       res.status(HttpStatus.UNAUTHORIZED).end('Not authorized');
       return;
     }
-    // The clientId we sign into the token is the auth subject stored
-    // on User.authId. Fall back to req.authId if the User row isn't
-    // resolvable yet (e.g. mid-onboarding) so realtime still works
-    // for the bootstrap flow.
-    let clientId = req.authId;
-    try {
-      const user = await getUserByAuthId(req.authId, true);
-      if (user?.authId) clientId = user.authId;
-    } catch {
-      // Non-fatal — fall back to the raw req.authId already set.
-    }
+    // clientId is the auth subject (User.authId === req.authId once the
+    // User row exists; before onboarding it is still the verified subject).
+    const clientId = req.authId;
 
     try {
-      const tokenRequest = await createTokenRequest(clientId);
+      const userId = await getCallerId(req.authId);
+      const capability = await buildUserCapability(userId);
+      const tokenRequest = await createTokenRequest(clientId, capability);
       res.json(tokenRequest);
     } catch (err) {
       // eslint-disable-next-line no-console
       console.error('createTokenRequest failed', err);
-      res.status(HttpStatus.INTERNAL_SERVER_ERROR).end(
-        err instanceof Error ? err.message : 'Failed to mint token',
-      );
+      res.status(HttpStatus.INTERNAL_SERVER_ERROR).end('Failed to mint token');
     }
   });
 

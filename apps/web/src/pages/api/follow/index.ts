@@ -4,12 +4,14 @@
 // Author(s): See Git History
 
 
+import { getCallerId } from '@src/api2/access';
 import prisma from '@src/api2/prisma';
 import { NotificationType, Prisma } from '@prisma/client';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
 
 export type FollowBody = {
-  userId: bigint,
+  /** Ignored by the server (caller comes from the session); kept for older clients. */
+  userId?: bigint,
   accountId: bigint,
   follow: boolean,
 };
@@ -73,13 +75,11 @@ handler
       });
       return res.json(follow);
     } else { //Yes, I did put a delete in a put... but I can't put a body on a delete
-      await prisma.follow.delete({
-        where: {
-          followIdentifier: {
-            followerId: BigInt(typedBody.userId),
-            accountId: BigInt(typedBody.accountId),
-          },
-        },
+      // Unfollow always acts on the caller's own follow; body.userId is ignored.
+      const meId = await getCallerId(authId);
+      if (meId === null) return res.status(404).end('user not found');
+      await prisma.follow.deleteMany({
+        where: { followerId: meId, accountId: BigInt(typedBody.accountId) },
       });
       return res.end('deleted');
     }
