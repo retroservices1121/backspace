@@ -10,7 +10,7 @@ import { Avatar } from '@/components/avatar';
 import { CloseIcon, ImageIcon } from '@/components/icons';
 import { LoadingState } from '@/components/screen-state';
 import { canReadPost } from '@/features/posts/feed-core';
-import { colors } from '@/constants/theme';
+import { chrome, colors } from '@/constants/theme';
 import { updatePostInCaches } from '@/features/posts/post-cache';
 import { canSubmitPost, type ChannelTarget, POST_COUNTER_THRESHOLD, POST_MAX_LENGTH, postableTargets } from '@/features/posts/post-targets-core';
 import { postTextDraft, postTextEdit } from '@/features/posts/rich-text-core';
@@ -180,7 +180,7 @@ function ComposerForm({ editing }: { editing: Post | null }) {
           {asset ? <View style={[styles.preview, { aspectRatio: asset.width && asset.height ? Math.min(1.9, Math.max(0.6, asset.width / asset.height)) : 4 / 3 }]}>
             <Image accessibilityIgnoresInvertColors source={{ uri: asset.uri }} contentFit="cover" style={StyleSheet.absoluteFill} />
             <Pressable accessibilityRole="button" accessibilityLabel="Remove image" disabled={submit.isPending} onPress={() => setAsset(null)} style={styles.remove}>
-              <CloseIcon color={colors.ink} width={16} height={16} />
+              <CloseIcon color={chrome.onScrim} width={16} height={16} />
             </Pressable>
           </View> : null}
           {pickError ? <Text accessibilityRole="alert" style={styles.error}>{pickError}</Text> : null}
@@ -249,7 +249,7 @@ const styles = StyleSheet.create({
   audienceText: { color: colors.brand2, fontSize: 12.5, fontWeight: '700' },
   input: { color: colors.ink, fontSize: 18, lineHeight: 24, minHeight: 120, marginTop: 10, textAlignVertical: 'top' },
   preview: { marginTop: 12, width: '100%', borderRadius: 14, overflow: 'hidden', borderWidth: 1, borderColor: colors.line },
-  remove: { position: 'absolute', top: 8, right: 8, width: 32, height: 32, borderRadius: 16, backgroundColor: 'rgba(8,7,13,0.8)', borderWidth: 1, borderColor: colors.line, alignItems: 'center', justifyContent: 'center' },
+  remove: { position: 'absolute', top: 8, right: 8, width: 32, height: 32, borderRadius: 16, backgroundColor: chrome.scrim, borderWidth: 1, borderColor: colors.line, alignItems: 'center', justifyContent: 'center' },
   error: { color: colors.pink2, fontSize: 13, marginTop: 10 },
   toolbar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 12, paddingTop: 8, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.line },
   tool: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },

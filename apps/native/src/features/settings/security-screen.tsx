@@ -39,7 +39,7 @@ export function SecuritySettingsScreen() {
         onPress={() => { void openMail(accountDeletionMailto(accountId), SUPPORT_EMAIL); }}
       />
       {accountId ? <SettingsRow
-        label={copy.copied === 'account-id' ? 'Account id copied' : 'Copy account id'}
+        label={copy.copied === 'account-id' ? 'Account id copied' : copy.failed === 'account-id' ? 'Could not copy account id' : 'Copy account id'}
         detail={accountId}
         icon={(c) => <CopyIcon color={c} />}
         accessibilityHint="Copies your account id to paste into the email"

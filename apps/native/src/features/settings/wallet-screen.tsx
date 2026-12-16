@@ -28,7 +28,7 @@ export function WalletSettingsScreen() {
           ? <View style={styles.state}><EmptyState title="Could not load wallets" message={wallets.error instanceof Error ? wallets.error.message : 'Something went wrong.'} onRetry={() => { void wallets.refetch(); }} /></View>
           : wallets.rows.length === 0
             ? <View style={styles.state}><EmptyState title="No wallets yet" message={FEATURE_MARKETS ? 'Your embedded trading wallet is created the first time you open the trading wallet.' : 'Wallets you create or link on Backspace will show up here.'} /></View>
-            : wallets.rows.map((wallet, index) => <WalletRow key={wallet.key} wallet={wallet} first={index === 0} copied={copy.copied === wallet.key} onCopy={() => { void copy.copy(wallet.key, wallet.address, 'Address copied'); }} />)}
+            : wallets.rows.map((wallet, index) => <WalletRow key={wallet.key} wallet={wallet} first={index === 0} copied={copy.copied === wallet.key} failed={copy.failed === wallet.key} onCopy={() => { void copy.copy(wallet.key, wallet.address, 'Address copied'); }} />)}
     </SettingsSection>
 
     {FEATURE_MARKETS ? <>
@@ -41,13 +41,13 @@ export function WalletSettingsScreen() {
   </SettingsScreenFrame>;
 }
 
-function WalletRow({ wallet, first, copied, onCopy }: { wallet: DisplayWallet; first: boolean; copied: boolean; onCopy: () => void }) {
+function WalletRow({ wallet, first, copied, failed, onCopy }: { wallet: DisplayWallet; first: boolean; copied: boolean; failed: boolean; onCopy: () => void }) {
   const tags = [chainLabel(wallet.chain), wallet.embedded ? 'Embedded' : 'Linked', wallet.primary ? 'Primary' : null].filter(Boolean).join(' · ');
   return <SettingsRow
     first={first}
-    label={copied ? 'Copied' : shortAddress(wallet.address)}
+    label={copied ? 'Copied' : failed ? 'Could not copy' : shortAddress(wallet.address)}
     detail={tags}
-    icon={(c) => <CopyIcon color={copied ? colors.green2 : c} />}
+    icon={(c) => <CopyIcon color={copied ? colors.green2 : failed ? colors.pink2 : c} />}
     accessibilityHint={`Copies the full address ${wallet.address}`}
     onPress={onCopy}
   />;

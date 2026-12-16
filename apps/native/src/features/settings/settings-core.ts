@@ -47,7 +47,7 @@ export type DisplayWallet = { key: string; chain: string; address: string; embed
 type WalletLike = { uuid: string; chain: string; address: string; custodial?: boolean; isPrimary?: boolean };
 
 /**
- * Wallet rows for display: primary trading address first (case-insensitive match with
+ * Wallet rows for display: primary trading address first (EVM-case-insensitive match with
  * /users/me/primary-wallet, falling back to the row's isPrimary flag), then embedded, then the rest,
  * with duplicate chain+address rows removed.
  *
@@ -55,19 +55,29 @@ type WalletLike = { uuid: string; chain: string; address: string; custodial?: bo
  * CDP embedded EVM wallet, stored in GateAccount rather than Wallet. It is added as an embedded EVM row
  * unless a stored wallet already has that address (then that row is marked embedded instead).
  */
+/**
+ * Comparison key for an address: EVM hex addresses (0x + 40 hex) are case-insensitive (EIP-55 checksum
+ * casing), so they are lowercased; anything else (Solana base58, etc.) is case-sensitive and kept as-is.
+ */
+export function addressKey(address: string): string {
+  const trimmed = address.trim();
+  return /^0x[0-9a-fA-F]{40}$/.test(trimmed) ? trimmed.toLowerCase() : trimmed;
+}
+
 export function displayWallets(wallets: readonly WalletLike[], primaryAddress: string | null | undefined, tradingAddress?: string | null): DisplayWallet[] {
-  const primary = primaryAddress?.trim().toLowerCase() || null;
+  const primary = primaryAddress?.trim() ? addressKey(primaryAddress) : null;
   const trading = tradingAddress?.trim() || null;
+  const tradingKey = trading ? addressKey(trading) : null;
   const seen = new Set<string>();
   const rows: DisplayWallet[] = [];
-  const isPrimary = (address: string, flag: boolean) => (primary ? address.toLowerCase() === primary : flag);
+  const isPrimary = (address: string, flag: boolean) => (primary ? addressKey(address) === primary : flag);
   for (const wallet of wallets) {
     const address = wallet.address.trim();
     if (!address) continue;
-    const dedupe = `${wallet.chain.toLowerCase()}:${address.toLowerCase()}`;
+    const dedupe = `${wallet.chain.toLowerCase()}:${addressKey(address)}`;
     if (seen.has(dedupe)) continue;
     seen.add(dedupe);
-    const isTrading = Boolean(trading && address.toLowerCase() === trading.toLowerCase());
+    const isTrading = Boolean(tradingKey && addressKey(address) === tradingKey);
     rows.push({
       key: wallet.uuid,
       chain: wallet.chain,
@@ -76,8 +86,8 @@ export function displayWallets(wallets: readonly WalletLike[], primaryAddress: s
       primary: isPrimary(address, Boolean(wallet.isPrimary)),
     });
   }
-  if (trading && !rows.some((row) => row.address.toLowerCase() === trading.toLowerCase())) {
-    rows.push({ key: `trading:${trading.toLowerCase()}`, chain: 'evm', address: trading, embedded: true, primary: isPrimary(trading, false) });
+  if (trading && tradingKey && !rows.some((row) => addressKey(row.address) === tradingKey)) {
+    rows.push({ key: `trading:${tradingKey}`, chain: 'evm', address: trading, embedded: true, primary: isPrimary(trading, false) });
   }
   const rank = (row: DisplayWallet) => (row.primary ? 0 : row.embedded ? 1 : 2);
   return rows.map((row, index) => ({ row, index })).sort((a, b) => rank(a.row) - rank(b.row) || a.index - b.index).map(({ row }) => row);

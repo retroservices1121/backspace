@@ -40,3 +40,17 @@ export const lightColors: Palette = {
 export function paletteFor(mode: AppearanceMode): Palette {
   return mode === 'light' ? lightColors : darkColors;
 }
+
+/**
+ * Translucent navigation chrome (tab bar, back header) tinted from each palette's canvas, plus the
+ * media scrim (play / remove / camera badges over images) and the icon colour drawn on it. The scrim
+ * stays dark in both modes because it sits on photos, so its icon is always white.
+ */
+export type Chrome = { bar: string; header: string; scrim: string; onScrim: string };
+
+const darkChrome: Chrome = { bar: 'rgba(8,7,13,0.98)', header: 'rgba(8,7,13,0.96)', scrim: 'rgba(8,7,13,0.6)', onScrim: '#FFFFFF' };
+const lightChrome: Chrome = { bar: 'rgba(250,250,250,0.98)', header: 'rgba(246,246,246,0.96)', scrim: 'rgba(8,7,13,0.6)', onScrim: '#FFFFFF' };
+
+export function chromeFor(mode: AppearanceMode): Chrome {
+  return mode === 'light' ? lightChrome : darkChrome;
+}

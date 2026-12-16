@@ -69,7 +69,7 @@ function CountLink({ value, label, href }: { value: number; label: string; href:
 /** Brand gradient + watermark, like web's banner fallback. */
 function BannerFallback() {
   return <>
-    <LinearGradient colors={['rgba(88,34,251,0.55)', '#0C0A16', 'rgba(255,136,0,0.3)']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={StyleSheet.absoluteFill} />
+    <LinearGradient colors={['rgba(88,34,251,0.55)', colors.canvasRaised, 'rgba(255,136,0,0.3)']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={StyleSheet.absoluteFill} />
     <View style={styles.watermark} importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>
       <LogoMark size={28} />
       <Text style={styles.watermarkText}>backspace</Text>

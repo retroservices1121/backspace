@@ -2,7 +2,7 @@ import { router } from 'expo-router';
 import type { ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { ArrowLeftIcon } from '@/components/icons';
-import { colors } from '@/constants/theme';
+import { chrome, colors } from '@/constants/theme';
 
 /** Sticky "← Title" header for detail routes (web `/post/[uuid]`, `/bookmarks`). */
 export function BackHeader({ title, right }: { title: string; right?: ReactNode }) {
@@ -20,7 +20,7 @@ export function BackHeader({ title, right }: { title: string; right?: ReactNode 
 }
 
 const styles = StyleSheet.create({
-  root: { height: 54, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.line, backgroundColor: 'rgba(8,7,13,0.96)' },
+  root: { height: 54, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.line, backgroundColor: chrome.header },
   back: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
   title: { flex: 1, color: colors.ink, fontSize: 18, fontWeight: '700' },
   right: { marginLeft: 'auto' },

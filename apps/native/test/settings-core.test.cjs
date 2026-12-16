@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 
 const {
-  PRIVACY_URL, SUPPORT_EMAIL, TERMS_URL, accountDeletionMailto, chainLabel, displayWallets, shortAddress, versionLabel,
+  addressKey, PRIVACY_URL, SUPPORT_EMAIL, TERMS_URL, accountDeletionMailto, chainLabel, displayWallets, shortAddress, versionLabel,
 } = require('../dist/test-build/features/settings/settings-core.js');
 
 test('legal links and support address match the web constants', () => {
@@ -35,12 +35,12 @@ test('chainLabel', () => {
 
 test('displayWallets orders primary, then embedded, then others and removes duplicates', () => {
   const rows = displayWallets([
-    { uuid: 'a', chain: 'evm', address: '0xAAA', custodial: false },
-    { uuid: 'b', chain: 'evm', address: '0xBBB', custodial: true },
-    { uuid: 'c', chain: 'evm', address: '0xccc', custodial: false },
-    { uuid: 'd', chain: 'EVM', address: '0xaaa', custodial: false },
+    { uuid: 'a', chain: 'evm', address: '0xAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', custodial: false },
+    { uuid: 'b', chain: 'evm', address: '0xBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB', custodial: true },
+    { uuid: 'c', chain: 'evm', address: '0xcccccccccccccccccccccccccccccccccccccccc', custodial: false },
+    { uuid: 'd', chain: 'EVM', address: '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', custodial: false },
     { uuid: 'e', chain: 'evm', address: '   ' },
-  ], '0xCCC');
+  ], '0xCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC');
   assert.deepEqual(rows.map((r) => r.key), ['c', 'b', 'a']);
   assert.equal(rows[0].primary, true);
   assert.equal(rows[1].embedded, true);
@@ -80,8 +80,22 @@ test('displayWallets deduplicates the trading wallet against stored wallets (cas
 });
 
 test('displayWallets marks the added trading wallet primary when it matches the primary address', () => {
-  const rows = displayWallets([{ uuid: 'w2', chain: 'solana', address: 'Sol111' }], '0xdef', '0xDEF');
-  assert.equal(rows[0].address, '0xDEF');
+  const rows = displayWallets([{ uuid: 'w2', chain: 'solana', address: 'Sol111' }], '0xdddddddddddddddddddddddddddddddddddddddf', '0xDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDF');
+  assert.equal(rows[0].address, '0xDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDF');
   assert.equal(rows[0].primary, true);
   assert.equal(rows[1].key, 'w2');
+});
+
+test('addressKey lowercases only EVM hex addresses', () => {
+  assert.equal(addressKey(' 0xAbC0000000000000000000000000000000000001 '), '0xabc0000000000000000000000000000000000001');
+  assert.equal(addressKey('So1AnaBase58Addr'), 'So1AnaBase58Addr');
+  assert.equal(addressKey('0xABC'), '0xABC');
+});
+
+test('displayWallets keeps case-distinct non-EVM addresses as separate rows', () => {
+  const rows = displayWallets([
+    { uuid: 's1', chain: 'solana', address: 'AbcDef111' },
+    { uuid: 's2', chain: 'solana', address: 'abcdef111' },
+  ], null);
+  assert.deepEqual(rows.map((r) => r.key), ['s1', 's2']);
 });

@@ -4,7 +4,7 @@ import { router } from 'expo-router';
 import { openBrowserAsync } from 'expo-web-browser';
 import { memo, type ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { colors } from '@/constants/theme';
+import { chrome, colors } from '@/constants/theme';
 import { BookmarkIcon, HeartIcon, PlayIcon, ReplyIcon, RepostIcon, VerifiedBadge } from './icons';
 import { profileMediaUrl } from './media';
 import { MentionText } from './mention-text';
@@ -65,7 +65,7 @@ function MediaTile({ media, single }: { media: ProfileMedia; single: boolean }) 
   }
   // No in-app video player yet: show a video tile that plays in the system viewer.
   return <Pressable accessibilityRole="button" accessibilityLabel="Play video" onPress={() => void openBrowserAsync(uri)} style={[tileStyle, styles.video]}>
-    <View style={styles.play}><PlayIcon color={colors.ink} size={24} /></View>
+    <View style={styles.play}><PlayIcon color={chrome.onScrim} size={24} /></View>
   </Pressable>;
 }
 
@@ -192,7 +192,7 @@ const styles = StyleSheet.create({
   imageSingle: { width: '100%', aspectRatio: 16 / 10 },
   imageTile: { width: '49%', aspectRatio: 1 },
   video: { alignItems: 'center', justifyContent: 'center' },
-  play: { width: 52, height: 52, borderRadius: 26, backgroundColor: 'rgba(8,7,13,0.6)', alignItems: 'center', justifyContent: 'center' },
+  play: { width: 52, height: 52, borderRadius: 26, backgroundColor: chrome.scrim, alignItems: 'center', justifyContent: 'center' },
   counts: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 2, paddingRight: 8 },
   count: { flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 44, minHeight: 32, borderRadius: 16 },
   actionPressed: { opacity: 0.6 },
