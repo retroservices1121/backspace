@@ -34,6 +34,11 @@ function RootStack() {
     </Stack.Protected>
     <Stack.Protected guard={status === 'ready'}>
       <Stack.Screen name="(tabs)" options={{ animation: 'fade', gestureEnabled: false }} />
+      <Stack.Screen name="post/[uuid]" />
+      <Stack.Screen name="compose" options={{ presentation: 'modal', animation: 'slide_from_bottom' }} />
+      <Stack.Screen name="bookmarks" />
+      <Stack.Screen name="settings" />
+      <Stack.Screen name="u/[username]" />
       <Stack.Screen name="market/[id]" />
       <Stack.Screen name="market/funding" />
       <Stack.Screen name="communities/create" options={{ presentation: 'modal', animation: 'slide_from_bottom' }} />

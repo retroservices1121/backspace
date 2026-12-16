@@ -121,7 +121,7 @@ export default function usePost(post: Post, fetchURLs: boolean = false) {
   };
 
   const findLike = async () => {
-    return axios.get(`like?postId=${post.id}&userId=${user?.id}`);
+    return axios.get(`like?postId=${post.id}`);
   };
 
   /** Adds post query to URI */
@@ -197,12 +197,7 @@ export default function usePost(post: Post, fetchURLs: boolean = false) {
 
   const setLike = (value: boolean = !isLiked) => {
     setIsLiked(value); //Assume positive
-    const likeBody : LikeBody = {
-      postId: post.id,
-      authorId: post.authorId,
-      like: value,
-      userId: user.id,
-    };
+    const likeBody: LikeBody = { postId: post.id, like: value };
 
     axios.put('like', likeBody);
   };
