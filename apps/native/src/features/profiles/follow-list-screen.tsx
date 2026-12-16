@@ -6,7 +6,7 @@ import { EmptyState, LoadingState } from '@/components/screen-state';
 import { colors } from '@/constants/theme';
 import { useMe } from '@/hooks/use-me';
 import { FollowButton } from './follow-button';
-import { errorMessage, sameUsername } from './profile-core';
+import { errorMessage, isSelfProfile } from './profile-core';
 import { ProfileTopBar } from './profile-top-bar';
 import { UserRow } from './user-row';
 import { useFollowList } from './use-profiles';
@@ -20,7 +20,7 @@ export function FollowListScreen({ username, list }: { username: string; list: '
   const me = useMe();
   const query = useFollowList(username, list);
   const [refreshing, setRefreshing] = useState(false);
-  const viewer = me.data?.username;
+  const viewer = me.data;
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -29,7 +29,7 @@ export function FollowListScreen({ username, list }: { username: string; list: '
 
   const renderItem = useCallback<ListRenderItem<PublicUser>>(({ item }) => <UserRow
     user={item}
-    trailing={sameUsername(item.username, viewer) ? undefined : <FollowButton accountId={item.id} username={item.username} compact />}
+    trailing={isSelfProfile(item, viewer) ? undefined : <FollowButton accountId={item.id} username={item.username} compact />}
   />, [viewer]);
 
   const title = list === 'followers' ? 'Followers' : 'Following';

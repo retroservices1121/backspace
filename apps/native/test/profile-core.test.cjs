@@ -12,12 +12,15 @@ const {
   followListHref,
   followingIdsOf,
   isProfileTab,
+  isSelfProfile,
   isVideoPath,
   joinedLabel,
   mediaUrl,
   normalizeSearchQuery,
   profileChanges,
   profileHref,
+  richPlainText,
+  richTextSegments,
   sameUsername,
   shortAge,
   shortCount,
@@ -170,4 +173,40 @@ test('errorMessage falls back for non-errors', () => {
   assert.equal(errorMessage(new Error('boom')), 'boom');
   assert.equal(errorMessage('x'), 'Something went wrong.');
   assert.equal(errorMessage(new Error(''), 'Try again.'), 'Try again.');
+});
+
+test('rich text: Slate JSON becomes readable lines with tappable mentions', () => {
+  const doc = JSON.stringify([
+    { type: 'paragraph', children: [{ text: 'Hello ' }, { type: 'mention', user: 'alice', children: [{ text: '@alice' }] }, { text: '!', bold: true }] },
+    { type: 'paragraph', children: [{ text: 'See ' }, { type: 'link', url: 'https://x.y', children: [{ text: 'this' }] }] },
+    { type: 'image', url: 'https://x.y/a.png', children: [{ text: '' }] },
+    { type: 'paragraph', children: [{ text: '' }] },
+  ]);
+  assert.deepEqual(richTextSegments(doc), [
+    { kind: 'text', text: 'Hello ' },
+    { kind: 'mention', text: '@alice', username: 'alice' },
+    { kind: 'text', text: '!\nSee this' },
+  ]);
+  assert.equal(richPlainText(doc), 'Hello @alice!\nSee this');
+});
+
+test('rich text: invalid mention users fall back to their text', () => {
+  const doc = JSON.stringify([{ type: 'paragraph', children: [{ type: 'mention', user: 'bad name', children: [{ text: '@bad name' }] }] }]);
+  assert.deepEqual(richTextSegments(doc), [{ kind: 'text', text: '@bad name' }]);
+});
+
+test('rich text: plain and non-Slate JSON text keep the plain-text path', () => {
+  assert.deepEqual(richTextSegments('hi @bob'), [{ kind: 'text', text: 'hi ' }, { kind: 'mention', text: '@bob', username: 'bob' }]);
+  assert.equal(richPlainText('[1, 2, 3]'), '[1, 2, 3]');
+  assert.equal(richPlainText('[not json'), '[not json');
+  assert.equal(richPlainText('{"type":"paragraph"}'), '{"type":"paragraph"}');
+});
+
+test('isSelfProfile compares ids, not usernames', () => {
+  assert.equal(isSelfProfile({ id: '1', uuid: 'u1' }, { uuid: 'u1', id: '1' }), true);
+  assert.equal(isSelfProfile({ id: '2', uuid: 'u2' }, { uuid: 'u1', id: '2' }), false);
+  assert.equal(isSelfProfile({ id: '7' }, { uuid: 'u1', id: 7 }), true);
+  assert.equal(isSelfProfile({ id: '7' }, { uuid: 'u1' }), false);
+  assert.equal(isSelfProfile(undefined, { uuid: 'u1' }), false);
+  assert.equal(isSelfProfile({ id: '1' }, null), false);
 });

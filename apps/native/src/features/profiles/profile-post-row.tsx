@@ -10,7 +10,7 @@ import { profileMediaUrl } from './media';
 import { MentionText } from './mention-text';
 import { engagementCount } from './post-engagement-core';
 import { ProfileAvatar } from './profile-avatar';
-import { isVideoPath, profileHref, shortAge, shortCount } from './profile-core';
+import { isVideoPath, profileHref, richPlainText, shortAge, shortCount } from './profile-core';
 import { useEngagementToggle } from './use-post-engagement';
 
 /** Opens a post's thread; `reply` focuses the reply box. */
@@ -140,6 +140,7 @@ export const ProfileReplyRow = memo(function ProfileReplyRow({ reply, showParent
   const parentAuthor = parent?.author?.username;
   const liked = reply.likes.length > 0;
   const likes = reply._count?.likes ?? 0;
+  const parentText = parent?.text ? richPlainText(parent.text) : '';
   return <Pressable
     accessibilityHint={parent ? 'Opens the post this replies to' : undefined}
     disabled={!parent}
@@ -149,7 +150,7 @@ export const ProfileReplyRow = memo(function ProfileReplyRow({ reply, showParent
     {reply.author ? <AuthorLine author={reply.author} createdAt={reply.createdAt} /> : null}
     {parentAuthor ? <Text style={styles.replyingTo}>Replying to <Text style={styles.link} accessibilityRole="link" onPress={() => router.push(profileHref(parentAuthor))}>@{parentAuthor}</Text></Text> : null}
     {reply.text ? <MentionText text={reply.text} style={styles.text} numberOfLines={showParent ? 12 : undefined} /> : null}
-    {parent?.text ? <View style={styles.quote}><Text style={styles.quoteText} numberOfLines={3}>{parent.text}</Text></View> : null}
+    {parentText ? <View style={styles.quote}><Text style={styles.quoteText} numberOfLines={3}>{parentText}</Text></View> : null}
     <View style={styles.counts} accessible accessibilityLabel={`${likes} ${likes === 1 ? 'like' : 'likes'}`}>
       <View style={styles.count}>
         <HeartIcon color={liked ? colors.pink : colors.ink3} filled={liked} width={17} height={17} />

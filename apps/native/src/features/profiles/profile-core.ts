@@ -111,6 +111,107 @@ export function splitMentions(text: string): TextSegment[] {
   return segments;
 }
 
+/** Slate block elements web renders as their own line (`components/Rich/CustomElements.tsx`). */
+const RICH_BLOCKS = new Set(['paragraph', 'heading-one', 'heading-two', 'block-quote', 'bulleted-list', 'list-item', 'check-list-item', 'code', 'title', 'table-cell']);
+/** Void Slate elements (embedded media): no readable text. */
+const RICH_VOIDS = new Set(['image', 'video', 'editable-void']);
+const MAX_RICH_DEPTH = 32;
+
+type RichNode = { text?: unknown; type?: unknown; user?: unknown; children?: unknown };
+
+function isRichNode(value: unknown): value is RichNode {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** True when `value` looks like a serialized Slate document: an array of element nodes with children. */
+function isRichDocument(value: unknown): value is RichNode[] {
+  return Array.isArray(value) && value.length > 0 && value.every((node) => isRichNode(node) && Array.isArray(node.children));
+}
+
+/** Mention `user` → a username, or null when it is not a usable handle. */
+function mentionUsername(user: unknown): string | null {
+  if (typeof user !== 'string') return null;
+  const username = user.trim().replace(/^@+/, '');
+  return /^[A-Za-z0-9_]{1,50}$/.test(username) ? username : null;
+}
+
+function leafText(node: RichNode): string {
+  if (typeof node.text === 'string') return node.text;
+  if (!Array.isArray(node.children)) return '';
+  return node.children.map((child) => (isRichNode(child) ? leafText(child) : '')).join('');
+}
+
+function pushText(segments: TextSegment[], text: string) {
+  if (!text) return;
+  const last = segments[segments.length - 1];
+  if (last?.kind === 'text') segments[segments.length - 1] = { kind: 'text', text: last.text + text };
+  else segments.push({ kind: 'text', text });
+}
+
+function walkRich(nodes: unknown[], segments: TextSegment[], depth: number) {
+  if (depth > MAX_RICH_DEPTH) return;
+  for (const node of nodes) {
+    if (!isRichNode(node)) continue;
+    const type = typeof node.type === 'string' ? node.type : null;
+    if (type === 'mention') {
+      const username = mentionUsername(node.user);
+      if (username) segments.push({ kind: 'mention', text: `@${username}`, username });
+      else pushText(segments, leafText(node));
+      continue;
+    }
+    if (type && RICH_VOIDS.has(type)) continue;
+    if (type && RICH_BLOCKS.has(type)) {
+      const last = segments[segments.length - 1];
+      if (last && !(last.kind === 'text' && last.text.endsWith('\n'))) pushText(segments, '\n');
+    }
+    if (typeof node.text === 'string') pushText(segments, node.text);
+    else if (Array.isArray(node.children)) walkRich(node.children, segments, depth + 1);
+  }
+}
+
+/**
+ * Post text → plain runs and tappable mentions. Web stores posts either as plain text or as serialized
+ * Slate JSON (`components/Rich/RichRender.tsx` tries `JSON.parse` first); mention elements carry the
+ * username in `user`. Anything that is not a Slate document falls back to `splitMentions` on the raw text.
+ */
+export function richTextSegments(text: string): TextSegment[] {
+  const trimmed = text.trim();
+  if (trimmed.startsWith('[')) {
+    let parsed: unknown = null;
+    try { parsed = JSON.parse(trimmed); } catch { parsed = null; }
+    if (isRichDocument(parsed)) {
+      const segments: TextSegment[] = [];
+      walkRich(parsed, segments, 0);
+      // Drop blank lines left by empty paragraphs at either end.
+      const first = segments[0];
+      if (first?.kind === 'text') segments[0] = { kind: 'text', text: first.text.replace(/^\s+/, '') };
+      const lastIndex = segments.length - 1;
+      const last = segments[lastIndex];
+      if (last?.kind === 'text') segments[lastIndex] = { kind: 'text', text: last.text.replace(/\s+$/, '') };
+      return segments.filter((segment) => segment.text.length > 0);
+    }
+  }
+  return splitMentions(text);
+}
+
+/** Readable plain text of a post (rich or plain), for previews such as a quoted parent post. */
+export function richPlainText(text: string): string {
+  return richTextSegments(text).map((segment) => segment.text).join('');
+}
+
+/**
+ * True when the fetched profile is the signed-in account. Usernames are looked up exactly, so two accounts
+ * may differ only by case: compare stable ids (uuid, else numeric id), never usernames.
+ */
+export function isSelfProfile(profile: { id?: unknown; uuid?: unknown } | null | undefined, self: unknown): boolean {
+  if (!profile || !self || typeof self !== 'object') return false;
+  const me = self as { id?: unknown; uuid?: unknown };
+  const present = (value: unknown) => (typeof value === 'string' && value.length > 0) || typeof value === 'number';
+  if (present(profile.uuid) && present(me.uuid)) return String(profile.uuid) === String(me.uuid);
+  if (present(profile.id) && present(me.id)) return String(profile.id) === String(me.id);
+  return false;
+}
+
 /** Search box text → query sent to the server, or '' when there is nothing worth searching. */
 export function normalizeSearchQuery(text: string): string {
   return text.trim().replace(/^@+/, '').slice(0, 50);

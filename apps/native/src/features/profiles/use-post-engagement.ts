@@ -78,12 +78,17 @@ export function useThreadReplies(postId: string | undefined) {
   });
 }
 
-/** Posts a reply, appends it to the thread and bumps the post's reply count everywhere it is cached. */
+/**
+ * Posts a reply, appends it to the thread and bumps the post's reply count everywhere it is cached. A reply
+ * that lands after a sign-out or account switch is not written into the (cleared) cache of the next account.
+ */
 export function useCreateReply(postId: string) {
   const queryClient = useQueryClient();
-  return useMutation<ProfileReply, Error, string>({
+  return useMutation<ProfileReply, Error, string, { owner: string | null }>({
     mutationFn: (text) => createPostReply(apiClient, { postId, text }),
-    onSuccess: (reply) => {
+    onMutate: () => ({ owner: selfUuidOf(queryClient.getQueryData(queryKeys.me)) }),
+    onSuccess: (reply, _text, context) => {
+      if (!context || !canRollBack(context.owner, queryClient.getQueryData(queryKeys.me))) return;
       queryClient.setQueryData<ProfileReply[]>(profileKeys.threadReplies(postId), (old) => (old ? [...old, reply] : [reply]));
       patchPost(queryClient, postId, (cached) => withReplyDelta(cached, 1));
       void queryClient.invalidateQueries({ queryKey: profileKeys.replyTabs, refetchType: 'none' });

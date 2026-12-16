@@ -3,9 +3,10 @@ import { type QueryClient, useQueryClient } from '@tanstack/react-query';
 import { Image } from 'expo-image';
 import { type ImagePickerAsset, launchImageLibraryAsync } from 'expo-image-picker';
 import { router } from 'expo-router';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { currentSession } from '@/auth/token-store';
 import { LoadingState } from '@/components/screen-state';
 import { colors } from '@/constants/theme';
 import { useMe } from '@/hooks/use-me';
@@ -15,7 +16,7 @@ import { isAssetTooLarge, toAvatarUpload } from '@/lib/media/avatar-upload';
 import { CameraIcon } from './icons';
 import { profileMediaUrl } from './media';
 import { ProfileAvatar } from './profile-avatar';
-import { MAX_BIO_LENGTH, MAX_NAME_LENGTH, type ProfileDraft, profileChanges, validateProfileDraft } from './profile-core';
+import { MAX_BIO_LENGTH, MAX_NAME_LENGTH, type ProfileDraft, profileChanges, selfUuidOf, validateProfileDraft } from './profile-core';
 import { ProfileTopBar } from './profile-top-bar';
 import { profileKeys } from './query-keys';
 import { useProfile } from './use-profiles';
@@ -64,6 +65,8 @@ function EditProfileForm({ initial, uuid, username, avatarMedia, bannerMedia }: 
   const [banner, setBanner] = useState<ImagePickerAsset | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
 
   const errors = validateProfileDraft(draft);
   const changes = profileChanges(initial, draft);
@@ -85,27 +88,43 @@ function EditProfileForm({ initial, uuid, username, avatarMedia, bannerMedia }: 
 
   async function save() {
     if (!canSave) return;
+    // Every request sends whatever token is current, so a save that outlives a sign-out / account switch
+    // must stop before its next write instead of applying this account's edits to the new one.
+    const principal = currentSession()?.principal.id ?? null;
+    const abandoned = () => principal === null || currentSession()?.principal.id !== principal || selfUuidOf(queryClient.getQueryData(queryKeys.me)) !== uuid;
     setSaving(true); setError(null);
     let photosChanged = false;
     try {
-      if (avatar) { await uploadProfileMedia(apiClient, 'AVATAR', uuid, toAvatarUpload(avatar)); photosChanged = true; setAvatar(null); }
+      if (avatar) {
+        if (abandoned()) return;
+        await uploadProfileMedia(apiClient, 'AVATAR', uuid, toAvatarUpload(avatar));
+        photosChanged = true; setAvatar(null);
+      }
       if (banner) {
+        if (abandoned()) return;
         const upload = toAvatarUpload(banner);
         await uploadProfileMedia(apiClient, 'BANNER', uuid, { ...upload, fileName: `banner.${upload.fileExtension}` });
         photosChanged = true; setBanner(null);
       }
-      if (Object.keys(changes).length > 0) await updateProfile(apiClient, changes);
+      if (Object.keys(changes).length > 0) {
+        if (abandoned()) return;
+        await updateProfile(apiClient, changes);
+      }
+      if (abandoned()) return;
       if (photosChanged) {
         // Re-uploads keep the same storage path (avatars/user/<uuid>.<ext>), so drop cached copies.
         await Promise.all([Image.clearMemoryCache(), Image.clearDiskCache()]).catch(() => undefined);
       }
       await invalidateOwnIdentity(queryClient);
+      // Left the screen (or the account) while saving: do not navigate from somewhere else.
+      if (!mounted.current || abandoned()) return;
       if (router.canGoBack()) router.back(); else router.replace('/(tabs)/profile');
     } catch (cause) {
+      if (abandoned()) return;
       setError(cause instanceof Error ? cause.message : 'Your profile could not be saved. Try again.');
       if (photosChanged) void invalidateOwnIdentity(queryClient);
     } finally {
-      setSaving(false);
+      if (mounted.current) setSaving(false);
     }
   }
 
