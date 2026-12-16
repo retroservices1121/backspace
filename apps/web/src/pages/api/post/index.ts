@@ -9,7 +9,7 @@ import { ownsPostPath } from '@src/lib/postMedia';
 import { canViewPost, getCallerId, getChannelAccess, parseBigIntId } from '@src/api2/access';
 import prisma from '@src/api2/prisma';
 import { Mention, MentionSource, NotificationType, Prisma } from '@prisma/client';
-import { hasPermission } from '@src/lib/role';
+import { ChannelTypeProperties } from '@src/types/channel';
 import { findMentions } from '@src/lib/mention';
 import { findTokenSymbols } from '@src/lib/tokenMention';
 import { ensureGatePostReference } from '@src/lib/markets/gatePostReference';
@@ -70,7 +70,7 @@ handler
       if (meId === null) return res.status(403).end('forbidden');
       const access = await getChannelAccess({ id: channelId }, meId);
       if (!access) return res.status(404).end('channel not found');
-      if (!access.canWrite) return res.status(403).end('forbidden');
+      if (!access.canWrite || !ChannelTypeProperties[access.channel.type].allowPosts) return res.status(403).end('forbidden');
       const active = await prisma.community.count({
         where: { id: access.channel.communityId, archivedAt: null },
       });
@@ -273,12 +273,14 @@ handler
     // Check the stored channel, since permissions can change after publication.
     if (existing.message) {
       const access = await getChannelAccess({ id: existing.message.channelId }, meId);
-      if (!access?.canWrite) return res.status(403).end('forbidden');
+      if (!access?.canWrite || !ChannelTypeProperties[access.channel.type].allowPosts) return res.status(403).end('forbidden');
     }
 
     const update : Prisma.PostUpdateInput & { gateMarketId?: string | null } = {
       text: typedBody.text,
       enableComments: typedBody.commentsEnabled,
+      edited: true,
+      message: existing.message ? { update: { text: typedBody.text } } : undefined,
       gateMarketId: typedBody.marketId || null,
     };
     const post = await prisma.post.update({
@@ -295,25 +297,27 @@ handler
       query: { id },
       authId,
     } = req;
-    const post = await prisma.post.findUnique({
-      where: {
-        id: BigInt(id as string),
-      },
-      include: {
-        author: true,
-      },
-    });
-    //@ts-ignore idk why authId is showing an error here
-    if (authId && post?.author?.authId  === authId) {
-      await prisma.post.delete({
-        where: {
-          id: BigInt(id as string),
-        },
+    const postId = parseBigIntId(id);
+    if (postId === null) return res.status(400).end('invalid id');
+    const meId = await getCallerId(authId);
+    if (meId === null) return res.status(403).end('forbidden');
+
+    const deleted = await prisma.$transaction(async tx => {
+      const post = await tx.post.findUnique({
+        where: { id: postId },
+        select: { authorId: true },
       });
-      res.end('Post Deleted');
-    } else {
-      throw new Error('Author does not match authId');
-    }
+      if (post?.authorId !== meId) return false;
+
+      const { messageId } = await tx.post.delete({
+        where: { id: postId },
+        select: { messageId: true },
+      });
+      if (messageId !== null) await tx.message.delete({ where: { id: messageId } });
+      return true;
+    });
+    if (!deleted) return res.status(404).end('post not found');
+    res.end('Post Deleted');
   });
 
 export default handler;

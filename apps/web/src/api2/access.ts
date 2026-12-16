@@ -2,7 +2,7 @@
 // message and realtime-token routes. Identity always comes from the
 // verified req.authId; never from ids the client puts in the body.
 
-import { Permissions, Prisma } from '@prisma/client';
+import { ChannelType, Permissions, Prisma } from '@prisma/client';
 
 import { hasPermission } from 'lib/role';
 import { readablePost } from 'lib/postAccess';
@@ -37,13 +37,14 @@ const channelAccessSelect = Prisma.validator<Prisma.ChannelSelect>()({
   id: true,
   uuid: true,
   communityId: true,
+  type: true,
   readPermission: true,
   writePermission: true,
   community: { select: { ownerId: true } },
 });
 
 export type ChannelAccess = {
-  channel: { id: bigint; uuid: string; communityId: bigint };
+  channel: { id: bigint; uuid: string; communityId: bigint; type: ChannelType };
   /** Caller's effective role. Non-members are EVERYONE (same as the web UI's selectRole). */
   role: Permissions;
   isMember: boolean;
@@ -79,7 +80,7 @@ export async function getChannelAccess(
 
   const canRead = !blocked && isMember && hasPermission(role, channel.readPermission);
   return {
-    channel: { id: channel.id, uuid: channel.uuid, communityId: channel.communityId },
+    channel: { id: channel.id, uuid: channel.uuid, communityId: channel.communityId, type: channel.type },
     role,
     isMember,
     canRead,

@@ -67,6 +67,7 @@ export function HomeFeedScreen() {
       </ScrollView>
     </View>
     <PostList
+      key={filter}
       posts={feed.posts}
       refreshing={refreshing}
       onRefresh={refresh}

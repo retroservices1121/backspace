@@ -153,10 +153,12 @@ test('isSafeLink only allows http(s)', () => {
 test('postableTargets keeps channels the role may write to', () => {
   const membership = (role, channels, extra = {}) => ({ role, community: { id: 'c1', name: 'Alpha', ownerId: role === 'OWNER' ? '7' : '1', channels, ...extra } });
   const channels = [
-    { id: 'a', name: 'general', writePermission: 'EVERYONE' },
-    { id: 'b', name: 'members', writePermission: 'MEMBER' },
-    { id: 'c', name: 'mods', writePermission: 'MODERATOR' },
+    { id: 'a', name: 'general', type: 'CHAT', writePermission: 'EVERYONE' },
+    { id: 'b', name: 'members', type: 'POST', writePermission: 'MEMBER' },
+    { id: 'c', name: 'mods', type: 'LIBRARY', writePermission: 'MODERATOR' },
     { id: 'd', name: 'default' },
+    { id: 'e', name: 'discussion', type: 'DISCUSSION' },
+    { id: 'f', name: 'live', type: 'LIVESTREAM' },
   ];
   assert.deepEqual(postableTargets([membership('MEMBER', channels)], '7').map((t) => t.channelId), ['a', 'b', 'd']);
   assert.deepEqual(postableTargets([membership('OWNER', channels)], '7').map((t) => t.channelId), ['a', 'b', 'c', 'd']);

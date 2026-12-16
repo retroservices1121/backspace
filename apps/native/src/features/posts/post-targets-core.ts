@@ -18,7 +18,7 @@ export interface MembershipLike {
     ownerId?: string | number | null;
     archived?: boolean | null;
     archivedAt?: string | null;
-    channels: { id: string; name: string; readPermission?: string; writePermission?: string }[];
+    channels: { id: string; name: string; type?: string; readPermission?: string; writePermission?: string }[];
   };
 }
 
@@ -54,6 +54,7 @@ export function postableTargets(memberships: readonly MembershipLike[], viewerId
     if (role === null) continue;
     if (role <= rank('BLOCKED', 'BLOCKED')) continue;
     for (const channel of community.channels) {
+      if (channel.type === 'DISCUSSION' || channel.type === 'LIVESTREAM') continue;
       if (rank(channel.readPermission, 'EVERYONE') > role) continue;
       if (rank(channel.writePermission, 'MEMBER') > role) continue;
       out.push({ communityId: community.id, communityName: community.name, channelId: channel.id, channelName: channel.name });

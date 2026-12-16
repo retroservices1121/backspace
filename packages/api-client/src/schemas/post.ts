@@ -194,6 +194,7 @@ export const membershipSchema = z
               id: idSchema,
               uuid: z.string().optional(),
               name: z.string(),
+              type: z.string().optional(),
               readPermission: z.string().optional(),
               writePermission: z.string().optional(),
             })
