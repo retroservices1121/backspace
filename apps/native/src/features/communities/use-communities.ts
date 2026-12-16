@@ -5,7 +5,7 @@ import { Alert, AppState } from 'react-native';
 import { useMe } from '@/hooks/use-me';
 import { apiClient } from '@/lib/api/client';
 import { communityKeys, queryKeys } from '@/lib/api/query-keys';
-import { type Identity, isMemberOf, mediaUrl, roleFor, rollbackMembership } from './community-core';
+import { communityRole, type Identity, isMemberOf, mediaUrl, rollbackMembership } from './community-core';
 
 /** How many trending communities the Discover section asks for (server max is 20). */
 export const TRENDING_LIMIT = 10;
@@ -153,7 +153,7 @@ export function useCommunity(uuid: string | undefined, watchAccess = false) {
   const fromTrending = uuid && !community ? trending.data?.find((item) => item.uuid === uuid) : undefined;
   const preview: CommunityPreview | undefined = community ? undefined : lookup.data ?? fromTrending;
   const isMember = community ? isMemberOf(community, me) || community.optimistic === true : false;
-  const role = community ? roleFor(community.members, me) : 'EVERYONE';
+  const role = community ? communityRole(community, me) : 'EVERYONE';
   return {
     community,
     preview,

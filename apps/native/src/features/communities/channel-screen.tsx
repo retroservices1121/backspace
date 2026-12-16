@@ -59,6 +59,12 @@ function ChannelChat({ community, channel, access, me }: { community: Community;
     ]);
   }, [access.canWrite, canManage, chat.remove]);
 
+  if (chat.denied) {
+    return <View style={[styles.list, { paddingBottom: insets.bottom }]}>
+      <EmptyState title="Room unavailable" message="You no longer have access to this room." />
+    </View>;
+  }
+
   let list;
   if (query.isLoading) list = <LoadingState label="Loading messages" />;
   else if (query.isError && !messages.length) list = <EmptyState title="Messages unavailable" message={query.error instanceof Error ? query.error.message : 'Something went wrong.'} onRetry={() => { query.refetch().catch(() => undefined); }} />;

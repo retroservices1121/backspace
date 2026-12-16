@@ -47,13 +47,29 @@ export function roleFor(members: readonly MemberLike[] | undefined, me: Identity
 
 export interface CommunityLike { uuid: string; ownerId?: string; archivedAt?: string | null; members?: readonly MemberLike[] }
 
-export function isMemberOf(community: CommunityLike, me: Identity | null | undefined): boolean {
-  return Boolean(community.members?.some((member) => isMe(member, me)));
+/**
+ * Community.ownerId is authoritative for ownership, as on the server (api2/access `getChannelAccess`): an
+ * owner may have no membership row, and a legacy OWNER membership without a matching ownerId grants
+ * nothing. Membership roles only decide when ownerId (or the caller's id) is unknown.
+ */
+export function ownsCommunity(community: CommunityLike, me: Identity | null | undefined): boolean {
+  if (me?.id && community.ownerId) return community.ownerId === me.id;
+  return roleFor(community.members, me) === 'OWNER';
 }
 
-export function ownsCommunity(community: CommunityLike, me: Identity | null | undefined): boolean {
-  if (me?.id && community.ownerId && community.ownerId === me.id) return true;
-  return roleFor(community.members, me) === 'OWNER';
+/** The caller's effective role (server `getChannelAccess`): OWNER for the owner, EVERYONE for non-members. */
+export function communityRole(community: CommunityLike, me: Identity | null | undefined): string {
+  if (ownsCommunity(community, me)) return 'OWNER';
+  const role = roleFor(community.members, me);
+  return role === 'OWNER' ? 'EVERYONE' : role;
+}
+
+/**
+ * Owner, or any membership row (they can be left). A ban is a row too; a legacy OWNER row is a row the
+ * server lets the caller leave, though it grants no access (see `communityRole`).
+ */
+export function isMemberOf(community: CommunityLike, me: Identity | null | undefined): boolean {
+  return ownsCommunity(community, me) || Boolean(community.members?.some((member) => isMe(member, me)));
 }
 
 /** The community the caller owns (one per account), used to recover from POST /community 409. */

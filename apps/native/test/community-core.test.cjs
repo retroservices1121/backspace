@@ -31,6 +31,22 @@ test('roleFor finds the caller by uuid, then id, and defaults to EVERYONE', () =
   assert.equal(core.isMemberOf({ uuid: 'c', members }, null), false);
 });
 
+test('ownerId is authoritative for ownership and role', () => {
+  const ownerOnly = { uuid: 'o', ownerId: '7', members: [] };
+  assert.equal(core.ownsCommunity(ownerOnly, me), true);
+  assert.equal(core.communityRole(ownerOnly, me), 'OWNER');
+  assert.equal(core.isMemberOf(ownerOnly, me), true);
+  const legacy = { uuid: 'l', ownerId: '1', members: [member('OWNER', 'u-me', '7')] };
+  assert.equal(core.ownsCommunity(legacy, me), false);
+  assert.equal(core.communityRole(legacy, me), 'EVERYONE');
+  assert.equal(core.isMemberOf(legacy, me), true);
+  assert.equal(core.findOwnedCommunity([legacy], me), undefined);
+  const banned = { uuid: 'b', ownerId: '1', members: [member('BLOCKED', 'u-me', '7')] };
+  assert.equal(core.communityRole(banned, me), 'BLOCKED');
+  assert.equal(core.isMemberOf(banned, me), true);
+  assert.equal(core.communityRole({ uuid: 'n', ownerId: '1', members: [] }, me), 'EVERYONE');
+});
+
 test('findOwnedCommunity uses ownerId or the OWNER role', () => {
   const a = { uuid: 'a', ownerId: '1', members: [member('MEMBER', 'u-me', '7')] };
   const b = { uuid: 'b', ownerId: '7', members: [] };

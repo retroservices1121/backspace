@@ -32,7 +32,7 @@ export function CommunityScreen({ uuid }: { uuid: string }) {
       {display.description ? <Text style={styles.description}>{display.description}</Text> : null}
       <MembershipButton community={community} preview={preview} isMember={state.isMember} isBlocked={state.isBlocked} owner={community ? ownsCommunity(community, state.me) : false} />
     </View>
-    {community ? <>
+    {community && state.isBlocked ? <Text style={styles.hint}>Rooms and members are hidden while you are blocked.</Text> : community ? <>
       <Rooms community={community} role={state.role} />
       <Pressable onPress={() => router.push({ pathname: '/community/[uuid]/members', params: { uuid } })} style={({ pressed }) => [styles.row, styles.membersRow, pressed && styles.pressed]} accessibilityRole="button" accessibilityLabel={`Members, ${formatMemberCount(memberCountOf(community))}`}>
         <Text style={styles.rowText}>Members</Text>

@@ -7,7 +7,7 @@ import { colors } from '@/constants/theme';
 import { UserAvatar } from './avatars';
 import { formatMemberCount, permissionLabel, permissionPower } from './community-core';
 import { StackHeader } from './stack-header';
-import { useCommunity } from './use-communities';
+import { memberCountOf, useCommunity } from './use-communities';
 
 /** Roles worth a badge; plain members get none (web MemberList groups by role the same way). */
 const BADGE_MIN = permissionPower('SUBSCRIBER');
@@ -23,6 +23,8 @@ export function MembersScreen({ uuid }: { uuid: string }) {
   let body;
   if (!community && state.isLoading) body = <LoadingState label="Loading members" />;
   else if (!community) body = <EmptyState title="Members unavailable" message="Join this community to see who's in it." onRetry={() => { state.refetch().catch(() => undefined); }} />;
+  // The server hides the directory from banned members; never show a stale cached one.
+  else if (state.isBlocked) body = <EmptyState title="Members unavailable" message="You have been blocked from this community." />;
   else body = <FlatList
     data={members}
     keyExtractor={(member, index) => member.user?.uuid ?? member.userId ?? String(index)}
@@ -33,7 +35,7 @@ export function MembersScreen({ uuid }: { uuid: string }) {
   />;
 
   return <View style={[styles.screen, { paddingTop: insets.top }]}>
-    <StackHeader title="Members" subtitle={community ? `${community.name} · ${formatMemberCount(community.members?.length ?? 0)}` : undefined} />
+    <StackHeader title="Members" subtitle={community && !state.isBlocked ? `${community.name} · ${formatMemberCount(memberCountOf(community))}` : community?.name} />
     {body}
   </View>;
 }

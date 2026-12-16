@@ -6,6 +6,10 @@ import { communityKeys } from '@/lib/api/query-keys';
 import { useAblyTopic } from '@/lib/realtime/ably';
 import { CHANNEL_MESSAGE_EVENT, channelTopic, fetchUntilCached, flattenMessages, type MessagePage, nextMessageCursor, removeMessage, toRichText, upsertMessages } from './community-core';
 
+function isDenied(error: unknown): boolean {
+  return isApiError(error) && error.status === 403;
+}
+
 type Pages = InfiniteData<MessagePage<ChannelMessage>, string | undefined>;
 
 /** How often the room is refreshed while its subscription is unavailable. */
@@ -33,15 +37,25 @@ export function useChannelChat({ channelId, channelUuid, communityUuid, enabled 
   const key = useMemo(() => communityKeys.messages(channelId), [channelId]);
   const [signal, setSignal] = useState(0);
   const pending = useRef(false);
-  const connected = useAblyTopic(enabled ? channelTopic(channelUuid) : null, CHANNEL_MESSAGE_EVENT, () => {
+  // A 403 means access was revoked: drop the cached history at once (not after the membership refetch)
+  // and stop fetching this room until the screen is reopened.
+  const [deniedChannel, setDeniedChannel] = useState<string | null>(null);
+  const denied = deniedChannel === channelId;
+  const connected = useAblyTopic(enabled && !denied ? channelTopic(channelUuid) : null, CHANNEL_MESSAGE_EVENT, () => {
     setSignal((value) => value + 1);
   });
 
+  const forgetHistory = useCallback(() => {
+    void queryClient.cancelQueries({ queryKey: key, exact: true });
+    queryClient.setQueryData<Pages>(key, (data) => data ? { pages: [{ messages: [], hasMore: false }], pageParams: [undefined] } : data);
+    void queryClient.invalidateQueries({ queryKey: communityKeys.mine }, { cancelRefetch: false });
+  }, [queryClient, key]);
   const refreshDeniedAccess = useCallback((error: unknown) => {
-    if (isApiError(error) && error.status === 403) {
-      void queryClient.invalidateQueries({ queryKey: communityKeys.mine }, { cancelRefetch: false });
-    }
-  }, [queryClient]);
+    if (!isDenied(error)) return;
+    setDeniedChannel(channelId);
+    forgetHistory();
+  }, [channelId, forgetHistory]);
+  const active = enabled && !denied;
 
   const query = useInfiniteQuery({
     queryKey: key,
@@ -51,14 +65,17 @@ export function useChannelChat({ channelId, channelUuid, communityUuid, enabled 
     },
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (page) => nextMessageCursor(page),
-    enabled,
+    enabled: active,
     staleTime: 0,
     refetchInterval: connected ? RECONCILE_INTERVAL_MS : POLL_INTERVAL_MS,
   });
 
+  // A denied page fetch: hide the history in this render (state sync during render), clear the cache after.
+  const fetchDenied = isDenied(query.error);
+  if (fetchDenied && !denied) setDeniedChannel(channelId);
   useEffect(() => {
-    refreshDeniedAccess(query.error);
-  }, [query.error, refreshDeniedAccess]);
+    if (fetchDenied) forgetHistory();
+  }, [fetchDenied, forgetHistory]);
 
   // Catch messages sent between the initial request and attachment, including after a reconnect.
   useEffect(() => {
@@ -78,7 +95,7 @@ export function useChannelChat({ channelId, channelUuid, communityUuid, enabled 
   // showing it with a hole in between (older pages reload through pagination).
   const [refreshing, setRefreshing] = useState(false);
   useEffect(() => {
-    if (!enabled || refreshing || !pending.current || query.isFetching || !query.data) return;
+    if (!active || refreshing || !pending.current || query.isFetching || !query.data) return;
     pending.current = false;
     setRefreshing(true);
     const original = queryClient.getQueryCache().find({ queryKey: key });
@@ -89,9 +106,9 @@ export function useChannelChat({ channelId, channelUuid, communityUuid, enabled 
       if (bridged) upsert(latest);
       else queryClient.setQueryData<Pages>(key, { pages: [{ messages: flattenMessages([latest]), hasMore }], pageParams: [undefined] });
     }).catch(refreshDeniedAccess).finally(() => setRefreshing(false));
-  }, [enabled, refreshing, connected, signal, query.isFetching, query.data, queryClient, key, channelId, upsert, refreshDeniedAccess]);
+  }, [active, refreshing, connected, signal, query.isFetching, query.data, queryClient, key, channelId, upsert, refreshDeniedAccess]);
 
-  const messages = useMemo(() => flattenMessages(query.data?.pages.map((page) => page.messages)), [query.data]);
+  const messages = useMemo(() => denied ? [] : flattenMessages(query.data?.pages.map((page) => page.messages)), [denied, query.data]);
 
   const send = useMutation({
     onError: (error) => refreshDeniedAccess(error),
@@ -113,5 +130,5 @@ export function useChannelChat({ channelId, channelUuid, communityUuid, enabled 
     },
   });
 
-  return { query, messages, connected, send, edit, remove };
+  return { query, messages, connected, denied, send, edit, remove };
 }
