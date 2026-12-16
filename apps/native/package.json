@@ -68,7 +68,7 @@
     "ios": "expo start --ios",
     "web": "expo start --web",
     "lint": "expo lint",
-    "test": "node -e \"require('fs').rmSync('dist/test-build',{recursive:true,force:true})\" && tsc -p tsconfig.test.json && node --test test/gate-core.test.cjs test/onboarding-core.test.cjs test/token-store.test.cjs test/posts-core.test.cjs test/format-core.test.cjs test/community-core.test.cjs test/profile-core.test.cjs test/post-engagement-core.test.cjs",
+    "test": "node -e \"require('fs').rmSync('dist/test-build',{recursive:true,force:true})\" && tsc -p tsconfig.test.json && node --test test/gate-core.test.cjs test/onboarding-core.test.cjs test/token-store.test.cjs test/posts-core.test.cjs test/format-core.test.cjs test/community-core.test.cjs test/profile-core.test.cjs test/post-engagement-core.test.cjs test/messages-core.test.cjs",
     "typecheck": "tsc --noEmit"
   },
   "private": true

@@ -6,6 +6,7 @@
 // the client can update its local store in place.
 
 import prisma from '@src/api2/prisma';
+import { sendJson } from '@src/lib/sendJson';
 import createHandler, { requireAuthMiddleware } from 'lib/nextconnect';
 import { Rest } from 'types/utilityTypes';
 
@@ -44,7 +45,7 @@ handler.patch(async (req: Rest<{ id: string; msgId: string }>, res) => {
     where: { id },
     data: { text },
   });
-  return res.json(updated);
+  return sendJson(res, updated);
 });
 
 handler.delete(async (req: Rest<{ id: string; msgId: string }>, res) => {
@@ -54,7 +55,7 @@ handler.delete(async (req: Rest<{ id: string; msgId: string }>, res) => {
   if (ok !== true) return res.status(ok.status).end(ok.body);
 
   const deleted = await prisma.directMessage.delete({ where: { id } });
-  return res.json(deleted);
+  return sendJson(res, deleted);
 });
 
 export default handler;

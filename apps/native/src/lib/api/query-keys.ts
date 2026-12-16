@@ -28,3 +28,13 @@ export const communityKeys = {
   /** Infinite query of a channel's messages, keyed by the numeric channel id. */
   messages: (channelId: string) => ['communities', 'messages', channelId] as const,
 };
+
+/** Direct messages (phase c). `all` prefixes every DM key so one invalidation refreshes them all. */
+export const conversationKeys = {
+  all: ['conversations'] as const,
+  list: ['conversations', 'list'] as const,
+  /** Infinite query of one conversation's pages (members + messages), keyed by conversation id. */
+  thread: (conversationId: string) => ['conversations', 'thread', conversationId] as const,
+  /** GET /search/users/{q} results for the new-message picker. */
+  userSearch: (query: string) => ['conversations', 'user-search', query] as const,
+};

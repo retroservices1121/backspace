@@ -25,3 +25,6 @@ export { postToggleSchema, profileMediaSchema, profilePostListSchema, profilePos
 export type { PostToggle, Profile, ProfileCommunity, ProfileMedia, ProfileMediaType, ProfilePost, ProfileReply, PublicUser, SetFollowBody, UpdateProfileBody } from './schemas/profile';
 export { getFollowers, getFollowing, getProfile, getUserLikes, getUserMedia, getUserPosts, getUserReplies, MAX_FOLLOW_LIST, searchUsers, setFollow, updateProfile, uploadProfileMedia } from './endpoints/users';
 export { createPostReply, getPostByUuid, getPostReplies, setPostBookmarked, setPostLiked, setPostReposted } from './endpoints/post-engagement';
+export { conversationListSchema, conversationRowSchema, conversationSchema, directMessageSchema, DM_PAGE_SIZE, dmUserSchema, userSearchResultsSchema } from './schemas/conversation';
+export type { Conversation, ConversationRow, DirectMessage, DmMedia, DmUser } from './schemas/conversation';
+export { addConversationMember, createConversation, deleteDirectMessage, editDirectMessage, getConversation, getConversations, leaveConversation, searchUsers as searchDmUsers, sendDirectMessage } from './endpoints/conversations';

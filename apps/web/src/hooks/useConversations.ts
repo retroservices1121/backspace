@@ -18,7 +18,6 @@ import { useAppDispatch } from 'store/store';
 import { selectUserConversations } from 'store/user/selectors';
 import { usersActions } from 'store/usersSlice';
 
-import useAsyncEffect from './useAsyncHook';
 import { usePubSub } from './usePubSub';
 
 
@@ -76,21 +75,31 @@ export function useChat() {
   const pubsub = usePubSub();
 
 
-  useAsyncEffect([conversation?.id], async () => {
-    if (conversation?.id) {
-      const channel = buildSubscriptionChannel(conversation.id);
-      console.debug(`subscribing to ${channel}`);
-      pubsub.subscribe(channel, (msg) => {
-        dispatch(messageActions.upsertMessages({
-          id: conversation.id,
-          messages: [msg?.data],
-        }));
-
-        console.debug('message in ', msg);
-      });
-    } 
-    
-  });
+  useEffect(() => {
+    const conversationId = conversation?.id;
+    if (!conversationId) return undefined;
+    const channel = buildSubscriptionChannel(conversationId);
+    console.debug(`subscribing to ${channel}`);
+    // The event only announces a new message (no contents); read it through the member-checked API.
+    const refresh = async () => {
+      try {
+        await dispatch(messageActions.refreshMessages(conversationId)).unwrap();
+      } catch (error) {
+        console.error('Failed to load new messages', error);
+      }
+    };
+    pubsub.subscribe(channel, refresh);
+    // Messages sent while unsubscribed (another thread open, or the page left and revisited
+    // with the thread still in the store) never produce an event: catch up on the newest
+    // window now that future events are covered. A never-loaded thread gets its first page
+    // from changeConversation instead.
+    if (conversation?.newestSyncedId != null) void refresh();
+    // Stop refreshing this thread once another conversation is opened or the screen unmounts.
+    return () => {
+      console.debug(`unsubscribing from ${channel}`);
+      pubsub.unsubscribe(channel);
+    };
+  }, [conversation?.id]);
 
   const deleteMessage = useCallback(
     async (id: bigint) => {

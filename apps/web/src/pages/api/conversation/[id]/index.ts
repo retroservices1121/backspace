@@ -8,10 +8,11 @@ import prisma from '@src/api2/prisma';
 import { publicConversationInclude } from '@src/api2/publicSelects';
 import { buildSubscriptionChannel, SubEvents } from '@src/lib/ably';
 import { ablyLite } from '@src/lib/ablyServer';
+import { sendJson } from '@src/lib/sendJson';
 import HttpStatus from 'http-status-codes';
 
 import createHandler, { requireAuthMiddleware } from 'lib/nextconnect';
-import { paginate } from 'lib/pagination';
+import { MESSAGES_PER_FETCH } from 'lib/pagination';
 import { SendMessageInput } from 'types/requests/conversation';
 import { Rest } from 'types/utilityTypes';
 
@@ -39,13 +40,16 @@ handler.get(async (req: Rest<{ id: string, lastId: string }>, res) => {
       ...publicConversationInclude,
       messages: {
         ...publicConversationInclude.messages,
-        ...paginate(lastId),
+        // A deleted boundary must still return older messages. IDs auto-increment.
+        orderBy: { id: 'desc' },
+        take: MESSAGES_PER_FETCH,
+        where: lastId ? { id: { lt: BigInt(lastId) } } : undefined,
       },
     },
   });
   if (!conversation) return res.status(HttpStatus.NOT_FOUND).end();
 
-  return res.json(conversation);
+  return sendJson(res, conversation);
 });
 
 // POST   /conversation/:id           Send message
@@ -71,14 +75,16 @@ handler.post(async (req: Rest<{ id: string }, Partial<SendMessageInput>>, res) =
       conversation: { connect: { id: convoId } },
     },
   });
+  // Realtime carries a content-free notice only: subscribe capabilities outlive membership for up to
+  // the token TTL, so contents are always read back through the member-checked GET above.
   try {
     const pubsub = ablyLite();
-    pubsub.publish(buildSubscriptionChannel(convoId), newMessage, SubEvents.MESSAGE);
+    pubsub.publish(buildSubscriptionChannel(convoId), { id: newMessage.id, conversationId: convoId }, SubEvents.MESSAGE);
   } catch (error) {
     console.error(error);
   }
 
-  return res.status(HttpStatus.OK).json(newMessage);
+  return sendJson(res.status(HttpStatus.OK), newMessage);
 });
 
 
@@ -119,7 +125,7 @@ handler.delete(async (req: Rest<{ id: string }>, res) => {
     await prisma.conversation.delete({ where: { id: convoId } });
   }
 
-  return res.status(HttpStatus.OK).json({ id: req.query.id });
+  return sendJson(res.status(HttpStatus.OK), { id: req.query.id });
 });
 
 export default handler;

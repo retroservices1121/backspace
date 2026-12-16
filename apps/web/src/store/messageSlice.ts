@@ -12,6 +12,7 @@ import axios from '@src/lib/axios';
 
 import type { MessageUnion } from 'types/legacy-aliases';
 import ApiClient from 'lib/apiClient';
+import { fetchMessageWindow } from 'lib/messageRefresh';
 import { MESSAGES_PER_FETCH } from 'lib/pagination';
 import { Conversation } from 'types/prisma';
 import { sortByCreatedAt } from 'utils/sorting';
@@ -53,10 +54,30 @@ const paginateMessages = createAsyncThunk(
 
     const { data, status } = await ApiClient.Conversation.getMessages(id, lastId);
     if (status === 200) {
+      if (Array.isArray(data.members)) dispatch(messageActions.setMembers({ id, members: data.members }));
       dispatch(messageActions.upsertMessages({
         id, messages: data.messages,
       }));
     }
+  },
+);
+
+const refreshMessages = createAsyncThunk(
+  `${NAMESPACE}/refreshMessages`,
+  async (id: bigint, { dispatch, getState }) => {
+    const thread = (getState() as RootState).message.conversations[id.toString()];
+    if (!thread) return;
+    // The newest page carries the current member list: a participant added since the
+    // conversation was loaded must have a profile before their messages render.
+    let members: Conversation['members'] | undefined;
+    const messages = await fetchMessageWindow(thread.newestSyncedId, async (cursor) => {
+      const { data, status } = await ApiClient.Conversation.getMessages(id, cursor);
+      if (status !== 200) throw new Error('Failed to refresh messages');
+      if (members === undefined && Array.isArray(data.members)) members = data.members;
+      return data.messages;
+    });
+    if (members) dispatch(messageActions.setMembers({ id, members }));
+    dispatch(messageActions.receiveMessages({ id, messages, synced: true }));
   },
 );
 
@@ -74,7 +95,7 @@ const sendMessage = createAsyncThunk(
     });
 
     if (status === 200) {
-      dispatch(messageActions.upsertMessages({
+      dispatch(messageActions.receiveMessages({
         id: convo.id,
         messages: [data],
       }));
@@ -88,8 +109,11 @@ const changeConversation = createAsyncThunk(
     const { message: { conversations } } = getState() as RootState;
     const convo = conversations[id.toString()];
     dispatch(messageActions.setActiveConversation(convo.id));
-    // dispatch(subscribeMessages(convo.id));
-    dispatch(messageActions.paginateMessages());
+    // A thread loaded earlier is caught up by useChat when it resubscribes (it refreshes
+    // from the newest synced message); only a never-loaded thread needs its first page.
+    if (convo.newestSyncedId == null) {
+      await dispatch(messageActions.paginateMessages());
+    }
   },
 ); 
 
@@ -141,6 +165,9 @@ const removeConversation = createAsyncThunk<void, bigint>(
 );
 
 type ConversationState = Conversation & {
+  newestSyncedId?: bigint;
+  /** Ids deleted locally: an in-flight refresh that started before the delete must not restore them. */
+  deletedIds?: string[];
   lastId: bigint;
   canPaginate: boolean;
   messages: Types.DirectMessage[];
@@ -182,12 +209,15 @@ export const directMessageSlice = createSlice({
     },
     upsertMessages(state, { payload: { id, messages } }: PayloadAction<{ id: bigint; messages: DirectMessage[] }>) {
       const conversation = state.conversations[id.toString()];
+      if (conversation.newestSyncedId == null) conversation.newestSyncedId = messages[0]?.id;
       if (messages.length < MESSAGES_PER_FETCH) {
         conversation.canPaginate = false;
       }
 
       // No duplicates. Can probably be done better/cleaner
+      const deleted = new Set(conversation.deletedIds ?? []);
       for (const msg of messages) {
+        if (deleted.has(msg.id.toString())) continue;
         if (conversation.messages.findIndex(m => m.id === msg.id) === -1) {
           conversation.messages.push(msg);
         }
@@ -197,9 +227,32 @@ export const directMessageSlice = createSlice({
       // If len is 0, we still want to keep track of lastId
       conversation.lastId = messages[messages.length - 1]?.id || conversation.lastId;
     },
+    // Local sends never advance the server-confirmed boundary or the older-page cursor.
+    receiveMessages(state, { payload: { id, messages, synced } }: PayloadAction<{ id: bigint; messages: DirectMessage[]; synced?: boolean }>) {
+      const conversation = state.conversations[id.toString()];
+      if (!conversation) return;
+      if (synced && messages.length && (conversation.newestSyncedId == null
+        || BigInt(messages[0].id) > BigInt(conversation.newestSyncedId))) {
+        conversation.newestSyncedId = messages[0].id;
+      }
+      const deleted = new Set(conversation.deletedIds ?? []);
+      for (const msg of messages) {
+        if (deleted.has(msg.id.toString())) continue;
+        if (conversation.messages.findIndex(m => m.id === msg.id) === -1) {
+          conversation.messages.push(msg);
+        }
+      }
+      conversation.messages.sort(sortByCreatedAt());
+    },
+    setMembers(state, { payload: { id, members } }: PayloadAction<{ id: bigint; members: Conversation['members'] }>) {
+      const conversation = state.conversations[id.toString()];
+      if (conversation) conversation.members = members;
+    },
     deleteMessage(state, { payload }: PayloadAction<DirectMessage>) {
       const convo = state.conversations[state.activeConversation.toString()];
       convo.messages = convo.messages.filter(m => m.id !== payload.id);
+      // Message ids are never reused, so remembering deletions for the session is safe.
+      convo.deletedIds = [...(convo.deletedIds ?? []), payload.id.toString()];
     },
     editMessage(state, { payload }: PayloadAction<DirectMessage>) {
       const convo = state.conversations[state.activeConversation.toString()];
@@ -227,6 +280,7 @@ export const messageActions = {
   changeConversation,
   newConversation,
   paginateMessages,
+  refreshMessages,
   removeConversation,
   removeUserFromConversation,
   sendMessage,
