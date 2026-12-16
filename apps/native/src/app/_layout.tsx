@@ -34,6 +34,8 @@ function RootStack() {
       <Stack.Screen name="onboarding" options={{ animation: 'fade', gestureEnabled: false }} />
     </Stack.Protected>
     <Stack.Protected guard={status === 'ready'}>
+      <Stack.Screen name="messages/new" options={{ presentation: 'modal', animation: 'slide_from_bottom' }} />
+      <Stack.Screen name="messages/[id]" />
       <Stack.Screen name="(tabs)" options={{ animation: 'fade', gestureEnabled: false }} />
       <Stack.Screen name="post/[uuid]" />
       <Stack.Screen name="compose" options={{ presentation: 'modal', animation: 'slide_from_bottom' }} />

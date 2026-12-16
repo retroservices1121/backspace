@@ -157,3 +157,9 @@ export function withCommentLike<T extends EngagementComment>(comment: T, mine: b
   const nextCount = count ?? Math.max(0, comment._count.likes + (mine === was ? 0 : mine ? 1 : -1));
   return { ...comment, likes: mine ? MINE : [], _count: { ...comment._count, likes: nextCount } };
 }
+
+/** True when a thread route's `reply` param asks to focus the reply box (`/post/[uuid]?reply=1`). */
+export function wantsReplyFocus(param: string | string[] | undefined): boolean {
+  const value = Array.isArray(param) ? param[0] : param;
+  return value === '1' || value === 'true';
+}

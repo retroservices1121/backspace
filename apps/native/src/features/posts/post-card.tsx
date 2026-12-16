@@ -1,16 +1,18 @@
 import type { Media, Post } from '@backspace/api-client';
 import { Image } from 'expo-image';
 import { router } from 'expo-router';
+import { openBrowserAsync } from 'expo-web-browser';
 import { memo, type ReactNode, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Avatar } from '@/components/avatar';
 import { BookmarkIcon, DotsIcon, HeartIcon, MarketsIcon, ReplyIcon, RepostIcon, ShareIcon, VerifiedIcon, ViewsIcon } from '@/components/icons';
 import { canReadPost } from '@/features/posts/feed-core';
+import { PlayIcon } from '@/features/profiles/icons';
 import { colors } from '@/constants/theme';
 import { FEATURE_MARKETS } from '@/lib/flags';
 import { compactCount, relativeTime } from '@/lib/format-core';
 import { canResolveMedia, useMediaUri } from '@/lib/media/media-url';
-import { isVideoMedia } from '@/lib/media/media-url-core';
+import { postMediaItems } from '@/lib/media/media-url-core';
 import { showOwnPostMenu } from './post-menu';
 import { RichText } from './rich-text';
 import { usePostActions } from './use-post-actions';
@@ -37,7 +39,7 @@ export const PostCard = memo(function PostCard({ post, variant = 'feed', onDelet
   const displayName = author.name || author.username;
   const community = post.message?.community;
   const channel = post.message?.channel;
-  const images = post.media.filter((media) => !isVideoMedia(media) && canResolveMedia(media));
+  const media = postMediaItems(post.media, canResolveMedia);
   const openThread = variant === 'feed' ? () => router.push(`/post/${post.uuid}`) : undefined;
   const replyAction = onReply ?? openThread;
 
@@ -72,7 +74,10 @@ export const PostCard = memo(function PostCard({ post, variant = 'feed', onDelet
       </View>
       {post.title ? <Text style={styles.title}>{post.title}</Text> : null}
       <RichText value={post.text} numberOfLines={variant === 'feed' ? 6 : undefined} style={variant === 'detail' ? styles.detailText : undefined} />
-      {images.map((media, index) => <PostImage key={media.id ?? `${media.path}-${index}`} media={media} />)}
+      {media.map((item, index) => {
+        const key = item.media.id ?? `${item.media.path}-${index}`;
+        return item.kind === 'video' ? <PostVideo key={key} media={item.media} /> : <PostImage key={key} media={item.media} />;
+      })}
       {FEATURE_MARKETS && post.gateMarketId ? <Pressable accessibilityRole="button" accessibilityLabel="Open market" onPress={() => router.push(`/market/${encodeURIComponent(post.gateMarketId ?? '')}`)} style={styles.market}>
         <MarketsIcon color={colors.brand2} width={16} height={16} /><Text style={styles.marketText}>Market</Text>
       </Pressable> : null}
@@ -120,6 +125,24 @@ function PostImage({ media }: { media: Media }) {
   </View>;
 }
 
+/**
+ * Video attachment. There is no in-app player module yet (same as profile rows), so the tile plays the
+ * file in the system viewer.
+ */
+function PostVideo({ media }: { media: Media }) {
+  const uri = useMediaUri(media);
+  return <Pressable
+    accessibilityRole="button"
+    accessibilityLabel="Play video"
+    accessibilityState={{ disabled: !uri }}
+    disabled={!uri}
+    onPress={uri ? () => void openBrowserAsync(uri) : undefined}
+    style={({ pressed }) => [styles.media, styles.video, pressed && styles.videoPressed]}
+  >
+    <View style={styles.play}><PlayIcon color={colors.ink} size={24} /></View>
+  </Pressable>;
+}
+
 const styles = StyleSheet.create({
   root: { flexDirection: 'row', gap: 12, paddingHorizontal: 16, paddingVertical: 14, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.line, backgroundColor: colors.canvas },
   pressed: { backgroundColor: colors.canvasRaised },
@@ -140,6 +163,9 @@ const styles = StyleSheet.create({
   detailText: { fontSize: 16, lineHeight: 23, marginTop: 2 },
   actionDisabled: { opacity: 0.45 },
   media: { marginTop: 10, width: '100%', borderRadius: 16, overflow: 'hidden', borderWidth: 1, borderColor: colors.line, backgroundColor: colors.surface },
+  video: { aspectRatio: 16 / 9, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surfaceRaised },
+  videoPressed: { opacity: 0.8 },
+  play: { width: 52, height: 52, borderRadius: 26, backgroundColor: 'rgba(8,7,13,0.6)', alignItems: 'center', justifyContent: 'center' },
   market: { marginTop: 10, alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 6, borderRadius: 999, borderWidth: 1, borderColor: 'rgba(123,76,255,0.4)', paddingHorizontal: 12, paddingVertical: 6 },
   marketText: { color: colors.brand2, fontSize: 13, fontWeight: '700' },
   actions: { marginTop: 10, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', maxWidth: 420 },

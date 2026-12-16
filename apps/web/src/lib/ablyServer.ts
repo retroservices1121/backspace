@@ -9,6 +9,8 @@
 
 import Ably from 'ably';
 
+import { toJsonSafe } from './sendJson';
+
 const KEY = process.env.ABLY_API_KEY;
 
 // ably 1.2's default `Ably.Rest` is callback-based (createTokenRequest
@@ -26,8 +28,10 @@ function rest(): Ably.Types.RestPromise {
 }
 
 export function ablyLite() {
-  function publish(topic: string, message: any, event?: string) {
+  function publish(topic: string, payload: unknown, event?: string) {
     const channel = rest().channels.get(topic);
+    // Ably JSON-encodes the payload and throws on Prisma bigint ids; send them as strings (like sendJson).
+    const message = toJsonSafe(payload);
     if (event) {
       // Publish-and-forget is the usual pattern for post-write fanout,
       // but log async failures instead of leaving an unhandled rejection.

@@ -25,6 +25,7 @@
     "src/features/communities/community-core.ts",
     "src/features/profiles/profile-core.ts",
     "src/features/profiles/post-engagement-core.ts",
-    "src/features/settings/settings-core.ts"
+    "src/features/settings/settings-core.ts",
+    "src/features/messages/messages-core.ts"
   ]
 }

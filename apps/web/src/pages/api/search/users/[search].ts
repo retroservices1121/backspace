@@ -10,6 +10,7 @@
 import { Prisma } from '@prisma/client';
 import prisma from '@src/api2/prisma';
 import { publicUserSelect } from '@src/api2/publicSelects';
+import { sendJson } from '@src/lib/sendJson';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
 
 const MAX_RESULTS = 25;
@@ -37,7 +38,7 @@ handler
       },
       take: MAX_RESULTS,
     });
-    res.json(users);
+    sendJson(res, users);
   });
 
 
