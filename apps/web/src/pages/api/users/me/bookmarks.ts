@@ -2,7 +2,7 @@
 //
 // Returns the caller's bookmarked posts, newest bookmark first.
 // Mirrors the post payload shape the feed already consumes
-// (Post.include) so the bookmarks page can render <NewPost /> rows
+// (Post.include shape, public author fields) so the bookmarks page can render <NewPost /> rows
 // straight from this response without extra hydration.
 
 import { sendJson } from '@src/lib/sendJson';
@@ -10,6 +10,7 @@ import prisma from '@src/api2/prisma';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
 import HttpStatus from 'http-status-codes';
 import { postInclude, publicPost, readablePost } from '@src/lib/postAccess';
+import { visiblePostWhere } from '@src/api2/access';
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
@@ -31,13 +32,16 @@ handler.get(async (req, res) => {
   );
 
   const bookmarks = await prisma.bookmark.findMany({
-    where: { userId: me.id, post: readablePost(req.authId) },
+    // Same visibility rule as the feeds: bookmarking a post id never
+    // grants access to a gated channel post the caller can't read.
+    where: {
+      userId: me.id,
+      post: { AND: [await visiblePostWhere(me.id), readablePost(req.authId)] },
+    },
     orderBy: { createdAt: 'desc' },
     take: limit,
     include: {
-      post: {
-        include: postInclude(req.authId),
-      },
+      post: { include: postInclude(req.authId) },
     },
   });
 

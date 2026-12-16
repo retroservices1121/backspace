@@ -3,6 +3,9 @@
 // Proprietary and confidential
 // Author(s): See Git History
 
+import HttpStatus from 'http-status-codes';
+
+import { getCallerId, isConversationMember, parseBigIntId } from '@src/api2/access';
 import { joinConversation } from '@src/api2/conversation';
 
 import createHandler, { requireAuthMiddleware } from 'lib/nextconnect';
@@ -11,18 +14,26 @@ import createHandler, { requireAuthMiddleware } from 'lib/nextconnect';
 const handler = createHandler();
 handler.use(requireAuthMiddleware);
 
-// POST   /conversation/:id/member           Send message
+// PUT    /conversation/:id/member   Add a user (by username) to the conversation.
+// Only existing members may add people.
 handler.put(async (req, res) => {
-  const {
-    query: { id },
-    body: { username },
-  } = req;
+  const convoId = parseBigIntId(req.query.id);
+  if (convoId === null) return res.status(HttpStatus.BAD_REQUEST).end('invalid id');
+  const username = (req.body as { username?: unknown } | undefined)?.username;
+  if (typeof username !== 'string' || username.length === 0) {
+    return res.status(HttpStatus.BAD_REQUEST).end('username is required');
+  }
+  const meId = await getCallerId(req.authId);
+  if (meId === null || !(await isConversationMember(convoId, meId))) {
+    return res.status(HttpStatus.NOT_FOUND).end();
+  }
 
-  const convo = joinConversation(BigInt(id as string), { username } );
+  // joinConversation swallows errors and resolves undefined (e.g. unknown username).
+  const convo = await joinConversation(convoId, { username });
   if (convo) {
-    return res.status(200).json(convo);
+    return res.status(HttpStatus.OK).json(convo);
   } else {
-    return res.status(404).json({ err: 'Something went wrong, helpful, I know.' });
+    return res.status(HttpStatus.NOT_FOUND).json({ err: 'User or conversation not found' });
   }
 });
 

@@ -6,6 +6,7 @@
 
 import { sendJson } from '@src/lib/sendJson';
 import { ownsPostPath } from '@src/lib/postMedia';
+import { canViewPost, getCallerId, getChannelAccess, parseBigIntId } from '@src/api2/access';
 import prisma from '@src/api2/prisma';
 import { Mention, MentionSource, NotificationType, Prisma } from '@prisma/client';
 import { hasPermission } from '@src/lib/role';
@@ -31,15 +32,23 @@ handler
       query: { id, uuid },
       authId,
     } = req;
-    if (!id && !uuid) return res.status(400).end();
+    if (!id && !uuid) return res.status(400).end('id or uuid is required');
+    const postId = id ? parseBigIntId(id) : undefined;
+    if (postId === null) return res.status(400).end('invalid id');
     const post = await prisma.post.findFirst({
       where: {
         AND: readablePost(authId),
-        id: id ? BigInt(id as string) : undefined,
+        id: postId,
         uuid: uuid ? uuid as string : undefined,
       },
       include: postInclude(authId),
     });
+    // Same visibility rule as the feeds (api2/access.ts visiblePostWhere),
+    // so anything that appears in a feed can be opened. Hidden posts look
+    // like missing ones (null).
+    if (post && !(await canViewPost(post.id, await getCallerId(authId)))) {
+      return sendJson(res, null);
+    }
     sendJson(res, post && publicPost(post));
   })
   .post(async (req, res) => {
@@ -50,21 +59,23 @@ handler
     } = req;
     const typedBody : PostBody = body;
 
+    // Community posts: the caller must be allowed to write in the target
+    // channel, and the community is taken from the channel (the client's
+    // community id is not trusted). Archived communities are read-only.
+    let target: { channelId: bigint; communityId: bigint } | null = null;
     if (!typedBody.profile) {
-      const channel = await prisma.channel.findFirst({
-        where: {
-          id: BigInt(typedBody.channel.value.id),
-          communityId: BigInt(typedBody.community.value.id),
-          community: { archivedAt: null },
-        },
-        select: {
-          readPermission: true, writePermission: true,
-          community: { select: { members: { where: { user: { authId } }, select: { role: true } } } },
-        },
+      const channelId = parseBigIntId(typedBody.channel?.value?.id);
+      if (channelId === null) return res.status(400).end('channel is required');
+      const meId = await getCallerId(authId);
+      if (meId === null) return res.status(403).end('forbidden');
+      const access = await getChannelAccess({ id: channelId }, meId);
+      if (!access) return res.status(404).end('channel not found');
+      if (!access.canWrite) return res.status(403).end('forbidden');
+      const active = await prisma.community.count({
+        where: { id: access.channel.communityId, archivedAt: null },
       });
-      const role = channel?.community.members[0]?.role;
-      if (!channel || !role || role === 'BLOCKED' || !hasPermission(role, channel.readPermission)
-        || !hasPermission(role, channel.writePermission)) return res.status(403).end();
+      if (!active) return res.status(403).end('forbidden');
+      target = { channelId: access.channel.id, communityId: access.channel.communityId };
     }
 
     let attachment: Prisma.MediaWhereInput | undefined;
@@ -180,7 +191,7 @@ handler
           },
         }
         : undefined,
-      message: !typedBody.profile ?
+      message: target ?
         {
           create: {
             text: typedBody.text,
@@ -191,12 +202,12 @@ handler
             },
             community: {
               connect: {
-                id: BigInt(typedBody.community.value.id),
+                id: target.communityId,
               },
             },
             channel: {
               connect: {
-                id: BigInt(typedBody.channel.value.id),
+                id: target.channelId,
               },
             },
           },
@@ -218,6 +229,9 @@ handler
       } : undefined,
     };
     if (!attachment) {
+      // Return the full Post payload (author/avatar/message/community/
+      // channel/media) so the client can drop the row into the feed
+      // without a follow-up GET.
       const post = await prisma.post.create({ data: newPost, include: postInclude(authId) });
       return sendJson(res, publicPost(post));
     }
@@ -244,35 +258,37 @@ handler
       body,
     } = req;
     const typedBody : PostBody = body;
-    // Only the author may edit a post (the update below would otherwise
-    // also reassign the post to the caller).
+    // Only the author may edit a post. (This used to update any post id
+    // and re-connect its author to the caller.)
+    const postId = parseBigIntId(typedBody.id);
+    if (postId === null) return res.status(400).end('invalid id');
+    const meId = await getCallerId(authId);
     const existing = await prisma.post.findFirst({
-      where: {
-        AND: readablePost(authId),
-        id: BigInt(typedBody.id),
-      },
-      select: { author: { select: { authId: true } } },
+      where: { AND: readablePost(authId), id: postId },
+      select: { authorId: true, message: { select: { channelId: true } } },
     });
-    if (!existing) return res.status(404).end('Not found');
-    if (!authId || existing.author?.authId !== authId) return res.status(403).end('Forbidden');
+    if (!existing) return res.status(404).end('post not found');
+    if (meId === null || existing.authorId !== meId) return res.status(403).end('forbidden');
+
+    // Check the stored channel, since permissions can change after publication.
+    if (existing.message) {
+      const access = await getChannelAccess({ id: existing.message.channelId }, meId);
+      if (!access?.canWrite) return res.status(403).end('forbidden');
+    }
+
     const update : Prisma.PostUpdateInput & { gateMarketId?: string | null } = {
       text: typedBody.text,
       enableComments: typedBody.commentsEnabled,
       gateMarketId: typedBody.marketId || null,
-      author: {
-        connect: {
-          authId: authId,
-        },
-      },
     };
     const post = await prisma.post.update({
       where: {
-        id: BigInt(typedBody.id),
+        id: postId,
       },
       data: update,
       include: postInclude(authId),
     });
-    sendJson(res, post && publicPost(post));
+    sendJson(res, publicPost(post));
   })
   .delete(async (req, res) => {
     const {

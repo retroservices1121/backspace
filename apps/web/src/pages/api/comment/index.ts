@@ -3,11 +3,12 @@
 // PATCH  /api/comment?id=<id>   - edit your own comment text
 
 import { sendJson } from '@src/lib/sendJson';
-import { readablePost, publicUser } from '@src/lib/postAccess';
+import { readablePost } from '@src/lib/postAccess';
 import prisma from '@src/api2/prisma';
 import { Prisma } from '@prisma/client';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
-import { Comment } from '@src/types/prisma';
+import { publicCommentInclude } from '@src/api2/publicSelects';
+import { canViewPost, getCallerId, parseBigIntId } from '@src/api2/access';
 
 export type CommentBody = {
   postId: bigint,
@@ -36,11 +37,17 @@ handler
   .post(async (req, res) => {
     const { body, authId } = req;
     const typedBody : CommentBody = body;
+    const postId = parseBigIntId(typedBody?.postId?.toString());
+    if (postId === null) return res.status(400).end('invalid postId');
+    // Only posts the caller can see (and that allow comments) may be commented on.
+    if (!(await canViewPost(postId, await getCallerId(authId)))) {
+      return res.status(404).end('post not found');
+    }
     const post = await prisma.post.findFirst({
-      where: { id: BigInt(typedBody.postId), enableComments: true, AND: readablePost(authId) },
+      where: { id: postId, enableComments: true, AND: readablePost(authId) },
       select: { id: true },
     });
-    if (!post) return res.status(404).end();
+    if (!post) return res.status(404).end('post not found');
     const data : Prisma.CommentCreateInput = {
       text: typedBody.text,
       post:   { connect: { id: post.id } },
@@ -49,8 +56,7 @@ handler
     const comment = await prisma.comment.create({
       data,
       include: {
-        ...Comment.include,
-        author: publicUser,
+        ...publicCommentInclude,
         // Viewer-scoped likes so the response shape matches the GET.
         likes: { where: { user: { authId } } },
       },
@@ -70,8 +76,7 @@ handler
       where: { id: commentId },
       data: { text, edited: true },
       include: {
-        ...Comment.include,
-        author: publicUser,
+        ...publicCommentInclude,
         likes: { where: { user: { authId } } },
       },
     });
