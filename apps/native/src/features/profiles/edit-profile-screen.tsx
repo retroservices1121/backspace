@@ -92,18 +92,19 @@ function EditProfileForm({ initial, uuid, username, avatarMedia, bannerMedia }: 
     // must stop before its next write instead of applying this account's edits to the new one.
     const principal = currentSession()?.principal.id ?? null;
     const abandoned = () => principal === null || currentSession()?.principal.id !== principal || selfUuidOf(queryClient.getQueryData(queryKeys.me)) !== uuid;
+    const sameSession = () => !abandoned();
     setSaving(true); setError(null);
     let photosChanged = false;
     try {
       if (avatar) {
         if (abandoned()) return;
-        await uploadProfileMedia(apiClient, 'AVATAR', uuid, toAvatarUpload(avatar));
+        await uploadProfileMedia(apiClient, 'AVATAR', uuid, toAvatarUpload(avatar), sameSession);
         photosChanged = true; setAvatar(null);
       }
       if (banner) {
         if (abandoned()) return;
         const upload = toAvatarUpload(banner);
-        await uploadProfileMedia(apiClient, 'BANNER', uuid, { ...upload, fileName: `banner.${upload.fileExtension}` });
+        await uploadProfileMedia(apiClient, 'BANNER', uuid, { ...upload, fileName: `banner.${upload.fileExtension}` }, sameSession);
         photosChanged = true; setBanner(null);
       }
       if (Object.keys(changes).length > 0) {

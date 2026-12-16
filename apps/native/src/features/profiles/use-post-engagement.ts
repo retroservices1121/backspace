@@ -22,6 +22,11 @@ function patchPost(queryClient: QueryClient, postId: string, patch: (post: Engag
   queryClient.setQueriesData<unknown>({ queryKey: profileKeys.posts }, (data: unknown) => patchCachedPosts(data, postId, patch));
 }
 
+/** Matches `profileKeys.tab(username, 'likes')` entries only. */
+function isLikesTab(query: { queryKey: readonly unknown[] }): boolean {
+  return query.queryKey[3] === 'likes';
+}
+
 const SENDERS: Record<EngagementKind, (postId: string, on: boolean) => Promise<PostToggle | void>> = {
   like: (postId, on) => setPostLiked(apiClient, postId, on),
   repost: (postId, on) => setPostReposted(apiClient, postId, on),
@@ -44,8 +49,10 @@ export function useEngagementToggle(post: ProfilePost, kind: EngagementKind) {
       patchPost(queryClient, post.id, (cached) => withEngagement(cached, kind, on));
       return { owner: selfUuidOf(queryClient.getQueryData(queryKeys.me)) };
     },
-    onSuccess: (result) => {
-      if (result) patchPost(queryClient, post.id, (cached) => withEngagement(cached, kind, result.mine, result.count));
+    onSuccess: (result, _on, context) => {
+      // An answer that lands after a sign-out / account switch describes the previous account: drop it.
+      if (!result || !context || !canRollBack(context.owner, queryClient.getQueryData(queryKeys.me))) return;
+      patchPost(queryClient, post.id, (cached) => withEngagement(cached, kind, result.mine, result.count));
     },
     onError: (_error, on, context) => {
       if (!context || !canRollBack(context.owner, queryClient.getQueryData(queryKeys.me))) return;
@@ -53,8 +60,9 @@ export function useEngagementToggle(post: ProfilePost, kind: EngagementKind) {
       Alert.alert(`Could not update ${FAILURE[kind]}`, 'Check your connection and try again.');
     },
     onSettled: () => {
-      // The viewer's own Likes tab changes membership, not just counts: refetch it next time it shows.
-      if (kind === 'like') void queryClient.invalidateQueries({ queryKey: profileKeys.postTabs, refetchType: 'none' });
+      // Likes tabs change membership, not just counts. Mounted tabs (screens stay mounted in the stack)
+      // refetch now; unmounted ones refetch when they next mount.
+      if (kind === 'like') void queryClient.invalidateQueries({ queryKey: profileKeys.postTabs, predicate: isLikesTab });
     },
   });
   const active = isEngaged(post, kind);
@@ -91,7 +99,8 @@ export function useCreateReply(postId: string) {
       if (!context || !canRollBack(context.owner, queryClient.getQueryData(queryKeys.me))) return;
       queryClient.setQueryData<ProfileReply[]>(profileKeys.threadReplies(postId), (old) => (old ? [...old, reply] : [reply]));
       patchPost(queryClient, postId, (cached) => withReplyDelta(cached, 1));
-      void queryClient.invalidateQueries({ queryKey: profileKeys.replyTabs, refetchType: 'none' });
+      // The viewer's Replies tab gains a row: refetch it if mounted, otherwise on next mount.
+      void queryClient.invalidateQueries({ queryKey: profileKeys.replyTabs });
     },
   });
 }

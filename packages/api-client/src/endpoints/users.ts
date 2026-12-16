@@ -84,15 +84,30 @@ export async function updateProfile(client: ApiClient, body: UpdateProfileBody):
 /**
  * Replaces the caller's avatar or banner: presigned upload (POST /media/upload-url, owner = the caller's
  * User uuid), PUT the bytes, then PUT /media to upsert the Media row (web settings/account.tsx).
+ *
+ * Each request sends whatever token is current, so `isSessionCurrent` (when given) is checked right before
+ * every authenticated write: an upload that outlives a sign-out / account switch stops instead of attaching
+ * this account's file to the next account.
  */
-export async function uploadProfileMedia(client: ApiClient, type: ProfileMediaType, ownerUuid: string, file: AvatarUpload): Promise<void> {
+export async function uploadProfileMedia(
+  client: ApiClient,
+  type: ProfileMediaType,
+  ownerUuid: string,
+  file: AvatarUpload,
+  isSessionCurrent: () => boolean = () => true,
+): Promise<void> {
   if (file.size !== undefined && file.size > MAX_AVATAR_BYTES) throw new ApiError(413, 'File is too large to upload.', 'file_too_large');
+  const ensureSession = () => {
+    if (!isSessionCurrent()) throw new ApiError(401, 'You were signed out before your photo was saved.', 'session_changed');
+  };
+  ensureSession();
   const { uploadUrl, path } = await client.request('/media/upload-url', {
     method: 'POST',
     body: { type, id: ownerUuid, fileName: file.fileName, contentType: file.contentType },
     schema: uploadUrlResponseSchema,
   });
   await file.put(uploadUrl, file.contentType);
+  ensureSession();
   const media = await client.request('/media', { method: 'PUT', body: { type, host: MEDIA_HOST, path, fileExtension: file.fileExtension } });
   if (typeof media !== 'object' || media === null) throw new ApiError(500, 'Your photo could not be saved.', 'media_not_saved');
 }
