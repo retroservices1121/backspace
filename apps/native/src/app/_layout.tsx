@@ -36,6 +36,10 @@ function RootStack() {
       <Stack.Screen name="(tabs)" options={{ animation: 'fade', gestureEnabled: false }} />
       <Stack.Screen name="market/[id]" />
       <Stack.Screen name="market/funding" />
+      <Stack.Screen name="communities/create" options={{ presentation: 'modal', animation: 'slide_from_bottom' }} />
+      <Stack.Screen name="community/[uuid]/index" />
+      <Stack.Screen name="community/[uuid]/members" />
+      <Stack.Screen name="community/[uuid]/channel/[channelUuid]" />
     </Stack.Protected>
   </Stack>;
 }

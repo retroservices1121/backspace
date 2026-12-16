@@ -12,3 +12,7 @@ export { MAX_AVATAR_BYTES, MEDIA_HOST, uploadUrlResponseSchema } from './schemas
 export type { CreateAvatarMediaBody, CreateUploadUrlBody, UploadUrlResponse } from './schemas/media';
 export { createAvatarMedia, createDefaultAvatarMedia, createUploadUrl, defaultAvatarPath } from './endpoints/media';
 export { claimAccount } from './endpoints/auth';
+export { CHANNEL_MESSAGES_PAGE_SIZE, COMMUNITY_DESCRIPTION_MAX, COMMUNITY_NAME_MAX, COMMUNITY_NAME_MIN, channelMessageSchema, channelSchema, communitySchema, communityUserSchema, createdCommunitySchema, mediaRowSchema, memberSchema, realtimeTokenRequestSchema, trendingCommunitySchema } from './schemas/community';
+export type { Channel, ChannelMessage, ChannelWithMessages, Community, CommunityUser, CreateCommunityBody, CreatedCommunity, MediaRow, Member, RealtimeTokenRequest, TrendingCommunity } from './schemas/community';
+export { ALREADY_OWNS_COMMUNITY, createCommunity, deleteChannelMessage, editChannelMessage, getChannel, getChannelMessages, getMyCommunities, getRealtimeToken, getTrendingCommunities, joinCommunity, leaveCommunity, sendChannelMessage } from './endpoints/communities';
+export type { SendChannelMessageBody } from './endpoints/communities';

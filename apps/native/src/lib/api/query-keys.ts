@@ -5,3 +5,12 @@
 export const queryKeys = {
   me: ['me'] as const,
 };
+
+/** Communities (phase b). `all` prefixes every community key so one invalidation refreshes them all. */
+export const communityKeys = {
+  all: ['communities'] as const,
+  mine: ['communities', 'mine'] as const,
+  trending: ['communities', 'trending'] as const,
+  /** Infinite query of a channel's messages, keyed by the numeric channel id. */
+  messages: (channelId: string) => ['communities', 'messages', channelId] as const,
+};

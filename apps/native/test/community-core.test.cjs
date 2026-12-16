@@ -1,0 +1,188 @@
+// Community rules tests. Runs against the CommonJS build of src/features/communities/community-core.ts
+// (see tsconfig.test.json).
+'use strict';
+
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+
+const core = require('../dist/test-build/features/communities/community-core.js');
+
+const me = { id: '7', uuid: 'u-me' };
+const member = (role, uuid, id) => ({ role, userId: id, user: { uuid, id } });
+
+test('hasPermission follows the Prisma enum order and fails closed on unknown roles', () => {
+  assert.equal(core.hasPermission('OWNER', 'ADMIN'), true);
+  assert.equal(core.hasPermission('MEMBER', 'MEMBER'), true);
+  assert.equal(core.hasPermission('MEMBER', 'SUBSCRIBER'), false);
+  assert.equal(core.hasPermission('EVERYONE', 'NONE'), true, 'NONE is the database spelling of EVERYONE');
+  assert.equal(core.hasPermission('BLOCKED', 'EVERYONE'), false);
+  assert.equal(core.hasPermission('OWNER', 'SOMETHING_NEW'), false);
+  assert.equal(core.hasPermission(undefined, 'EVERYONE'), false);
+  assert.equal(core.permissionLabel('SUBSCRIBER'), 'Subscriber');
+});
+
+test('roleFor finds the caller by uuid, then id, and defaults to EVERYONE', () => {
+  const members = [member('OWNER', 'u-owner', '1'), member('MODERATOR', 'u-me', '7')];
+  assert.equal(core.roleFor(members, me), 'MODERATOR');
+  assert.equal(core.roleFor([{ role: 'ADMIN', userId: '7' }], { id: '7' }), 'ADMIN');
+  assert.equal(core.roleFor(members, { uuid: 'someone-else' }), 'EVERYONE');
+  assert.equal(core.roleFor(undefined, me), 'EVERYONE');
+  assert.equal(core.isMemberOf({ uuid: 'c', members }, me), true);
+  assert.equal(core.isMemberOf({ uuid: 'c', members }, null), false);
+});
+
+test('findOwnedCommunity uses ownerId or the OWNER role', () => {
+  const a = { uuid: 'a', ownerId: '1', members: [member('MEMBER', 'u-me', '7')] };
+  const b = { uuid: 'b', ownerId: '7', members: [] };
+  const c = { uuid: 'c', members: [member('OWNER', 'u-me', '7')] };
+  assert.equal(core.findOwnedCommunity([a, b], me).uuid, 'b');
+  assert.equal(core.findOwnedCommunity([a, c], me).uuid, 'c');
+  assert.equal(core.findOwnedCommunity([a], me), undefined);
+});
+
+test('sortChannels follows channelOrder, appends the rest by name and hides hidden rooms from members', () => {
+  const ch = (uuid, name, hidden) => ({ uuid, name, hidden, readPermission: 'EVERYONE' });
+  const channels = [ch('1', 'zeta'), ch('2', 'general'), ch('3', 'alpha'), ch('4', 'secret', true)];
+  assert.deepEqual(core.sortChannels(channels, ['2', 'missing', '1'], 'MEMBER').map((c) => c.uuid), ['2', '1', '3']);
+  assert.deepEqual(core.sortChannels(channels, null, 'ADMIN').map((c) => c.uuid), ['3', '2', '4', '1']);
+  assert.deepEqual(core.sortChannels(undefined, ['1'], 'OWNER'), []);
+});
+
+test('channelAccess locks subscriber rooms with a neutral notice and explains read-only rooms', () => {
+  const sub = core.channelAccess({ uuid: 'x', name: 'vip', type: 'CHAT', readPermission: 'SUBSCRIBER', writePermission: 'SUBSCRIBER' }, 'MEMBER');
+  assert.equal(sub.canRead, false);
+  assert.equal(sub.locked, 'subscriber');
+  assert.equal(sub.title, 'Not available in the app');
+  assert.doesNotMatch(sub.message, /subscribe now|buy|purchase|http/i);
+
+  const mods = core.channelAccess({ uuid: 'x', name: 'mods', readPermission: 'MODERATOR' }, 'MEMBER');
+  assert.equal(mods.locked, 'rank');
+  assert.match(mods.message, /Moderator/);
+
+  const announcements = core.channelAccess({ uuid: 'x', name: 'news', type: 'CHAT', readPermission: 'EVERYONE', writePermission: 'ADMIN' }, 'MEMBER');
+  assert.equal(announcements.canRead, true);
+  assert.equal(announcements.canWrite, false);
+  assert.match(announcements.message, /Admin/);
+
+  const notJoined = core.channelAccess({ uuid: 'x', name: 'general', type: 'CHAT', readPermission: 'EVERYONE', writePermission: 'MEMBER' }, 'EVERYONE');
+  assert.equal(notJoined.canWrite, false);
+  assert.match(notJoined.message, /Join this community/);
+
+  const posts = core.channelAccess({ uuid: 'x', name: 'library', type: 'LIBRARY', readPermission: 'EVERYONE', writePermission: 'EVERYONE' }, 'OWNER');
+  assert.equal(posts.canWrite, false);
+
+  const open = core.channelAccess({ uuid: 'x', name: 'general', type: 'CHAT', readPermission: 'EVERYONE', writePermission: 'EVERYONE' }, 'MEMBER');
+  assert.deepEqual([open.canRead, open.canWrite, open.message], [true, true, null]);
+});
+
+test('channelTopic matches the web Ably topic', () => {
+  assert.equal(core.channelTopic('abc-123'), 'channel[abc-123]');
+  assert.equal(core.CHANNEL_MESSAGE_EVENT, 'message');
+});
+
+const msg = (id, minute, authorId = '1') => ({ id: String(id), uuid: `m${id}`, createdAt: new Date(Date.UTC(2026, 0, 1, 12, minute)).toISOString(), authorId });
+
+test('flattenMessages dedupes overlapping pages and orders newest first', () => {
+  const pages = [[msg(5, 5), msg(4, 4)], [msg(4, 4), msg(3, 3)]];
+  assert.deepEqual(core.flattenMessages(pages).map((m) => m.id), ['5', '4', '3']);
+  assert.deepEqual(core.flattenMessages(undefined), []);
+});
+
+test('flattenMessages breaks timestamp ties by BigInt id', () => {
+  const a = { ...msg(9, 1), uuid: 'a' };
+  const b = { ...msg(10, 1), uuid: 'b' };
+  assert.deepEqual(core.flattenMessages([[a, b]]).map((m) => m.id), ['10', '9']);
+});
+
+test('nextLastId returns the oldest id of a full page and stops on a short page', () => {
+  const page = [msg(3, 3), msg(1, 1), msg(2, 2)];
+  assert.equal(core.nextLastId(page, 3), '1');
+  assert.equal(core.nextLastId(page, 20), undefined);
+});
+
+test('upsertMessages inserts new messages into the newest page, replaces edits and ignores echoes', () => {
+  const pages = [[msg(2, 2), msg(1, 1)]];
+  const inserted = core.upsertMessages(pages, [msg(3, 3)]);
+  assert.deepEqual(inserted[0].map((m) => m.id), ['3', '2', '1']);
+  assert.notEqual(inserted, pages);
+
+  const edited = { ...msg(2, 2), text: 'edited' };
+  const replaced = core.upsertMessages(inserted, [edited]);
+  assert.equal(replaced[0][1], edited);
+  assert.equal(replaced[0].length, 3);
+
+  assert.equal(core.upsertMessages(replaced, [replaced[0][0]]), replaced, 'an identical echo changes nothing');
+  assert.deepEqual(core.upsertMessages([], [msg(1, 1)]).map((p) => p.length), [1]);
+});
+
+test('removeMessage drops a message from every page', () => {
+  const pages = [[msg(2, 2)], [msg(1, 1)]];
+  assert.deepEqual(core.removeMessage(pages, 'm1'), [[msg(2, 2)], []]);
+});
+
+test('isContinuation groups messages from one author within five minutes', () => {
+  assert.equal(core.isContinuation(msg(2, 3), msg(1, 1)), true);
+  assert.equal(core.isContinuation(msg(2, 9), msg(1, 1)), false);
+  assert.equal(core.isContinuation(msg(2, 2, '2'), msg(1, 1, '1')), false);
+  assert.equal(core.isContinuation(msg(2, 2), undefined), false);
+});
+
+test('plainText reads Slate JSON and legacy strings; toRichText round-trips', () => {
+  const slate = JSON.stringify([
+    { type: 'paragraph', children: [{ text: 'hi ' }, { type: 'mention', user: 'ana', children: [{ text: '@ana' }] }, { text: '!' }] },
+    { type: 'paragraph', children: [{ text: 'second line' }] },
+  ]);
+  assert.equal(core.plainText(slate), 'hi @ana!\nsecond line');
+  assert.equal(core.plainText('just text'), 'just text');
+  assert.equal(core.plainText('[not json'), '[not json');
+  assert.equal(core.plainText('[1, 2]'), '[1, 2]');
+  const rich = core.toRichText('  one\r\ntwo  ');
+  assert.deepEqual(JSON.parse(rich), [{ type: 'paragraph', children: [{ text: 'one' }] }, { type: 'paragraph', children: [{ text: 'two' }] }]);
+  assert.equal(core.plainText(rich), 'one\ntwo');
+});
+
+test('communityInitials matches web getAcronym (upper-cased)', () => {
+  assert.equal(core.communityInitials('Macro Heads Club Extra'), 'MHC');
+  assert.equal(core.communityInitials('Backspace'), 'BA');
+  assert.equal(core.communityInitials('  '), '');
+});
+
+test('formatMemberCount abbreviates and pluralises', () => {
+  assert.equal(core.formatMemberCount(1), '1 member');
+  assert.equal(core.formatMemberCount(999), '999 members');
+  assert.equal(core.formatMemberCount(1000), '1K members');
+  assert.equal(core.formatMemberCount(1540), '1.5K members');
+  assert.equal(core.formatMemberCount(2_300_000), '2.3M members');
+  assert.equal(core.formatMemberCount(-3), '0 members');
+});
+
+test('formatMessageTime shows time today, Yesterday, a date this year, and the year otherwise', () => {
+  const now = new Date(2026, 4, 10, 18, 0);
+  assert.equal(core.formatMessageTime(new Date(2026, 4, 10, 15, 7).toISOString(), now), '3:07 PM');
+  assert.equal(core.formatMessageTime(new Date(2026, 4, 10, 0, 5).toISOString(), now), '12:05 AM');
+  assert.equal(core.formatMessageTime(new Date(2026, 4, 9, 9, 30).toISOString(), now), 'Yesterday 9:30 AM');
+  assert.equal(core.formatMessageTime(new Date(2026, 2, 4, 15, 7).toISOString(), now), 'Mar 4, 3:07 PM');
+  assert.equal(core.formatMessageTime(new Date(2025, 2, 4, 15, 7).toISOString(), now), 'Mar 4, 2025');
+  assert.equal(core.formatMessageTime('nope', now), '');
+});
+
+test('validateCommunityForm mirrors POST /community limits', () => {
+  assert.match(core.validateCommunityForm(' a ', ''), /2–60/);
+  assert.match(core.validateCommunityForm('x'.repeat(61), ''), /2–60/);
+  assert.match(core.validateCommunityForm('Macro', 'x'.repeat(501)), /500/);
+  assert.equal(core.validateCommunityForm('Macro Heads', 'desc'), null);
+});
+
+test('discoverable hides communities the caller already joined', () => {
+  assert.deepEqual(core.discoverable([{ uuid: 'a' }, { uuid: 'b' }], [{ uuid: 'b' }]).map((c) => c.uuid), ['a']);
+  assert.deepEqual(core.discoverable(undefined, undefined), []);
+});
+
+test('mediaUrl resolves R2 and https URL hosts only', () => {
+  assert.equal(core.mediaUrl({ host: 'R2', path: '/community/a.png' }, 'https://media.example/'), 'https://media.example/community/a.png');
+  assert.equal(core.mediaUrl({ host: 'R2', path: 'a.png' }, undefined), null);
+  assert.equal(core.mediaUrl({ host: 'URL', path: 'https://x.test/a.png' }, undefined), 'https://x.test/a.png');
+  assert.equal(core.mediaUrl({ host: 'URL', path: 'javascript:alert(1)' }, undefined), null);
+  assert.equal(core.mediaUrl({ host: 'FIREBASE', path: 'a.png' }, 'https://m'), null);
+  assert.equal(core.mediaUrl(null, 'https://m'), null);
+});
