@@ -109,11 +109,9 @@ const changeConversation = createAsyncThunk(
     const { message: { conversations } } = getState() as RootState;
     const convo = conversations[id.toString()];
     dispatch(messageActions.setActiveConversation(convo.id));
-    // A thread loaded earlier was unsubscribed while another was open: fetch what arrived
-    // since its newest synced message. Paginating would only load older history.
-    if (convo.newestSyncedId != null) {
-      await dispatch(messageActions.refreshMessages(convo.id));
-    } else {
+    // A thread loaded earlier is caught up by useChat when it resubscribes (it refreshes
+    // from the newest synced message); only a never-loaded thread needs its first page.
+    if (convo.newestSyncedId == null) {
       await dispatch(messageActions.paginateMessages());
     }
   },

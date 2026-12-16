@@ -81,13 +81,19 @@ export function useChat() {
     const channel = buildSubscriptionChannel(conversationId);
     console.debug(`subscribing to ${channel}`);
     // The event only announces a new message (no contents); read it through the member-checked API.
-    pubsub.subscribe(channel, async () => {
+    const refresh = async () => {
       try {
         await dispatch(messageActions.refreshMessages(conversationId)).unwrap();
       } catch (error) {
         console.error('Failed to load new messages', error);
       }
-    });
+    };
+    pubsub.subscribe(channel, refresh);
+    // Messages sent while unsubscribed (another thread open, or the page left and revisited
+    // with the thread still in the store) never produce an event: catch up on the newest
+    // window now that future events are covered. A never-loaded thread gets its first page
+    // from changeConversation instead.
+    if (conversation?.newestSyncedId != null) void refresh();
     // Stop refreshing this thread once another conversation is opened or the screen unmounts.
     return () => {
       console.debug(`unsubscribing from ${channel}`);
