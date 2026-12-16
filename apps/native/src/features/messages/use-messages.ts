@@ -27,6 +27,7 @@ import {
   findDirectConversation,
   flattenPages,
   mediaUrl,
+  mergeNewestPage,
   nextCursor,
   normalizeSearchQuery,
   removeFromPages,
@@ -73,8 +74,9 @@ const RECONCILE_INTERVAL_MS = 30_000;
 
 /**
  * A conversation thread for an inverted list: members plus messages newest first; older pages load
- * with `lastId`. Realtime events on `conversation[{id}]` only trigger a refresh of the newest page,
- * because Ably publishers are not trusted to send real message rows.
+ * with `lastId`. Realtime events on `conversation[{id}]` and the poll timer only refresh the newest
+ * page (Ably publishers are not trusted to send real message rows, and refetching every loaded page
+ * would re-download the whole history each tick).
  */
 export function useConversationThread(conversationId: string) {
   const queryClient = useQueryClient();
@@ -89,7 +91,7 @@ export function useConversationThread(conversationId: string) {
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (page) => nextCursor(page),
     staleTime: 0,
-    refetchInterval: connected ? RECONCILE_INTERVAL_MS : POLL_INTERVAL_MS,
+    refetchOnWindowFocus: false,
     retry: (count, error) => !(isApiError(error) && error.status >= 400 && error.status < 500) && count < 2,
   });
 
@@ -98,13 +100,14 @@ export function useConversationThread(conversationId: string) {
     pending.current = connected || signal > 0;
   }, [connected, signal]);
 
-  const upsert = useCallback((incoming: DirectMessage[], conversation?: DmPage['conversation']) => {
-    queryClient.setQueryData<Pages>(key, (data) => {
-      if (!data) return data;
-      const pages = upsertIntoPages(data.pages, incoming);
-      if (conversation && pages[0]) pages[0] = { ...pages[0], conversation };
-      return { ...data, pages };
-    });
+  // Poll the newest page: fast while realtime is down, slower to reconcile remote edits/deletes.
+  useEffect(() => {
+    const timer = setInterval(() => setSignal((value) => value + 1), connected ? RECONCILE_INTERVAL_MS : POLL_INTERVAL_MS);
+    return () => clearInterval(timer);
+  }, [connected]);
+
+  const upsert = useCallback((incoming: DirectMessage[]) => {
+    queryClient.setQueryData<Pages>(key, (data) => (data ? { ...data, pages: upsertIntoPages(data.pages, incoming) } : data));
   }, [queryClient, key]);
 
   // Merge the newest page without moving the history cursor or refetching every page.
@@ -115,9 +118,15 @@ export function useConversationThread(conversationId: string) {
     setRefreshing(true);
     const original = queryClient.getQueryCache().find({ queryKey: key });
     fetchPage(conversationId).then((latest) => {
-      if (original && original === queryClient.getQueryCache().find({ queryKey: key })) upsert(latest.messages, latest.conversation);
+      if (!original || original !== queryClient.getQueryCache().find({ queryKey: key })) return;
+      queryClient.setQueryData<Pages>(key, (data) => {
+        if (!data) return data;
+        const pages = mergeNewestPage(data.pages, latest.messages);
+        if (pages[0]) pages[0] = { ...pages[0], conversation: latest.conversation };
+        return { ...data, pages };
+      });
     }).catch(() => undefined).finally(() => setRefreshing(false));
-  }, [refreshing, connected, signal, query.isFetching, query.data, queryClient, key, conversationId, upsert]);
+  }, [refreshing, connected, signal, query.isFetching, query.data, queryClient, key, conversationId]);
 
   const messages = useMemo(() => flattenPages(query.data?.pages), [query.data]);
   const conversation = query.data?.pages[0]?.conversation;
@@ -208,8 +217,13 @@ export function useStartConversation() {
   return useMutation({
     mutationFn: async (users: readonly DmUser[]): Promise<string> => {
       if (users.length === 1) {
-        const existing = findDirectConversation(queryClient.getQueryData<Conversation[]>(conversationKeys.list), meId, users[0].id);
-        if (existing) return existing.id;
+        const cached = findDirectConversation(queryClient.getQueryData<Conversation[]>(conversationKeys.list), meId, users[0].id);
+        // The cache may be stale (someone else may have been added since): only reuse the thread if the
+        // server still says it is exactly the caller and this person.
+        if (cached) {
+          const current = await getConversation(apiClient, cached.id).catch(() => null);
+          if (current && findDirectConversation([current], meId, users[0].id)) return current.id;
+        }
       }
       const created = await createConversation(apiClient);
       const failed = await addMembers(created.id, users);

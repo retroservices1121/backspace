@@ -7,6 +7,7 @@ import HttpStatus from 'http-status-codes';
 
 import { getCallerId, isConversationMember, parseBigIntId } from '@src/api2/access';
 import { joinConversation } from '@src/api2/conversation';
+import { sendJson } from '@src/lib/sendJson';
 
 import createHandler, { requireAuthMiddleware } from 'lib/nextconnect';
 
@@ -31,7 +32,7 @@ handler.put(async (req, res) => {
   // joinConversation swallows errors and resolves undefined (e.g. unknown username).
   const convo = await joinConversation(convoId, { username });
   if (convo) {
-    return res.status(HttpStatus.OK).json(convo);
+    return sendJson(res.status(HttpStatus.OK), convo);
   } else {
     return res.status(HttpStatus.NOT_FOUND).json({ err: 'User or conversation not found' });
   }

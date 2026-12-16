@@ -46,7 +46,7 @@ handler.post(async (req, res) => {
     data: { members: { connect: { authId } } },
   });
 
-  return res.status(200).json(convo);
+  return sendJson(res.status(200), convo);
 });
 
 export default handler;

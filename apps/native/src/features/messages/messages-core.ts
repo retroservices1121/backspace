@@ -75,6 +75,25 @@ export function upsertIntoPages<M extends DmMessageLike, P extends ThreadPage<M>
   return next;
 }
 
+/**
+ * Reconciles a freshly fetched newest page into the loaded pages: upserts its messages, and drops cached
+ * messages inside its id window (oldest..newest id it returned) that it no longer contains (remote
+ * deletes). Messages newer than the window are kept, since they may have arrived after the fetch began.
+ */
+export function mergeNewestPage<M extends DmMessageLike, P extends ThreadPage<M>>(pages: readonly P[], latest: readonly M[]): P[] {
+  if (!latest.length) return upsertIntoPages(pages, latest);
+  const ids = latest.map((message) => message.id).sort(compareIds);
+  const oldest = ids[0];
+  const newest = ids[ids.length - 1];
+  const present = new Set(ids);
+  const kept = pages.map((page) => ({
+    ...page,
+    messages: page.messages.filter((message) => present.has(message.id)
+      || compareIds(message.id, oldest) < 0 || compareIds(message.id, newest) > 0),
+  }));
+  return upsertIntoPages(kept, latest);
+}
+
 export function removeFromPages<M extends DmMessageLike, P extends ThreadPage<M>>(pages: readonly P[], messageId: string): P[] {
   return pages.map((page) => ({ ...page, messages: page.messages.filter((message) => message.id !== messageId) }));
 }
@@ -227,7 +246,7 @@ export function plainText(value: string): string {
   try {
     const parsed: unknown = JSON.parse(trimmed);
     const blocks = Array.isArray(parsed) ? parsed : [parsed];
-    if (!blocks.length || !blocks.every(isSlateNode)) return value;
+    if (!blocks.length || !blocks.every((block) => isSlateNode(block))) return value;
     return blocks.map(inlineText).join('\n');
   } catch {
     return value;

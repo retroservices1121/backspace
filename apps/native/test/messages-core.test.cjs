@@ -53,6 +53,20 @@ test('upsertIntoPages replaces edits in place and adds new messages to the newes
   assert.deepEqual(core.upsertIntoPages([], [msg('1', '2026-01-01T00:00:00Z')]), []);
 });
 
+test('mergeNewestPage drops remote deletes inside the fetched window only', () => {
+  const pages = [
+    { messages: [msg('9', '2026-01-01T00:00:09Z'), msg('8', '2026-01-01T00:00:08Z'), msg('7', '2026-01-01T00:00:07Z'), msg('6', '2026-01-01T00:00:06Z')], hasMore: true },
+    { messages: [msg('2', '2026-01-01T00:00:02Z')], hasMore: false },
+  ];
+  // Fetched before '9' was sent; '7' was deleted remotely; '8' was edited.
+  const latest = [{ ...msg('8', '2026-01-01T00:00:08Z'), text: 'edited' }, msg('6', '2026-01-01T00:00:06Z')];
+  const next = core.mergeNewestPage(pages, latest);
+  assert.deepEqual(next[0].messages.map((m) => m.id), ['9', '8', '6']);
+  assert.equal(next[0].messages[1].text, 'edited');
+  assert.deepEqual(next[1].messages.map((m) => m.id), ['2'], 'older pages outside the window are untouched');
+  assert.equal(core.mergeNewestPage(pages, [])[0].messages.length, 4, 'empty fetch removes nothing');
+});
+
 test('removeFromPages drops the message from every page', () => {
   const pages = [{ messages: [msg('2', 'x'), msg('1', 'y')], hasMore: false }];
   assert.deepEqual(core.removeFromPages(pages, '2')[0].messages.map((m) => m.id), ['1']);
@@ -137,6 +151,8 @@ test('plainText and toRichText round-trip', () => {
   assert.equal(core.plainText('[{"type":"paragraph","children":[]}]'), '[{"type":"paragraph","children":[]}]');
   assert.equal(core.plainText('[{"type":"paragraph","children":[{"text":"hi"},{"type":"link","children":[{"text":" there"}]}]}]'), 'hi there');
   assert.equal(core.plainText('{"text":"leaf"}'), 'leaf');
+  const many = Array.from({ length: 40 }, (_, i) => `line ${i}`).join('\n');
+  assert.equal(core.plainText(core.toRichText(many)), many, 'long multi-paragraph messages still parse');
 });
 
 test('formatListTime', () => {

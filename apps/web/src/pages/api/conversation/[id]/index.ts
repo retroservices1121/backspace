@@ -8,6 +8,7 @@ import prisma from '@src/api2/prisma';
 import { publicConversationInclude } from '@src/api2/publicSelects';
 import { buildSubscriptionChannel, SubEvents } from '@src/lib/ably';
 import { ablyLite } from '@src/lib/ablyServer';
+import { sendJson } from '@src/lib/sendJson';
 import HttpStatus from 'http-status-codes';
 
 import createHandler, { requireAuthMiddleware } from 'lib/nextconnect';
@@ -45,7 +46,7 @@ handler.get(async (req: Rest<{ id: string, lastId: string }>, res) => {
   });
   if (!conversation) return res.status(HttpStatus.NOT_FOUND).end();
 
-  return res.json(conversation);
+  return sendJson(res, conversation);
 });
 
 // POST   /conversation/:id           Send message
@@ -78,7 +79,7 @@ handler.post(async (req: Rest<{ id: string }, Partial<SendMessageInput>>, res) =
     console.error(error);
   }
 
-  return res.status(HttpStatus.OK).json(newMessage);
+  return sendJson(res.status(HttpStatus.OK), newMessage);
 });
 
 
@@ -119,7 +120,7 @@ handler.delete(async (req: Rest<{ id: string }>, res) => {
     await prisma.conversation.delete({ where: { id: convoId } });
   }
 
-  return res.status(HttpStatus.OK).json({ id: req.query.id });
+  return sendJson(res.status(HttpStatus.OK), { id: req.query.id });
 });
 
 export default handler;
