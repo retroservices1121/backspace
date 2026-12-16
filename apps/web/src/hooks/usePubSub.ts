@@ -10,6 +10,9 @@ import { buildID, SubEvents } from 'lib/ably';
 
 const ably = ablyClient();
 
+// Ably error code: operation not permitted with the token's capability.
+const CAPABILITY_DENIED = 40160;
+
 export type SubPubChannel = {
   id: string,
   topic: string,
@@ -28,27 +31,54 @@ export const usePubSub = () => {
     const id = buildID(topic, event);
     const match = subscriptionMap.get(id);
     if (match) { //Already subscribed to this topic and event, unsubscribe
-      await match.channel.unsubscribe(event);
-      subscriptionMap.set(id, undefined);
+      subscriptionMap.delete(id);
+      match.channel.unsubscribe(event);
     }
     const channel = ably.channels.get(topic);
+    const newSub: SubPubChannel = { id, topic, event, channel };
+    subscriptionMap.set(id, newSub);
+    // A replacement can share the same channel and event during recovery.
+    const isCurrent = () => subscriptionMap.get(id) === newSub;
     const standardCallback = (message) => {
       console.debug(`Received a message in realtime on topic ${id}`);
       callback(message);
     };
-    if (event) { //Filter on client-side
-      channel.subscribe(event, standardCallback);
-    } else { //Subscribe to all
-      channel.subscribe(standardCallback);
-    }
-    //Save in map
-    const newSub : SubPubChannel = {
-      id,
-      topic, 
-      event,
-      channel, 
+    const attach = () => (event
+      ? channel.subscribe(event, standardCallback) //Filter on client-side
+      : channel.subscribe(standardCallback)); //Subscribe to all
+    // Token capabilities are scoped per user at mint time
+    // (/api/realtime/token). A topic joined after that (new DM or
+    // community) is denied with 40160 and the channel goes to `failed`.
+    // In ably 1.2 subscribe() on a failed channel rejects without trying,
+    // so re-authorize once, explicitly re-attach, then subscribe again.
+    const reauthorizeAndAttach = async () => {
+      if (!isCurrent()) return;
+      if (event) channel.unsubscribe(event, standardCallback);
+      else channel.unsubscribe(standardCallback);
+      await ably.auth.authorize();
+      if (!isCurrent()) return;
+      await channel.attach(); // attach() is allowed from `failed`
+      if (isCurrent()) await attach();
     };
-    subscriptionMap.set(id, newSub);
+    const recover = async () => {
+      try {
+        await reauthorizeAndAttach();
+      } catch (retryErr) {
+        console.error(`Ably subscribe not permitted on ${id}`, retryErr);
+      }
+    };
+    if (channel.state === 'failed') {
+      // Left over from an earlier denied attempt on this topic.
+      recover();
+    } else {
+      attach().catch((err: Types.ErrorInfo) => {
+        if (err?.code !== CAPABILITY_DENIED && channel.state !== 'failed') {
+          console.error(`Ably subscribe failed on ${id}`, err);
+          return;
+        }
+        recover();
+      });
+    }
     return newSub;
   }
 
@@ -56,8 +86,8 @@ export const usePubSub = () => {
     const id = buildID(topic, event);
     const match = subscriptionMap.get(id);
     if (match) { //Already subscribed to this topic and event, unsubscribe
-      await match.channel.unsubscribe(event);
-      subscriptionMap.set(id, undefined);
+      subscriptionMap.delete(id);
+      match.channel.unsubscribe(event);
     }
   }
 

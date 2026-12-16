@@ -3,15 +3,15 @@
 // Proprietary and confidential
 // Author(s): See Git History
 
-import HttpStatus from 'http-status-codes';
-
+import { getCallerId, isConversationMember, parseBigIntId } from '@src/api2/access';
 import prisma from '@src/api2/prisma';
-import { buildID, buildSubscriptionChannel, SubEvents } from '@src/lib/ably';
+import { publicConversationInclude } from '@src/api2/publicSelects';
+import { buildSubscriptionChannel, SubEvents } from '@src/lib/ably';
 import { ablyLite } from '@src/lib/ablyServer';
+import HttpStatus from 'http-status-codes';
 
 import createHandler, { requireAuthMiddleware } from 'lib/nextconnect';
 import { paginate } from 'lib/pagination';
-import { Conversation } from 'types/prisma';
 import { SendMessageInput } from 'types/requests/conversation';
 import { Rest } from 'types/utilityTypes';
 
@@ -20,53 +20,65 @@ const handler = createHandler();
 handler.use(requireAuthMiddleware);
 
 // GET    /conversation/:id?lastId    Get messages
+// Members only: non-members (and unknown ids) get 404 so conversation
+// ids can't be probed.
 handler.get(async (req: Rest<{ id: string, lastId: string }>, res) => {
-  const { query: { id, lastId } } = req;
+  const { query: { lastId } } = req;
+  const convoId = parseBigIntId(req.query.id);
+  if (convoId === null) return res.status(HttpStatus.BAD_REQUEST).end('invalid id');
+  if (lastId !== undefined && parseBigIntId(lastId) === null) {
+    return res.status(HttpStatus.BAD_REQUEST).end('invalid lastId');
+  }
+  const meId = await getCallerId(req.authId);
+  if (meId === null) return res.status(HttpStatus.NOT_FOUND).end();
 
-  const conversation = await prisma.conversation.findUnique({
-    where: { id: BigInt(id) },
+  const conversation = await prisma.conversation.findFirst({
+    where: { id: convoId, members: { some: { id: meId } } },
+    // Members carry public profile fields only (no authId / wallets).
     include: {
-      ...Conversation.include,
+      ...publicConversationInclude,
       messages: {
-        ...Conversation.include.messages,
+        ...publicConversationInclude.messages,
         ...paginate(lastId),
       },
     },
   });
+  if (!conversation) return res.status(HttpStatus.NOT_FOUND).end();
 
   return res.json(conversation);
 });
 
 // POST   /conversation/:id           Send message
-handler.post(async (req: Rest<{ id: string }, SendMessageInput>, res) => {
-  const body = req.body;
+// The author is always the caller and the conversation always comes from
+// the route; body.authorId / body.convoId (still sent by older web
+// builds) are ignored. Caller must be a member.
+handler.post(async (req: Rest<{ id: string }, Partial<SendMessageInput>>, res) => {
+  const convoId = parseBigIntId(req.query.id);
+  if (convoId === null) return res.status(HttpStatus.BAD_REQUEST).end('invalid id');
+  const text = req.body?.text;
+  if (typeof text !== 'string' || text.trim().length === 0) {
+    return res.status(HttpStatus.BAD_REQUEST).end('text is required');
+  }
+  const meId = await getCallerId(req.authId);
+  if (meId === null || !(await isConversationMember(convoId, meId))) {
+    return res.status(HttpStatus.NOT_FOUND).end();
+  }
+
   const newMessage = await prisma.directMessage.create({
     data: {
-      author: {
-        connect: {
-          id: BigInt(body.authorId),
-        },
-      },
-      text: body.text,
-      conversation: {
-        connect: {
-          id: BigInt(body.convoId),
-        },
-      },
+      author: { connect: { id: meId } },
+      text,
+      conversation: { connect: { id: convoId } },
     },
   });
-  if (newMessage) {
-    try {
-      const pubsub = ablyLite();
-      pubsub.publish(buildSubscriptionChannel(BigInt(body.convoId)), newMessage, SubEvents.MESSAGE);
-    } catch (error) {
-      console.error(error);
-    }
-    
-    return res.status(200).json(newMessage);
-  } else {
-    return res.status(404).json({ err: 'Something went wrong, helpful, I know.' });
+  try {
+    const pubsub = ablyLite();
+    pubsub.publish(buildSubscriptionChannel(convoId), newMessage, SubEvents.MESSAGE);
+  } catch (error) {
+    console.error(error);
   }
+
+  return res.status(HttpStatus.OK).json(newMessage);
 });
 
 

@@ -4,116 +4,85 @@
 // Author(s): See Git History
 
 import { Permissions } from '@prisma/client';
-import { hasPermission } from '@src/lib/role';
-import HttpStatus from 'http-status-codes';
+import { getCallerId, parseBigIntId } from 'api2/access';
 
 import prisma from 'api2/prisma';
 import createHandler, { requireAuthMiddleware } from 'lib/nextconnect';
 import { Join, Leave } from 'types/requests/member';
+import { Rest } from 'types/utilityTypes';
 const handler = createHandler();
 handler.use(requireAuthMiddleware);
 
-// DELETE /member/:id (leave community, id is communityId)
+// A ban lives on the membership row. Leaving must never erase it.
 handler.delete(async (req: Leave, res) => {
-  const communityId = req.query.id;
-  const { id } = await prisma.user.findUnique({
-    where: {
-      authId: req.authId,
-    },
+  const communityId = parseBigIntId(req.query.id);
+  if (communityId === null) return res.status(400).end();
+  const userId = await getCallerId(req.authId);
+  if (userId === null) return res.status(403).end();
+  const membership = { communityId, userId };
+  const member = await prisma.member.findUnique({ where: { membership } });
+  if (!member || member.role === Permissions.BLOCKED) return res.status(403).end();
+  const deleted = await prisma.member.deleteMany({
+    where: { ...membership, role: { not: Permissions.BLOCKED } },
   });
-  const response = await prisma.member.delete({
-    where: {
-      membership: {
-        communityId: BigInt(communityId),
-        userId: id,
-      },
-    },
-  });
-  
-  res.json(response);
+  if (!deleted.count) return res.status(403).end();
+  res.json(member);
 });
-// ADD /member/:id (id is communityId)
-handler.post(async (req: Join, res) => {
-  const communityId = req.query.id;
-  if (!communityId) res.status(HttpStatus.BAD_REQUEST);
-  const { id, memberships } = await prisma.user.findUnique({
-    where: {
-      authId: req.authId,
-    },
-    include: {
-      memberships: {
-        where: {
-          communityId: BigInt(communityId),
-        },
-      },
-    },
-  });
 
-  if (!memberships || memberships.length === 0) {//Already a members {
-    const response = await prisma.member.create({
-      data: {
-        communityId: BigInt(communityId),
-        role: Permissions.MEMBER,
-        userId: id,
-      },
-    });
-    res.json(response);
-  } else if (memberships.length > 0) {
-    res.json(memberships[0]);
-  } else {
-    res.status(HttpStatus.INTERNAL_SERVER_ERROR);
-  }
-  
+handler.post(async (req: Join, res) => {
+  const communityId = parseBigIntId(req.query.id);
+  if (communityId === null) return res.status(400).end();
+  const userId = await getCallerId(req.authId);
+  if (userId === null) return res.status(403).end();
+  const membership = { communityId, userId };
+  const member = await prisma.member.findUnique({ where: { membership } });
+  if (member?.role === Permissions.BLOCKED) return res.status(403).end();
+  if (member) return res.json(member);
+
+  const community = await prisma.community.findUnique({
+    where: { id: communityId },
+    select: { allowJoin: true, archivedAt: true },
+  });
+  if (!community?.allowJoin || community.archivedAt) return res.status(403).end();
+  res.json(await prisma.member.create({ data: { ...membership, role: Permissions.MEMBER } }));
 });
 
 export type MemberUpdateRequest = {
   userId: bigint,
-  communityId: bigint, 
+  communityId: bigint,
   role: Permissions,
 };
 
-// PUT /member/:id (leave community, id is communityId)
-handler.put(async (req: Leave, res) => {
-  const communityId = BigInt(req.query.id as string);
-  const typedBody = req.body as MemberUpdateRequest;
-  const { id, memberships, communities } = await prisma.user.findUnique({
-    where: {
-      authId: req.authId,
-    },
-    include: {
-      memberships: {
-        where: {
-          communityId: communityId,
-        },
-      },
-      communities: {
-        where: {
-          id: communityId,
-        },
-      },
-    },
-  });
-  //Check that requesting user has permissions equal or higher to the permission they are setting
-  // communities supercedes permission since that indicates ownership
-  if (memberships && (communities || hasPermission(memberships[0].role, typedBody.role))) {
-    const response = await prisma.member.update({
-      where: {
-        membership: {
-          communityId: communityId,
-          userId: BigInt(typedBody.userId as unknown as string),
-        },
-      },
-      data: {
-        role: typedBody.role,
-      },
-    });
-    
-    res.json(response);  
-  } else {
-    console.error('You cannot set permissions of other users higher than your own');
-    res.status(HttpStatus.FORBIDDEN).end();
+handler.put(async (req: Rest<string, MemberUpdateRequest>, res) => {
+  const communityId = parseBigIntId(req.query.id);
+  const userId = parseBigIntId(req.body?.userId);
+  const role: Permissions = req.body?.role;
+  if (communityId === null || userId === null || !Object.values(Permissions).includes(role)) {
+    return res.status(400).end();
   }
-  
+  const caller = await getCallerId(req.authId);
+  if (caller === null || caller === userId || role === Permissions.OWNER) return res.status(403).end();
+
+  const community = await prisma.community.findUnique({
+    where: { id: communityId },
+    select: { ownerId: true, members: { where: { userId: caller }, select: { role: true } } },
+  });
+  if (!community || community.ownerId === userId) return res.status(403).end();
+  // Only the owner can grant or change admin roles. Ownership is never delegated here.
+  const owner = community.ownerId === caller;
+  if (!owner && (community.members[0]?.role !== Permissions.ADMIN || role === Permissions.ADMIN)) {
+    return res.status(403).end();
+  }
+  const membership = { communityId, userId };
+  const changed = await prisma.member.updateMany({
+    where: {
+      ...membership,
+      ...(owner ? {} : { role: { notIn: [Permissions.ADMIN, Permissions.OWNER] } }),
+    },
+    data: { role },
+  });
+  if (!changed.count) return res.status(403).end();
+  res.json(await prisma.member.findUnique({ where: { membership } }));
 });
 
 export default handler;
