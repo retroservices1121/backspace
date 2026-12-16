@@ -129,6 +129,14 @@ test('plainText and toRichText round-trip', () => {
   assert.equal(core.plainText('[not json'), '[not json');
   assert.equal(core.plainText('[1,2]'), '[1,2]');
   assert.equal(core.plainText('plain'), 'plain');
+  // Plain text that happens to be valid JSON (not Slate nodes) is preserved, not rendered empty.
+  assert.equal(core.plainText('{"a":1}'), '{"a":1}');
+  assert.equal(core.plainText('[{"a":1}]'), '[{"a":1}]');
+  assert.equal(core.plainText('[]'), '[]');
+  assert.equal(core.plainText('{}'), '{}');
+  assert.equal(core.plainText('[{"type":"paragraph","children":[]}]'), '[{"type":"paragraph","children":[]}]');
+  assert.equal(core.plainText('[{"type":"paragraph","children":[{"text":"hi"},{"type":"link","children":[{"text":" there"}]}]}]'), 'hi there');
+  assert.equal(core.plainText('{"text":"leaf"}'), 'leaf');
 });
 
 test('formatListTime', () => {

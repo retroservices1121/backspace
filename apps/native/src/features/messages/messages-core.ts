@@ -209,6 +209,17 @@ function inlineText(node: unknown): string {
   return '';
 }
 
+/**
+ * A Slate node is a text leaf (`{ text: string }`) or an element whose `children` is a non-empty array
+ * of Slate nodes. Anything else (e.g. a user typing `{"a":1}` or `[1,2]`) is plain text, not rich text.
+ */
+function isSlateNode(node: unknown, depth = 0): boolean {
+  if (!node || typeof node !== 'object' || Array.isArray(node) || depth > 32) return false;
+  const { text, children } = node as SlateNode;
+  if (typeof text === 'string') return true;
+  return Array.isArray(children) && children.length > 0 && children.every((child) => isSlateNode(child, depth + 1));
+}
+
 /** DM text is stringified Slate JSON (web ChatInput) or legacy plain text; returns readable text. */
 export function plainText(value: string): string {
   const trimmed = value.trim();
@@ -216,7 +227,7 @@ export function plainText(value: string): string {
   try {
     const parsed: unknown = JSON.parse(trimmed);
     const blocks = Array.isArray(parsed) ? parsed : [parsed];
-    if (!blocks.every((block) => block && typeof block === 'object')) return value;
+    if (!blocks.length || !blocks.every(isSlateNode)) return value;
     return blocks.map(inlineText).join('\n');
   } catch {
     return value;

@@ -9,14 +9,18 @@ import { publicUserSelect } from '@src/api2/publicSelects';
 import { sendJson } from '@src/lib/sendJson';
 import createHandler, { requireAuthMiddleware } from 'lib/nextconnect';
 
-/** Upper bound on conversations returned by GET /conversation. */
-const MAX_CONVERSATIONS = 100;
+type ConversationWithLatest = { createdAt: Date, messages: { createdAt: Date }[] };
 
+/** Latest activity: the newest message, else when the conversation was created. */
+const lastActivity = (c: ConversationWithLatest): number =>
+  (c.messages[0]?.createdAt ?? c.createdAt).getTime();
 
 const handler = createHandler();
 handler.use(requireAuthMiddleware);
 
-// GET    /conversation/      The caller's conversations (members + latest message).
+// GET    /conversation/      All of the caller's conversations (members + latest message),
+//                             most recently active first. Not capped: an old thread that gets a
+//                             new DM must still show up in the inbox.
 // Identity comes from req.authId only. Members carry public profile fields
 // only (no authId / wallets), unlike user/self's conversations include.
 handler.get(async (req, res) => {
@@ -29,9 +33,8 @@ handler.get(async (req, res) => {
       members: { select: publicUserSelect },
       messages: { orderBy: { createdAt: 'desc' }, take: 1 },
     },
-    orderBy: { createdAt: 'desc' },
-    take: MAX_CONVERSATIONS,
   });
+  conversations.sort((a, b) => lastActivity(b) - lastActivity(a));
   return sendJson(res.status(200), conversations);
 });
 

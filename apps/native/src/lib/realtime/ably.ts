@@ -17,6 +17,13 @@ const listeners = new Set<() => void>();
 /** Live `useAblyTopic` subscriptions per topic on the current client; a topic is detached at zero. */
 const topicRefs = new Map<string, number>();
 
+/** Ably error code: operation not permitted with the token's capability. */
+const CAPABILITY_DENIED = 40160;
+
+function isCapabilityDenied(error: unknown): boolean {
+  return !!error && typeof error === 'object' && (error as { code?: unknown }).code === CAPABILITY_DENIED;
+}
+
 function notify() { for (const listener of listeners) listener(); }
 
 /** The shared client, created on first use. Only call while signed in. */
@@ -87,9 +94,26 @@ export function useAblyTopic(topic: string | null, event: string, handler: (data
       if (active) setAttached(channel.state === 'attached' ? subscription : null);
     };
     channel.on(syncAttachment);
-    channel.subscribe(event, listener).then(syncAttachment, () => {
-      if (active) setAttached(null);
-    });
+    const fail = () => { if (active) setAttached(null); };
+    // Token capabilities are scoped per user at mint time (POST /realtime/token), so a topic joined after
+    // that (a new DM or community) is denied with 40160 and the channel goes to `failed`. Like web
+    // `usePubSub`, re-authorize once (fresh token, fresh capabilities), re-attach, then subscribe again.
+    const recover = async () => {
+      channel.unsubscribe(event, listener);
+      await realtime.auth.authorize();
+      if (!active || client !== realtime) return;
+      await channel.attach(); // attach() is allowed from `failed`
+      if (!active) return;
+      await channel.subscribe(event, listener);
+      syncAttachment();
+    };
+    const subscribe = channel.state === 'failed'
+      ? recover() // left over from an earlier denied attempt on this topic
+      : channel.subscribe(event, listener).then(syncAttachment, (error: unknown) => {
+        if (!active || (!isCapabilityDenied(error) && channel.state !== 'failed')) throw error;
+        return recover();
+      });
+    subscribe.catch(fail);
     return () => {
       active = false;
       channel.off(syncAttachment);
