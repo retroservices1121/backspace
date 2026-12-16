@@ -1,5 +1,5 @@
 import type { ApiClient } from '../client';
-import { type MarketConversation, marketConversationListSchema } from '../schemas/market';
+import { type MarketConversation, marketConversationListSchema, marketSearchListSchema } from '../schemas/market';
 
 export interface MarketConversationsFilter {
   /** Only posts about this Gate market (attached via `gateMarketId` or matched by text). */
@@ -18,4 +18,9 @@ export function getMarketConversations(client: ApiClient, filter?: MarketConvers
     ? `?marketId=${encodeURIComponent(filter.marketId)}${filter.product ? `&product=${encodeURIComponent(filter.product)}` : ''}`
     : '';
   return client.request(`/markets/conversations${query}`, { schema: marketConversationListSchema });
+}
+
+/** Gate filters while paging, before the server limits the composer suggestions. */
+export function searchMarkets(client: ApiClient, query: string) {
+  return client.request(`/markets?q=${encodeURIComponent(query)}&limit=8`, { schema: marketSearchListSchema });
 }

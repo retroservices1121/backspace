@@ -135,13 +135,13 @@ test('sortGroups orders events by summed volume or earliest close; leadMarket pi
   assert.equal(leadMarket(g('x', [m('p', 0, 1), m('q', 0, 4), m('r', 0, 4)])).id, 'q');
 });
 
-test('searchCatalog matches question or event title from two characters, capped', () => {
-  const { searchCatalog } = require('../dist/test-build/lib/gate-core.js');
-  const rows = Array.from({ length: 12 }, (_, i) => ({ id: String(i), question: `Will BTC hit ${i}?`, eventTitle: i === 0 ? 'Crypto week' : null }));
-  assert.equal(searchCatalog(rows, 'b').length, 0);
-  assert.equal(searchCatalog(rows, 'btc').length, 8);
-  assert.equal(searchCatalog(rows, 'btc', 3).length, 3);
-  assert.deepEqual(searchCatalog(rows, ' CRYPTO ').map((r) => r.id), ['0']);
+test('market search ignores short and stale input and preserves the settled query', () => {
+  const { marketSearchQuery } = require('../dist/test-build/lib/gate-core.js');
+  assert.equal(marketSearchQuery(' b ', 'b'), '');
+  assert.equal(marketSearchQuery('btc', 'bt'), '');
+  assert.equal(marketSearchQuery('', 'btc'), '');
+  assert.equal(marketSearchQuery(' AI ', 'AI'), 'AI');
+  assert.equal(marketSearchQuery('BTC & ETH', 'BTC & ETH'), 'BTC & ETH');
 });
 
 test('closingIn formats like web MarketPicker', () => {

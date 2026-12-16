@@ -1,10 +1,10 @@
 import { Image } from 'expo-image';
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { colors } from '@/constants/theme';
 import { useDebouncedValue } from '@/features/profiles/use-profiles';
-import { closingIn, type Market, searchCatalog } from '@/lib/gate';
-import { useAnyGateMarket, useGateCatalog } from './use-gate-catalog';
+import { closingIn, type Market, marketSearchQuery } from '@/lib/gate';
+import { useAnyGateMarket, useMarketSearch } from './use-gate-catalog';
 
 type Props = { value: string | null; onChange: (marketId: string | null) => void; disabled?: boolean };
 
@@ -16,13 +16,13 @@ type Props = { value: string | null; onChange: (marketId: string | null) => void
 export function MarketPicker({ value, onChange, disabled }: Props) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
-  const [selected, setSelected] = useState<Market | null>(null);
-  const debounced = useDebouncedValue(query, 250);
-  const catalog = useGateCatalog('prediction', open || Boolean(value));
-  const results = useMemo(() => searchCatalog(catalog.data ?? [], debounced), [catalog.data, debounced]);
-  const fromCatalog = value ? catalog.data?.find((market) => market.id === value) ?? null : null;
-  const display = value ? (selected?.id === value ? selected : fromCatalog) : null;
-  const existing = useAnyGateMarket(value && !display && !catalog.isPending ? value : null);
+  const [selected, setSelected] = useState<Pick<Market, 'id' | 'question' | 'imageUrl' | 'closesAt'> | null>(null);
+  const debounced = useDebouncedValue(query.trim(), 250);
+  const term = open ? marketSearchQuery(query, debounced) : '';
+  const search = useMarketSearch(term);
+  const results = search.data ?? [];
+  const display = selected?.id === value ? selected : null;
+  const existing = useAnyGateMarket(display ? null : value);
   const shown = display ?? (existing.data?.id === value ? existing.data : null);
 
   if (value && shown) {
@@ -36,7 +36,7 @@ export function MarketPicker({ value, onChange, disabled }: Props) {
       <Pressable accessibilityRole="button" accessibilityLabel="Remove market" disabled={disabled} hitSlop={6} onPress={() => { setSelected(null); onChange(null); }} style={styles.remove}><Text style={styles.removeText}>Remove</Text></Pressable>
     </View>;
   }
-  if (value && (catalog.isPending || existing.isPending)) return <View style={[styles.pill, styles.skeleton]}><ActivityIndicator color={colors.brand2} /></View>;
+  if (value && existing.isPending) return <View style={[styles.pill, styles.skeleton]}><ActivityIndicator color={colors.brand2} /></View>;
   if (value) {
     // Could not resolve the attached market (closed or removed): keep it, but let the author drop it.
     return <View style={styles.pill}>
@@ -50,7 +50,6 @@ export function MarketPicker({ value, onChange, disabled }: Props) {
     </Pressable>;
   }
 
-  const short = debounced.trim().length < 2;
   return <View style={styles.box}>
     <TextInput
       accessibilityLabel="Search markets"
@@ -62,7 +61,7 @@ export function MarketPicker({ value, onChange, disabled }: Props) {
       autoCorrect={false}
       style={styles.search}
     />
-    {short ? null : results.length ? results.map((market) => {
+    {!term ? null : results.length ? results.map((market) => {
       const closes = closingIn(market.closesAt);
       return <Pressable key={market.id} accessibilityRole="button" accessibilityLabel={`Attach ${market.question}`} onPress={() => { setSelected(market); onChange(market.id); setOpen(false); setQuery(''); }} style={({ pressed }) => [styles.result, pressed && styles.pressed]}>
         {market.imageUrl ? <Image source={{ uri: market.imageUrl }} style={styles.thumb} contentFit="cover" /> : null}
@@ -71,7 +70,7 @@ export function MarketPicker({ value, onChange, disabled }: Props) {
           {closes ? <Text style={styles.meta}>{closes === 'closed' ? 'closed' : `closes in ${closes}`}</Text> : null}
         </View>
       </Pressable>;
-    }) : <Text style={styles.none}>{catalog.isFetching ? 'Searching…' : catalog.isError ? 'Markets are unavailable right now.' : 'No matches.'}</Text>}
+    }) : <Text style={styles.none}>{search.isFetching ? 'Searching…' : search.isError ? 'Markets are unavailable right now.' : 'No matches.'}</Text>}
     <Pressable accessibilityRole="button" accessibilityLabel="Cancel market search" hitSlop={6} onPress={() => { setOpen(false); setQuery(''); }}><Text style={styles.cancel}>Cancel</Text></Pressable>
   </View>;
 }

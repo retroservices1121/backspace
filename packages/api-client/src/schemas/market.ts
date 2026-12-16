@@ -27,3 +27,10 @@ export const marketConversationSchema = z
 export type MarketConversation = z.infer<typeof marketConversationSchema>;
 
 export const marketConversationListSchema = lenientArray(marketConversationSchema);
+
+export const marketSearchListSchema = lenientArray(z.object({
+  id: z.string().min(1),
+  question: z.string().min(1),
+  imageUrl: z.string().nullable().catch(null),
+  closesAt: z.string().pipe(z.coerce.date()).nullable().catch(null),
+}));

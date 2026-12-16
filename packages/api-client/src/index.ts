@@ -33,4 +33,4 @@ export type { PrimaryWallet, Wallet } from './schemas/wallet';
 export { getPrimaryWalletAddress, getWallets } from './endpoints/wallets';
 export { marketConversationListSchema, marketConversationSchema } from './schemas/market';
 export type { MarketConversation } from './schemas/market';
-export { getMarketConversations, type MarketConversationsFilter } from './endpoints/markets';
+export { getMarketConversations, searchMarkets, type MarketConversationsFilter } from './endpoints/markets';

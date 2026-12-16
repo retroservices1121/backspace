@@ -257,14 +257,10 @@ export function leadMarket(group: EventGroup): Market {
   return group.markets.reduce((best, market) => (market.volume24h > best.volume24h ? market : best), group.markets[0]);
 }
 
-/**
- * Typeahead over the loaded catalog, like web's MarketPicker (`/api/markets?q=&limit=8`): case-insensitive
- * question / event title match, at least two characters, at most `limit` rows.
- */
-export function searchCatalog(markets: readonly Market[], query: string, limit = 8): Market[] {
-  const needle = query.trim().toLowerCase();
-  if (needle.length < 2) return [];
-  return markets.filter((market) => `${market.question} ${market.eventTitle ?? ''}`.toLowerCase().includes(needle)).slice(0, limit);
+/** Only search once the current input has settled and meets the web picker minimum. */
+export function marketSearchQuery(input: string, debounced: string): string {
+  const query = input.trim();
+  return query.length >= 2 && query === debounced ? query : '';
 }
 
 /** "3d" / "5h" / "closed" until `closesAt`, like web MarketPicker `closingIn`; null when there is no close date. */

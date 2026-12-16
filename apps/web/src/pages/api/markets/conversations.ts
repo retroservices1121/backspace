@@ -5,7 +5,7 @@ import createHandler from '@src/lib/nextconnect';
 import { readablePost } from '@src/lib/postAccess';
 import { ensureGatePostReference } from '@src/lib/markets/gatePostReference';
 import { matchConversationToMarket } from '@src/lib/markets/matchConversation';
-import { gateCatalogAdapter, GatePredictionAdapter } from '@backspace/markets';
+import { gateCatalogAdapter, GatePredictionAdapter, type VenueMarket } from '@backspace/markets';
 import { parseGateProduct, productsFor } from '@src/lib/gate/product';
 
 function plainText(value: string): string {
@@ -44,30 +44,37 @@ handler.get(async (req, res) => {
   res.setHeader('Cache-Control', 'private, no-store, max-age=0');
   await ensureGatePostReference();
 
-  const adapter = new GatePredictionAdapter();
-  const catalog = await adapter.listMarkets({ limit: 100 });
-  const liveMarkets: any[] = catalog.markets.filter(
-    (market) => market.status === 'ACTIVE' && market.acceptingOrders !== false,
-  );
-
   // `?marketId=` (optional `product`): posts about one market, Prediction or
   // Event Contracts. Attached posts are looked up directly so they are not
   // limited to the recent window or to the Prediction catalog.
   const rawMarketId = Array.isArray(req.query.marketId) ? req.query.marketId[0] : req.query.marketId;
-  let target: any = null;
+  let target: VenueMarket | null = null;
+  let lookupFailed = false;
   if (rawMarketId) {
     for (const product of productsFor(parseGateProduct(req.query.product, 'all'))) {
-      // eslint-disable-next-line no-await-in-loop
-      target = await gateCatalogAdapter(product, process.env.GATE_DEXBUILDER_API_URL)
-        .getMarket({ venue: 'GATE', externalId: rawMarketId })
-        .catch(() => null);
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        target = await gateCatalogAdapter(product, process.env.GATE_DEXBUILDER_API_URL)
+          .getMarket({ venue: 'GATE', externalId: rawMarketId });
+      } catch {
+        lookupFailed = true;
+      }
       if (target) break;
     }
     if (!target) {
-      res.json([]);
+      res.status(lookupFailed ? 502 : 404).json({
+        error: lookupFailed ? 'Market lookup unavailable' : 'Market not found',
+      });
       return;
     }
   }
+
+  // Prediction markets compete for text matches only in the Prediction feed.
+  const liveMarkets = target?.product === 'event_contracts'
+    ? []
+    : (await new GatePredictionAdapter().listMarkets({ limit: 100 })).markets.filter(
+      (market) => market.status === 'ACTIVE' && market.acceptingOrders !== false,
+    );
 
   const select = {
     uuid: true,
