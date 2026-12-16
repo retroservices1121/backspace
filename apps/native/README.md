@@ -18,6 +18,7 @@ It does not wrap the existing website. Screens are built with React Native compo
 - Profile reads the Backspace user from `GET /api/user/self`
 - Shared brand tokens (`@backspace/shared`) and typed API client (`@backspace/api-client`)
 - Gate markets and portfolio, behind a feature flag (off by default)
+- Settings (from the account sheet and the Profile tab): account summary and edit profile, appearance (dark or light), security (sign out, account removal by email), read-only wallet addresses with copy, legal links and app version
 
 ## Tabs and routes
 
@@ -29,22 +30,46 @@ Routes live in `src/app/` (Expo Router):
 | `sign-in.tsx` | Heading is the Backspace wordmark with "Sign in to Backspace". "Continue with Apple" (iOS), "Continue with Google" (only when configured and Apple is available on iOS), and email + 6-digit code. Android offers email only. No close/back control |
 | `onboarding.tsx` | First-run profile setup (photo, username, display name, date of birth). No tab bar, no back control |
 | `(tabs)/home/` | Home tab (own Stack): top bar (wordmark + avatar → account sheet), feed filter strip (For you · Discover · Following · Communities, plus Markets with the flag), infinite post list with pull-to-refresh |
-| `(tabs)/communities/` | Communities tab (own Stack; placeholder) |
+| `(tabs)/communities/` | Communities tab (own Stack): your communities and Discover |
 | `(tabs)/new-post.tsx` | Route behind the centre "+" tab; its button opens `/compose` instead (a direct link redirects to Home) |
-| `(tabs)/messages/` | Messages tab (own Stack; placeholder) |
-| `(tabs)/profile/` | Profile tab (own Stack): name, @username, sign out |
+| `(tabs)/messages/` | Messages tab (own Stack; placeholder until the messages phase lands) |
+| `(tabs)/profile/` | Profile tab (own Stack): your profile, search, and an account menu (Edit profile, Settings, Sign out) |
 | `post/[uuid].tsx` | Post thread: the post, replies (like; long-press your own to delete) and a docked reply box. Records a view |
 | `compose.tsx` | Composer modal: text (12,000 characters), one image, audience (timeline or a community channel you can write to), replies toggle. `?edit=<uuid>` edits your own post |
-| `bookmarks.tsx` | Your bookmarked posts |
-| `settings.tsx` | Settings placeholder (account email, sign out) |
-| `u/[username].tsx` | Profile stub for @mentions and post authors |
-| `(tabs)/markets.tsx`, `(tabs)/portfolio.tsx`, `market/[id].tsx` | Thin routes for the markets feature; redirect to `/` when the flag is off |
+| `bookmarks.tsx` | Your latest 50 bookmarked posts with pull-to-refresh (`GET /users/me/bookmarks`) |
+| `communities/create.tsx` | Create-community modal |
+| `community/[uuid]/index.tsx`, `community/[uuid]/members.tsx`, `community/[uuid]/channel/[channelUuid].tsx` | Community page, members, and channel chat (locked rooms show a neutral "not available in the app" notice) |
+| `user/[username]/index.tsx`, `user/[username]/followers.tsx`, `user/[username]/following.tsx` | Profiles and follow lists |
+| `u/[username].tsx` | Legacy profile path from @mentions and post authors; redirects to `/user/[username]` |
+| `search.tsx` | User search |
+| `settings/index.tsx` | Settings list: Account (display name, username, email, Edit profile), Appearance, Security, Wallet, Billing note, Terms/Privacy, Sign out, app version |
+| `settings/profile.tsx` | Edit profile (photo, banner, display name, bio) |
+| `settings/appearance.tsx` | Dark (default) or Light theme; saved on the device and applied after a restart |
+| `settings/security.tsx` | Passwordless sign-in copy, sign out of this device, account removal via `mailto:support@backspacethat.com` (+ copy account id) |
+| `settings/wallet.tsx` | Read-only wallet addresses (`GET /wallets` plus the CDP wallet address even when trading is inactive from `GET /native/markets/account`, ordered by `GET /users/me/primary-wallet`) with copy; Gate copy and Trading wallet/Portfolio links only when the markets flag is on |
+| `(tabs)/markets.tsx`, `(tabs)/portfolio.tsx`, `market/[id].tsx`, `market/funding.tsx` | Thin routes for the markets feature; redirect to `/` when the flag is off |
 
 The tab bar mirrors the web mobile bar: **Home · Communities · + · Messages · Profile**. With the markets flag on it is **Home · Markets · + · Portfolio · Profile**, and Communities and Messages move to the account sheet. The centre **+** opens the composer modal. The Profile tab shows your avatar. Tab bar height and padding follow the device safe-area insets. Android hardware back uses the default tab `backBehavior` (`firstRoute`; `(tabs)/_layout.tsx` does not override it):
 
 - Inside a tab, back first pops that tab's own stack.
 - At the root of any other tab, back switches to the Home tab instead of exiting.
 - At the root of Home, back exits the app.
+
+## Settings
+
+Settings opens from the account sheet (Home avatar) and from the Profile tab's account menu. The account sheet links to Profile, Home, Communities, Messages, Bookmarks and Settings, with sign out and flag-gated Markets and Portfolio entries. Wallet is reached from Settings.
+
+Screens live in `src/features/settings/` (route files in `src/app/settings/` only import them). They follow the web settings pages (`apps/web/src/pages/settings/*`):
+
+- **Account**: display name, @username and sign-in email (read-only). "Edit profile" opens `/settings/profile`, the profile editor from the profiles feature (`src/features/profiles/edit-profile-screen.tsx`): photo, banner, display name and bio (the server identifies the user from the session).
+- **Notifications**: omitted. Web's notifications page is a placeholder with no real settings.
+- **Appearance**: Dark (default) and Light, as on web. The choice is stored with `expo-secure-store` and read synchronously at launch by `src/constants/theme.ts`, which exports the matching palette (`src/lib/appearance-core.ts`: dark tokens from `@backspace/shared`, light tokens from the web light theme with the purple brand). Screens build their styles from `colors` at module load, so changing the theme offers "Restart now" (`expo-updates` reload). The navigation theme, status bar and system UI follow the mode. Use `colors.*` tokens only (no hard-coded colours) so both themes work.
+- **Security**: passwordless sign-in copy, "Sign out of this device" (revokes the session with `POST /api/auth/logout`). There is no "sign out everywhere" endpoint. Account deletion mirrors web: an email to `support@backspacethat.com` (subject "Account removal", account id in the body) plus a copy-account-id row. **App Store guideline 5.1.1(v) requires in-app account deletion; a server endpoint for that still needs to be built.**
+- **Wallet**: read-only list of the account's addresses (chain, embedded/linked, primary), tap to copy (`expo-clipboard`): stored `Wallet` rows plus the Coinbase CDP embedded wallet even when trading is inactive (kept in `GateAccount`, read from `GET /native/markets/account`), deduplicated by address. No sends, swaps or token trades. With the markets flag on, the web Gate copy and links to the trading wallet (`market/funding`) and Portfolio are shown; with it off, no market wording appears.
+- **Billing / Creator**: Stripe subscriptions and creator payouts are not offered in the app (App Store rules). A neutral "not available in the app" note is shown, with no purchase button or external payment link.
+- **Legal**: Terms and Privacy open in the in-app browser (`expo-web-browser`), same URLs as web. The footer shows the app version and build (`expo-application`).
+
+Settings data uses `getWallets` / `getPrimaryWalletAddress` from `@backspace/api-client` and the Gate account endpoint, with keys in `src/features/settings/query-keys.ts`. Pure helpers (mailto, address formatting, wallet merge/ordering, version label) are in `settings-core.ts` and covered by `test/settings-core.test.cjs`.
 
 ## Auth gate
 
@@ -55,7 +80,7 @@ Signed-out people cannot open any tab. `AuthGateProvider` (`src/auth/auth-gate.t
 | `loading` | Session restoring, or `useMe` has not answered yet | `index` only (branded wordmark + spinner; the tabs never flash) |
 | `signed-out` | No session (including when sign-in is not configured) | `/sign-in` |
 | `needs-onboarding` | `useMe()` succeeded with JSON `null` (no User row), or with a User row missing any of avatar, username, display name or date of birth (`isOnboardingComplete()` in `src/lib/onboarding-core.ts`) | `/onboarding` |
-| `ready` | Signed in with a complete Backspace profile (avatar, username, display name and date of birth saved) | `(tabs)` (Home, Communities, Messages, Profile, and Markets/Portfolio when flagged), `post/[uuid]`, `compose`, `bookmarks`, `settings`, `u/[username]` and `market/[id]` |
+| `ready` | Signed in with a complete Backspace profile (avatar, username, display name and date of birth saved) | `(tabs)` (Home, Communities, Messages, Profile, and Markets/Portfolio when flagged), `post/[uuid]`, `compose`, `bookmarks`, `communities/create`, `community/*`, `user/*`, `u/[username]`, `search`, `settings/*`, `market/[id]` and `market/funding` |
 | `error` | `useMe()` failed with anything other than 401 | `index` only, with "Try again" and "Use a different account" (never the onboarding form) |
 | `expired` | `useMe()` returned 401 and clearing the session failed | `index` only, with "Sign in again" |
 
@@ -64,7 +89,7 @@ A 401 from `/user/self` signs the person out automatically, so they land on sign
 The root `Stack` wraps each group of routes in `Stack.Protected` keyed on that status. `index` is listed first and is never protected. Whenever a guard denies a route (cold start, deep link, hardware/system back, or a guard flipping), Expo Router falls back to `index`, which forwards to the right place. When a guard turns false, Expo Router also drops that route's history. So after sign-out, back cannot return to the tabs, and back cannot skip onboarding. A deep link opened while signed out or mid-onboarding is not resumed afterwards: the person lands on Home.
 
 - Sign-in has no close control. After sign-in succeeds, the sign-in guard turns off and the gate sends the person to onboarding or Home. A signed-in person who opens `/sign-in` is forwarded the same way.
-- Sign out (Profile, the account sheet, Settings, or "Use a different account" on onboarding/error) calls the gate's `signOut()`, which revokes the server session (`POST /api/auth/logout`), clears the stored tokens and the query cache, then replaces to `/sign-in`.
+- Sign out (Profile, the account sheet, Settings, Settings → Security, or "Use a different account" on onboarding/error) calls the gate's `signOut()`, which revokes the server session (`POST /api/auth/logout`), clears the stored tokens and the query cache, then replaces to `/sign-in`.
 
 ## Onboarding
 

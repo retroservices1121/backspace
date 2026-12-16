@@ -28,3 +28,6 @@ export { createPostReply, getPostByUuid, getPostReplies, setPostBookmarked, setP
 export { conversationListSchema, conversationRowSchema, conversationSchema, directMessageSchema, DM_PAGE_SIZE, dmUserSchema, userSearchResultsSchema } from './schemas/conversation';
 export type { Conversation, ConversationRow, DirectMessage, DmMedia, DmUser } from './schemas/conversation';
 export { addConversationMember, createConversation, deleteDirectMessage, editDirectMessage, getConversation, getConversations, leaveConversation, searchUsers as searchDmUsers, sendDirectMessage } from './endpoints/conversations';
+export { primaryWalletSchema, walletListSchema, walletSchema } from './schemas/wallet';
+export type { PrimaryWallet, Wallet } from './schemas/wallet';
+export { getPrimaryWalletAddress, getWallets } from './endpoints/wallets';

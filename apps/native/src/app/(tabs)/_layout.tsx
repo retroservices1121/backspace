@@ -2,7 +2,7 @@ import { router, Tabs } from 'expo-router';
 import { Platform, Pressable, type StyleProp, StyleSheet, View, type ViewStyle } from 'react-native';
 import { Avatar } from '@/components/avatar';
 import { BagIcon, CommunitiesIcon, HomeIcon, MarketsIcon, MessagesIcon, PlusIcon } from '@/components/icons';
-import { colors } from '@/constants/theme';
+import { chrome, colors } from '@/constants/theme';
 import { useTabBarHeight } from '@/hooks/use-tab-bar-height';
 import { useViewer } from '@/hooks/use-viewer';
 import { FEATURE_MARKETS } from '@/lib/flags';
@@ -55,7 +55,7 @@ export default function TabLayout() {
   </Tabs>;
 }
 const styles = StyleSheet.create({
-  bar: { position: 'absolute', backgroundColor: 'rgba(8,7,13,0.98)', borderTopColor: colors.line, paddingTop: 7 },
+  bar: { position: 'absolute', backgroundColor: chrome.bar, borderTopColor: colors.line, paddingTop: 7 },
   label: { fontSize: 10, fontWeight: '600', marginTop: 2 },
   composeSlot: { alignItems: 'center', justifyContent: 'center' },
   compose: { width: 46, height: 46, borderRadius: 23, backgroundColor: colors.brand, alignItems: 'center', justifyContent: 'center', shadowColor: colors.brand, shadowOpacity: 0.55, shadowRadius: 11, shadowOffset: { width: 0, height: 6 }, elevation: 6 },

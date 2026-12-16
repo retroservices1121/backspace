@@ -3,6 +3,7 @@
 import prisma from '@src/api2/prisma';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
 import HttpStatus from 'http-status-codes';
+import { sendJson } from '@src/lib/sendJson';
 
 const handler = createHandler({ logRequestBody: false });
 handler.use(requireAuthMiddleware);
@@ -21,8 +22,20 @@ handler.use(async (req, res) => {
   const wallets = await prisma.wallet.findMany({
     where: { userId: user.id },
     orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
+    // Safe, display-only fields. id is a BigInt, so serialize through sendJson.
+    select: {
+      id: true,
+      uuid: true,
+      chain: true,
+      address: true,
+      isPrimary: true,
+      custodial: true,
+      source: true,
+      verifiedAt: true,
+      createdAt: true,
+    },
   });
-  res.json(wallets);
+  sendJson(res.status(200), wallets);
 });
 
 export default handler;

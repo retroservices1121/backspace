@@ -8,7 +8,7 @@ import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollVie
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { currentSession } from '@/auth/token-store';
 import { LoadingState } from '@/components/screen-state';
-import { colors } from '@/constants/theme';
+import { chrome, colors } from '@/constants/theme';
 import { useMe } from '@/hooks/use-me';
 import { apiClient } from '@/lib/api/client';
 import { queryKeys } from '@/lib/api/query-keys';
@@ -140,11 +140,11 @@ function EditProfileForm({ initial, uuid, username, avatarMedia, bannerMedia }: 
     <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingBottom: insets.bottom + 32 }}>
       <Pressable accessibilityRole="button" accessibilityLabel="Change banner" disabled={saving} onPress={() => pick('BANNER')} style={styles.banner}>
         {bannerUri ? <Image accessibilityIgnoresInvertColors source={{ uri: bannerUri }} contentFit="cover" style={StyleSheet.absoluteFill} /> : null}
-        <View style={styles.photoBadge}><CameraIcon color={colors.ink} /></View>
+        <View style={styles.photoBadge}><CameraIcon color={chrome.onScrim} /></View>
       </Pressable>
       <Pressable accessibilityRole="button" accessibilityLabel="Change profile photo" disabled={saving} onPress={() => pick('AVATAR')} style={styles.avatarWrap}>
         <ProfileAvatar uri={avatarUri} size={88} />
-        <View style={[styles.photoBadge, styles.avatarBadge]}><CameraIcon color={colors.ink} /></View>
+        <View style={[styles.photoBadge, styles.avatarBadge]}><CameraIcon color={chrome.onScrim} /></View>
       </Pressable>
       <View style={styles.form}>
         <Field label="Display name" value={draft.name} onChangeText={(name) => setDraft((d) => ({ ...d, name }))} max={MAX_NAME_LENGTH} error={errors.name} editable={!saving} />
@@ -183,7 +183,7 @@ const styles = StyleSheet.create({
   saveText: { color: colors.ink, fontWeight: '800', fontSize: 14 },
   disabled: { opacity: 0.45 },
   banner: { height: 128, backgroundColor: colors.surfaceRaised, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
-  photoBadge: { width: 40, height: 40, borderRadius: 20, backgroundColor: 'rgba(8,7,13,0.6)', alignItems: 'center', justifyContent: 'center' },
+  photoBadge: { width: 40, height: 40, borderRadius: 20, backgroundColor: chrome.scrim, alignItems: 'center', justifyContent: 'center' },
   avatarWrap: { marginTop: -44, marginLeft: 16, alignSelf: 'flex-start', borderRadius: 48, borderWidth: 4, borderColor: colors.canvas, alignItems: 'center', justifyContent: 'center' },
   avatarBadge: { position: 'absolute' },
   form: { padding: 16, gap: 18 },

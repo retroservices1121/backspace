@@ -73,14 +73,14 @@ export default function SignInScreen() {
         </Pressable> : null}
         <View style={styles.dividerRow}><View style={styles.dividerLine} /><Text style={styles.dividerText}>or</Text><View style={styles.dividerLine} /></View>
       </View> : null}
-      <TextInput autoCapitalize="none" autoComplete="email" autoCorrect={false} editable={!sent && !busy} keyboardType="email-address" onChangeText={setEmail} placeholder="Email address" placeholderTextColor={colors.ink3} style={styles.input} textContentType="emailAddress" value={email} />
-      {sent ? <TextInput autoComplete="one-time-code" autoFocus keyboardType="number-pad" maxLength={6} onChangeText={(value) => setCode(value.replace(/\D/g, ''))} placeholder="6-digit code" placeholderTextColor={colors.ink3} style={[styles.input, styles.code]} textContentType="oneTimeCode" value={code} /> : null}
-      <Pressable disabled={busy} onPress={submit} style={({ pressed }) => [styles.button, pressed && styles.pressed, busy && styles.disabled]}>
+      <TextInput accessibilityLabel="Email address" autoCapitalize="none" autoComplete="email" autoCorrect={false} editable={!sent && !busy} keyboardType="email-address" onChangeText={setEmail} placeholder="Email address" placeholderTextColor={colors.ink3} style={styles.input} textContentType="emailAddress" value={email} />
+      {sent ? <TextInput accessibilityLabel="6-digit code" autoComplete="one-time-code" autoFocus keyboardType="number-pad" maxLength={6} onChangeText={(value) => setCode(value.replace(/\D/g, ''))} placeholder="6-digit code" placeholderTextColor={colors.ink3} style={[styles.input, styles.code]} textContentType="oneTimeCode" value={code} /> : null}
+      <Pressable accessibilityRole="button" accessibilityState={{ disabled: busy, busy }} disabled={busy} onPress={submit} style={({ pressed }) => [styles.button, pressed && styles.pressed, busy && styles.disabled]}>
         {busy ? <ActivityIndicator color={colors.ink} /> : <Text style={styles.buttonText}>{sent ? 'Verify and continue' : 'Continue with email'}</Text>}
       </Pressable>
       {sent ? <View style={styles.links}>
-        <Pressable disabled={busy} onPress={() => { void resend(); }}><Text style={styles.link}>Resend code</Text></Pressable>
-        <Pressable disabled={busy} onPress={() => { setSent(false); setCode(''); setLocalError(null); }}><Text style={styles.link}>Use a different email</Text></Pressable>
+        <Pressable accessibilityRole="button" hitSlop={8} disabled={busy} onPress={() => { void resend(); }}><Text style={styles.link}>Resend code</Text></Pressable>
+        <Pressable accessibilityRole="button" hitSlop={8} disabled={busy} onPress={() => { setSent(false); setCode(''); setLocalError(null); }}><Text style={styles.link}>Use a different email</Text></Pressable>
       </View> : null}
       {message ? <Text style={styles.error}>{message}</Text> : null}
     </View>
