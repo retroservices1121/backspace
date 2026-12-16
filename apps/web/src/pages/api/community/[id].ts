@@ -23,8 +23,8 @@ handler
       },
     });
     if (!community) return res.status(HttpStatus.NOT_FOUND).end();
-    const { _count, ...preview } = community;
-    return res.json({ ...preview, id: preview.id.toString(), memberCount: _count.members });
+    const { _count: counts, ...preview } = community;
+    return res.json({ ...preview, id: preview.id.toString(), memberCount: counts.members });
   })
   .put(async (req, res) => {
     const { 
