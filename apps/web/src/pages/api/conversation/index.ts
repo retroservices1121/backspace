@@ -31,7 +31,8 @@ handler.get(async (req, res) => {
     where: { members: { some: { id: meId } } },
     include: {
       members: { select: publicUserSelect },
-      messages: { orderBy: { createdAt: 'desc' }, take: 1 },
+      // Media too, so attachment-only latest messages preview as "Photo"/"Video", not a blank message.
+      messages: { orderBy: { createdAt: 'desc' }, take: 1, include: { media: true } },
     },
   });
   conversations.sort((a, b) => lastActivity(b) - lastActivity(a));

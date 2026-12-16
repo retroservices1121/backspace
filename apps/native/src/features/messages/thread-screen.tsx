@@ -70,9 +70,9 @@ export function ThreadScreen({ conversationId }: { conversationId: string }) {
       showName={isGroup}
       onLongPress={onLongPress}
     />}
-    onEndReached={() => { if (query.hasNextPage && !query.isFetching) query.fetchNextPage().catch(() => undefined); }}
+    onEndReached={() => { if (thread.hasOlder) thread.loadOlder(); }}
     onEndReachedThreshold={0.4}
-    ListFooterComponent={query.isFetchingNextPage ? <ActivityIndicator color={colors.brand2} style={styles.older} /> : null}
+    ListFooterComponent={thread.loadingOlder ? <ActivityIndicator color={colors.brand2} style={styles.older} /> : null}
     contentContainerStyle={styles.listContent}
     keyboardDismissMode="interactive"
     keyboardShouldPersistTaps="handled"

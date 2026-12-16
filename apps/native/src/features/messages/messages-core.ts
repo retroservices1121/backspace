@@ -180,6 +180,24 @@ export function nextCursor(page: ThreadPage | undefined): string | undefined {
 }
 
 /**
+ * Merges an older page (fetched with `lastId = cursor`) into the pages as they are NOW, not as they were
+ * when the fetch started, so sends, edits and deletes that landed while it was in flight survive. Every
+ * fetched message is older than `cursor`, which was the oldest loaded id: none can have been touched
+ * locally. Returns null when the history already ends (nothing to append) or another load already went
+ * below `cursor`. (A history restart while in flight must be detected by the caller, e.g. an epoch: a
+ * local delete of the oldest message also moves the oldest loaded id up, so ids alone cannot tell.)
+ */
+export function appendOlderPage<M extends DmMessageLike, P extends ThreadPage<M>>(
+  pages: readonly P[], older: P, cursor: string,
+): P[] | null {
+  const last = pages[pages.length - 1];
+  if (!last?.hasMore) return null;
+  const oldest = minId(loadedIds(pages));
+  if (oldest !== undefined && compareIds(oldest, cursor) < 0) return null;
+  return [...pages, older];
+}
+
+/**
  * Re-chunks loaded pages into server-shaped pages of `pageSize` by descending id, with each page's
  * `lastId` param the lowest id of the page above it. Realtime refreshes and local sends add messages to
  * the newest page; without this it grows past the size of the newest refresh window, and the messages it

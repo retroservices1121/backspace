@@ -50,7 +50,7 @@ export function NewMessageScreen({ conversationId }: { conversationId?: string }
     </View>;
   }
 
-  const toggle = (user: DmUser) => { setError(null); setSelected((current) => toggleSelection(current, user)); };
+  const toggle = (user: DmUser) => { if (busy) return; setError(null); setSelected((current) => toggleSelection(current, user)); };
 
   const submit = () => {
     if (!selected.length || busy) return;
@@ -113,7 +113,7 @@ export function NewMessageScreen({ conversationId }: { conversationId?: string }
       {search.isFetching ? <ActivityIndicator color={colors.brand2} size="small" /> : null}
     </View>
     {selected.length ? <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips} keyboardShouldPersistTaps="handled" style={styles.chipBar}>
-      {selected.map((user) => <Pressable key={user.id} onPress={() => toggle(user)} style={styles.chip} accessibilityRole="button" accessibilityLabel={`Remove ${displayName(user)}`}>
+      {selected.map((user) => <Pressable key={user.id} onPress={() => toggle(user)} disabled={busy} style={[styles.chip, busy && styles.chipDisabled]} accessibilityRole="button" accessibilityLabel={`Remove ${displayName(user)}`} accessibilityState={{ disabled: busy }}>
         <UserAvatar user={user} size={22} />
         <Text style={styles.chipText} numberOfLines={1}>@{user.username}</Text>
         <CloseIcon color={colors.ink2} width={14} height={14} />
@@ -128,7 +128,7 @@ export function NewMessageScreen({ conversationId }: { conversationId?: string }
       contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
       renderItem={({ item }) => {
         const picked = selectedIds.has(item.id);
-        return <Pressable onPress={() => toggle(item)} style={({ pressed }) => [styles.row, pressed && styles.pressed]} accessibilityRole="checkbox" accessibilityState={{ checked: picked }} accessibilityLabel={`${displayName(item)}, @${item.username}`}>
+        return <Pressable onPress={() => toggle(item)} disabled={busy} style={({ pressed }) => [styles.row, pressed && styles.pressed, busy && styles.rowDisabled]} accessibilityRole="checkbox" accessibilityState={{ checked: picked, disabled: busy }} accessibilityLabel={`${displayName(item)}, @${item.username}`}>
           <UserAvatar user={item} size={42} />
           <View style={styles.rowBody}>
             <Text style={styles.name} numberOfLines={1}>{item.name?.trim() || item.username}</Text>
@@ -157,6 +157,8 @@ const styles = StyleSheet.create({
   error: { color: colors.pink2, fontSize: 13, paddingHorizontal: 16, paddingBottom: 8 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingVertical: 10 },
   pressed: { backgroundColor: colors.surface },
+  rowDisabled: { opacity: 0.5 },
+  chipDisabled: { opacity: 0.5 },
   rowBody: { flex: 1, minWidth: 0 },
   name: { color: colors.ink, fontSize: 15, fontWeight: '800' },
   handle: { color: colors.ink3, fontSize: 13, marginTop: 2 },

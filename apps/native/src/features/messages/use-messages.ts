@@ -23,6 +23,7 @@ import { conversationKeys, queryKeys } from '@/lib/api/query-keys';
 import { useAblyTopic } from '@/lib/realtime/ably';
 import {
   addMembersError,
+  appendOlderPage,
   conversationTopic,
   DM_MESSAGE_EVENT,
   findDirectConversation,
@@ -153,7 +154,13 @@ export function useConversationThread(conversationId: string) {
   const localVersion = useRef(0);
   const bumpLocalVersion = useCallback(() => {
     localVersion.current += 1;
-  }, []);
+    // A full TanStack refetch in flight (e.g. after adding members) writes back pages it fetched before
+    // this change landed in the cache: queue a refresh so it is reconciled once that refetch settles.
+    if (queryClient.isFetching({ queryKey: key })) {
+      pending.current = true;
+      setSignal((value) => value + 1);
+    }
+  }, [queryClient, key]);
 
   const query = useInfiniteQuery({
     queryKey: key,
@@ -188,6 +195,33 @@ export function useConversationThread(conversationId: string) {
   // Bumped whenever loaded history is restarted from a fresh window: an older-page reconcile that started
   // before may cover a range that is no longer loaded, so its result is dropped.
   const historyEpoch = useRef(0);
+
+  // Load older history. Not TanStack's fetchNextPage: that writes back the pages as they were when it
+  // started, undoing sends/edits/deletes that landed meanwhile. The fetched page is merged into the
+  // cache as it is when the response arrives instead (dropped if history was restarted meanwhile).
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const loadingOlderRef = useRef(false);
+  const hasOlder = nextCursor(query.data?.pages[query.data.pages.length - 1]) !== undefined;
+  const loadOlder = useCallback(() => {
+    const data = queryClient.getQueryData<Pages>(key);
+    const cursor = nextCursor(data?.pages[data.pages.length - 1]);
+    if (lostRef.current || loadingOlderRef.current || cursor === undefined || queryClient.isFetching({ queryKey: key })) return;
+    loadingOlderRef.current = true;
+    setLoadingOlder(true);
+    const original = queryClient.getQueryCache().find({ queryKey: key });
+    const epoch = historyEpoch.current;
+    fetchPage(conversationId, cursor).then((page) => {
+      if (!original || original !== queryClient.getQueryCache().find({ queryKey: key })) return;
+      queryClient.setQueryData<Pages>(key, (current) => {
+        if (!current || epoch !== historyEpoch.current) return current;
+        const merged = appendOlderPage(current.pages, page, cursor);
+        return merged ? toPages(merged) : current;
+      });
+    }).catch(onBackgroundError).finally(() => {
+      loadingOlderRef.current = false;
+      setLoadingOlder(false);
+    });
+  }, [queryClient, key, conversationId, onBackgroundError]);
 
   // Reconcile the newest messages without refetching every loaded page. Deletes are judged against the
   // cache snapshot taken before fetching, so messages sent meanwhile are kept.
@@ -291,7 +325,7 @@ export function useConversationThread(conversationId: string) {
     },
   });
 
-  return { query, conversation, messages, unavailable, connected, send, edit, remove };
+  return { query, conversation, messages, unavailable, connected, hasOlder, loadingOlder, loadOlder, send, edit, remove };
 }
 
 /** Leaves a conversation (deleted server-side when the caller was its last member). */

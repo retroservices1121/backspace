@@ -157,6 +157,8 @@ const removeConversation = createAsyncThunk<void, bigint>(
 
 type ConversationState = Conversation & {
   newestSyncedId?: bigint;
+  /** Ids deleted locally: an in-flight refresh that started before the delete must not restore them. */
+  deletedIds?: string[];
   lastId: bigint;
   canPaginate: boolean;
   messages: Types.DirectMessage[];
@@ -204,7 +206,9 @@ export const directMessageSlice = createSlice({
       }
 
       // No duplicates. Can probably be done better/cleaner
+      const deleted = new Set(conversation.deletedIds ?? []);
       for (const msg of messages) {
+        if (deleted.has(msg.id.toString())) continue;
         if (conversation.messages.findIndex(m => m.id === msg.id) === -1) {
           conversation.messages.push(msg);
         }
@@ -222,7 +226,9 @@ export const directMessageSlice = createSlice({
         || BigInt(messages[0].id) > BigInt(conversation.newestSyncedId))) {
         conversation.newestSyncedId = messages[0].id;
       }
+      const deleted = new Set(conversation.deletedIds ?? []);
       for (const msg of messages) {
+        if (deleted.has(msg.id.toString())) continue;
         if (conversation.messages.findIndex(m => m.id === msg.id) === -1) {
           conversation.messages.push(msg);
         }
@@ -232,6 +238,8 @@ export const directMessageSlice = createSlice({
     deleteMessage(state, { payload }: PayloadAction<DirectMessage>) {
       const convo = state.conversations[state.activeConversation.toString()];
       convo.messages = convo.messages.filter(m => m.id !== payload.id);
+      // Message ids are never reused, so remembering deletions for the session is safe.
+      convo.deletedIds = [...(convo.deletedIds ?? []), payload.id.toString()];
     },
     editMessage(state, { payload }: PayloadAction<DirectMessage>) {
       const convo = state.conversations[state.activeConversation.toString()];

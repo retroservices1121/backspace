@@ -312,3 +312,37 @@ test('isRefreshCurrent drops refreshes that raced a local mutation', () => {
   assert.equal(core.isRefreshCurrent(3, 3), true);
   assert.equal(core.isRefreshCurrent(3, 4), false);
 });
+
+test('appendOlderPage merges into the current cache, keeping sends/edits/deletes made while loading', () => {
+  // Snapshot when "load older" started: newest page 6..5, older page 4..3, more history below 3.
+  const atStart = [
+    { messages: [msg('6', '2026-01-01T00:00:06Z'), msg('5', '2026-01-01T00:00:05Z')], hasMore: true },
+    { messages: [msg('4', '2026-01-01T00:00:04Z'), msg('3', '2026-01-01T00:00:03Z')], hasMore: true },
+  ];
+  const cursor = core.nextCursor(atStart[atStart.length - 1]);
+  assert.equal(cursor, '3');
+  // While the older page is in flight: a send (7), an edit (5) and a delete (4) land in the cache.
+  let current = core.upsertIntoPages(atStart, [msg('7', '2026-01-01T00:00:07Z', '1'), { ...msg('5', '2026-01-01T00:00:05Z'), text: 'edited' }]);
+  current = core.removeFromPages(current, '4');
+  const older = { messages: [msg('2', '2026-01-01T00:00:02Z'), msg('1', '2026-01-01T00:00:01Z')], hasMore: false };
+  const merged = core.appendOlderPage(current, older, cursor);
+  const flat = core.flattenPages(merged);
+  assert.deepEqual(flat.map((m) => m.id), ['7', '6', '5', '3', '2', '1']);
+  assert.equal(flat.find((m) => m.id === '5').text, 'edited');
+  const { pages } = core.repartitionPages(merged, 2);
+  assert.equal(pages[pages.length - 1].hasMore, false);
+});
+
+test('appendOlderPage still appends when the oldest loaded message was deleted meanwhile', () => {
+  const pages = [{ messages: [msg('5', 'a'), msg('3', 'b')], hasMore: true }];
+  const current = core.removeFromPages(pages, '3');
+  const merged = core.appendOlderPage(current, { messages: [msg('2', 'c')], hasMore: true }, '3');
+  assert.deepEqual(core.flattenPages(merged).map((m) => m.id), ['5', '2']);
+});
+
+test('appendOlderPage drops a response once history already ends or extends below the cursor', () => {
+  const ended = [{ messages: [msg('5', 'a'), msg('3', 'b')], hasMore: false }];
+  assert.equal(core.appendOlderPage(ended, { messages: [msg('2', 'c')], hasMore: false }, '3'), null);
+  const extended = [{ messages: [msg('5', 'a'), msg('3', 'b')], hasMore: true }, { messages: [msg('2', 'c')], hasMore: true }];
+  assert.equal(core.appendOlderPage(extended, { messages: [msg('2', 'c')], hasMore: true }, '3'), null);
+});
