@@ -34,7 +34,16 @@ handler.get(async (req, res) => {
     orderBy: { createdAt: 'desc' },
     take: limit,
     include: {
-      post: { include: Post.include },
+      post: {
+        include: {
+          ...Post.include,
+          // Viewer-scoped rows (same as the feed) so liked/reposted/
+          // bookmarked state renders correctly on the bookmarks list.
+          likes:     { where: { user: { authId: req.authId } } },
+          reposts:   { where: { user: { authId: req.authId } } },
+          bookmarks: { where: { user: { authId: req.authId } } },
+        },
+      },
     },
   });
 

@@ -1,0 +1,90 @@
+import type { FeedFilter } from '@backspace/api-client';
+import { router } from 'expo-router';
+import { useState } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { AppTopBar } from '@/components/app-top-bar';
+import { EmptyState, LoadingState } from '@/components/screen-state';
+import { colors } from '@/constants/theme';
+import { useTabBarHeight } from '@/hooks/use-tab-bar-height';
+import { FEATURE_MARKETS } from '@/lib/flags';
+import { PostList } from './post-list';
+import { useFeed } from './use-feed';
+
+type Tab = { key: FeedFilter; label: string } | { key: 'markets'; label: string };
+
+/** Home sub-tabs (web `feedSlice` FilterOptions). No Tokens tab; Markets only with the markets flag. */
+const TABS: Tab[] = [
+  { key: 'accuracy', label: 'For you' },
+  { key: 'discover', label: 'Discover' },
+  { key: 'following', label: 'Following' },
+  { key: 'community', label: 'Communities' },
+  ...(FEATURE_MARKETS ? [{ key: 'markets', label: 'Markets' } as const] : []),
+];
+
+const EMPTY_COPY: Record<FeedFilter, { title: string; message: string }> = {
+  accuracy: { title: 'Nothing here yet', message: 'Fresh posts from the last week show up here. Check Discover, or share a take of your own.' },
+  discover: { title: 'Nothing here yet', message: 'Public posts from across Backspace show up here.' },
+  following: { title: 'No posts from people you follow', message: 'Follow people to see their posts here.' },
+  community: { title: 'No community posts', message: 'Posts from communities you’ve joined show up here.' },
+  recent: { title: 'Nothing here yet', message: 'New posts show up here.' },
+};
+
+export function HomeFeedScreen() {
+  const insets = useSafeAreaInsets();
+  const { height: tabBarHeight } = useTabBarHeight();
+  const [filter, setFilter] = useState<FeedFilter>('accuracy');
+  const feed = useFeed(filter);
+  const [refreshing, setRefreshing] = useState(false);
+
+  async function refresh() {
+    setRefreshing(true);
+    try { await feed.refetch(); } finally { setRefreshing(false); }
+  }
+
+  function select(tab: Tab) {
+    if (tab.key === 'markets') { router.navigate('/(tabs)/markets'); return; }
+    setFilter(tab.key);
+  }
+
+  const copy = EMPTY_COPY[filter];
+  let empty;
+  if (feed.isPending) empty = <LoadingState label="Loading posts" />;
+  else if (feed.isError) empty = <EmptyState title="Couldn’t load posts" message={feed.error instanceof Error ? feed.error.message : 'Something went wrong.'} onRetry={() => feed.refetch()} />;
+  else empty = <EmptyState title={copy.title} message={copy.message} />;
+
+  return <View style={[styles.screen, { paddingTop: insets.top }]}>
+    <AppTopBar />
+    <View style={styles.tabsWrap}>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tabs} accessibilityRole="tablist">
+        {TABS.map((tab) => {
+          const active = tab.key === filter;
+          return <Pressable key={tab.key} accessibilityRole="tab" accessibilityState={{ selected: active }} onPress={() => select(tab)} style={styles.tab}>
+            <Text style={[styles.tabText, active && styles.tabTextActive]}>{tab.label}</Text>
+            <View style={[styles.underline, active && styles.underlineActive]} />
+          </Pressable>;
+        })}
+      </ScrollView>
+    </View>
+    <PostList
+      posts={feed.posts}
+      refreshing={refreshing}
+      onRefresh={refresh}
+      onEndReached={() => { if (feed.hasNextPage && !feed.isFetchingNextPage) feed.fetchNextPage(); }}
+      loadingMore={feed.isFetchingNextPage}
+      empty={empty}
+      bottomPadding={tabBarHeight + 16}
+    />
+  </View>;
+}
+
+const styles = StyleSheet.create({
+  screen: { flex: 1, backgroundColor: colors.canvas },
+  tabsWrap: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.line },
+  tabs: { paddingHorizontal: 8 },
+  tab: { paddingHorizontal: 12, paddingTop: 10, alignItems: 'center' },
+  tabText: { color: colors.ink3, fontSize: 14, fontWeight: '600', paddingBottom: 10 },
+  tabTextActive: { color: colors.ink, fontWeight: '700' },
+  underline: { height: 3, width: '70%', borderRadius: 2, backgroundColor: 'transparent' },
+  underlineActive: { backgroundColor: colors.brand2 },
+});

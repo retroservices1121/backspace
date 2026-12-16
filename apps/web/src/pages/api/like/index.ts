@@ -63,12 +63,14 @@ handler
       });
       return res.json(like);
     } else { //Yes, I did put a delete in a put... but I can't put a body on a delete
-      await prisma.postLike.delete({
+      // Only ever remove the caller's own like: resolve the user from the
+      // session, never from the client-sent body.userId.
+      const me = await prisma.user.findUnique({ where: { authId }, select: { id: true } });
+      if (!me) return res.status(401).end();
+      await prisma.postLike.deleteMany({
         where: {
-          userLike: {
-            userId: BigInt(typedBody.userId),
-            postId: BigInt(typedBody.postId),
-          },
+          userId: me.id,
+          postId: BigInt(typedBody.postId),
         },
       });
       return res.end('deleted');

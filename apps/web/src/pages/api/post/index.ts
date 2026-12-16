@@ -208,6 +208,14 @@ handler
       body,
     } = req;
     const typedBody : PostBody = body;
+    // Only the author may edit a post (the update below would otherwise
+    // also reassign the post to the caller).
+    const existing = await prisma.post.findUnique({
+      where: { id: BigInt(typedBody.id) },
+      select: { author: { select: { authId: true } } },
+    });
+    if (!existing) return res.status(404).end('Not found');
+    if (!authId || existing.author?.authId !== authId) return res.status(403).end('Forbidden');
     const update : Prisma.PostUpdateInput & { gateMarketId?: string | null } = {
       text: typedBody.text,
       enableComments: typedBody.commentsEnabled,

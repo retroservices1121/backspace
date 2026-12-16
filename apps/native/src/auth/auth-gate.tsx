@@ -93,11 +93,11 @@ export function AuthGateProvider({ children }: { children: ReactNode }) {
 }
 
 /** Path the gate sends a person to for a given status, or null when the entry screen should render its own state. */
-export function gateHome(status: GateStatus): '/sign-in' | '/onboarding' | '/(tabs)/communities' | null {
+export function gateHome(status: GateStatus): '/sign-in' | '/onboarding' | '/(tabs)/home' | null {
   switch (status) {
     case 'signed-out': return '/sign-in';
     case 'needs-onboarding': return '/onboarding';
-    case 'ready': return '/(tabs)/communities';
+    case 'ready': return '/(tabs)/home';
     default: return null;
   }
 }
