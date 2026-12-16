@@ -45,6 +45,11 @@ function RootStack() {
       <Stack.Screen name="community/[uuid]/index" />
       <Stack.Screen name="community/[uuid]/members" />
       <Stack.Screen name="community/[uuid]/channel/[channelUuid]" />
+      <Stack.Screen name="user/[username]/index" />
+      <Stack.Screen name="user/[username]/followers" />
+      <Stack.Screen name="user/[username]/following" />
+      <Stack.Screen name="search" options={{ animation: 'fade_from_bottom' }} />
+      <Stack.Screen name="settings/profile" />
     </Stack.Protected>
   </Stack>;
 }

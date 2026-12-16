@@ -21,3 +21,7 @@ export { CHANNEL_MESSAGES_PAGE_SIZE, COMMUNITY_DESCRIPTION_MAX, COMMUNITY_NAME_M
 export type { Channel, ChannelMessage, ChannelWithMessages, Community, CommunityPreview, CommunityUser, CreateCommunityBody, CreatedCommunity, MediaRow, Member, RealtimeTokenRequest, TrendingCommunity } from './schemas/community';
 export { ALREADY_OWNS_COMMUNITY, createCommunity, deleteChannelMessage, editChannelMessage, getChannel, getCommunity, getChannelMessages, getMyCommunities, getRealtimeToken, getTrendingCommunities, joinCommunity, leaveCommunity, sendChannelMessage } from './endpoints/communities';
 export type { SendChannelMessageBody } from './endpoints/communities';
+export { postToggleSchema, profileMediaSchema, profilePostListSchema, profilePostOrNullSchema, profilePostSchema, profileReplyListSchema, profileReplySchema, profileResponseSchema, profileSchema, publicUserListSchema, publicUserSchema } from './schemas/profile';
+export type { PostToggle, Profile, ProfileCommunity, ProfileMedia, ProfileMediaType, ProfilePost, ProfileReply, PublicUser, SetFollowBody, UpdateProfileBody } from './schemas/profile';
+export { getFollowers, getFollowing, getProfile, getUserLikes, getUserMedia, getUserPosts, getUserReplies, MAX_FOLLOW_LIST, searchUsers, setFollow, updateProfile, uploadProfileMedia } from './endpoints/users';
+export { createPostReply, getPostByUuid, getPostReplies, setPostBookmarked, setPostLiked, setPostReposted } from './endpoints/post-engagement';
