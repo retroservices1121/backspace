@@ -71,3 +71,16 @@ test('isVideoMedia', () => {
   assert.equal(isVideoMedia({ path: 'x', fileExtension: 'MOV' }), true);
   assert.equal(isVideoMedia({ path: 'posts/a/b.jpg', fileExtension: 'jpg' }), false);
 });
+
+const { postMediaItems } = require('../dist/test-build/lib/media/media-url-core.js');
+
+test('postMediaItems keeps videos (a video-only post is not empty) and drops unresolvable rows', () => {
+  const video = { path: 'posts/a/clip.mp4' };
+  const image = { path: 'posts/a/pic.jpg', fileExtension: 'jpg' };
+  const broken = { path: 'posts/a/missing.png' };
+  const all = () => true;
+  assert.deepEqual(postMediaItems([video], all), [{ media: video, kind: 'video' }]);
+  assert.deepEqual(postMediaItems([image, video, broken], (m) => m !== broken), [{ media: image, kind: 'image' }, { media: video, kind: 'video' }]);
+  assert.deepEqual(postMediaItems(undefined, all), []);
+  assert.deepEqual(postMediaItems(null, all), []);
+});
