@@ -17,6 +17,9 @@ const listeners = new Set<() => void>();
 /** Live `useAblyTopic` subscriptions per topic on the current client; a topic is detached at zero. */
 const topicRefs = new Map<string, number>();
 
+/** Ably error code: operation not permitted with the token's capability. */
+export const CAPABILITY_DENIED = 40160;
+
 function notify() { for (const listener of listeners) listener(); }
 
 /** The shared client, created on first use. Only call while signed in. */
@@ -87,9 +90,26 @@ export function useAblyTopic(topic: string | null, event: string, handler: (data
       if (active) setAttached(channel.state === 'attached' ? subscription : null);
     };
     channel.on(syncAttachment);
-    channel.subscribe(event, listener).then(syncAttachment, () => {
-      if (active) setAttached(null);
-    });
+    const failed = () => { if (active) setAttached(null); };
+    // Token capabilities are scoped at mint time (POST /realtime/token lists the caller's readable
+    // channels). A room joined after that is denied with 40160 and the channel goes to `failed`, so
+    // (like web usePubSub) re-authorize once for a fresh token, re-attach, then subscribe again.
+    const recover = async () => {
+      channel.unsubscribe(event, listener);
+      await realtime.auth.authorize();
+      if (!active || client !== realtime) return;
+      await channel.attach(); // allowed from `failed`
+      if (active) await channel.subscribe(event, listener);
+      syncAttachment();
+    };
+    const denied = (error: unknown) => (error as { code?: unknown } | null)?.code === CAPABILITY_DENIED || channel.state === 'failed';
+    const start = channel.state === 'failed'
+      ? recover() // left over from an earlier denied attempt on this topic
+      : channel.subscribe(event, listener).then(syncAttachment, (error: unknown) => {
+        if (!active || client !== realtime || !denied(error)) return failed();
+        return recover();
+      });
+    start.catch(failed);
     return () => {
       active = false;
       channel.off(syncAttachment);

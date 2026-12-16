@@ -144,6 +144,8 @@ export const channelMessageSchema = z
     author: communityUserSchema.nullable().optional().catch(null),
     channelId: idSchema.optional(),
     communityId: idSchema.optional(),
+    /** Set when this message backs a community post; such messages are managed through /post, not chat. */
+    post: z.object({ id: idSchema.optional(), uuid: z.string().optional() }).loose().nullable().optional().catch(null),
   })
   .loose();
 

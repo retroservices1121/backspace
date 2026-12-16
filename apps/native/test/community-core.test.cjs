@@ -236,4 +236,22 @@ test('fetchUntilCached walks back until it reaches cached messages, or reports a
 
   const short = await core.fetchUntilCached(async () => [m(1)], new Set(['other']), 10);
   assert.equal(short.connected, true, 'a short page is the start of history');
+  assert.equal(short.hasMore, false);
+  assert.equal(gap.hasMore, true, 'a capped walk leaves older history to page');
+
+  // An empty cached room cannot be merged into: replace it and keep paging while pages are full.
+  calls.length = 0;
+  const empty = await core.fetchUntilCached(fetchPage, new Set(), 10);
+  assert.deepEqual(calls, [undefined]);
+  assert.equal(empty.connected, false);
+  assert.equal(empty.hasMore, true);
+  assert.equal(empty.messages.length, 10);
+  const emptyShort = await core.fetchUntilCached(async () => [m(1)], new Set(), 10);
+  assert.equal(emptyShort.hasMore, false);
+});
+
+test('isPostMessage flags the chat copy of community posts', () => {
+  assert.equal(core.isPostMessage({ post: { uuid: 'p1' } }), true);
+  assert.equal(core.isPostMessage({ post: null }), false);
+  assert.equal(core.isPostMessage({}), false);
 });

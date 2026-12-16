@@ -190,24 +190,33 @@ export const CATCH_UP_MAX_PAGES = 5;
 
 /**
  * Newest messages, fetched page by page (newest first) until they reach a message already cached or the
- * start of history. `connected: false` means the cap was hit and a gap remains: replace the cache with
- * `messages` instead of merging, so the list never shows history with missing messages in between.
+ * start of history. `connected: false` means the result cannot be merged into the cache: either the cap
+ * was hit and a gap remains, or nothing was cached. Replace the cache with `messages` (keeping `hasMore`
+ * as the history cursor) instead of merging, so the list never shows history with missing messages in
+ * between and an empty room that refills keeps paging back.
  */
 export async function fetchUntilCached<T extends MessageLike>(
   fetchPage: (lastId?: string) => Promise<T[]>, cachedUuids: ReadonlySet<string>, pageSize: number, maxPages = CATCH_UP_MAX_PAGES,
-): Promise<{ messages: T[]; connected: boolean }> {
+): Promise<{ messages: T[]; connected: boolean; hasMore: boolean }> {
   const messages: T[] = [];
   let lastId: string | undefined;
   for (let i = 0; i < maxPages; i++) {
     const batch = await fetchPage(lastId);
     messages.push(...batch);
-    if (cachedUuids.size === 0 || batch.length < pageSize || batch.some((message) => cachedUuids.has(message.uuid))) {
-      return { messages, connected: true };
+    const full = batch.length >= pageSize;
+    if (cachedUuids.size === 0) return { messages, connected: false, hasMore: full };
+    if (!full || batch.some((message) => cachedUuids.has(message.uuid))) {
+      return { messages, connected: true, hasMore: full };
     }
     lastId = nextLastId(batch, 1);
-    if (!lastId) return { messages, connected: true };
+    if (!lastId) return { messages, connected: true, hasMore: false };
   }
-  return { messages, connected: false };
+  return { messages, connected: false, hasMore: true };
+}
+
+/** True when the message is the chat copy of a community post: it is managed via /post, never chat edit/delete. */
+export function isPostMessage(message: { post?: unknown }): boolean {
+  return message.post != null;
 }
 
 export function removeMessage<T extends MessageLike>(pages: readonly MessagePage<T>[], uuid: string): MessagePage<T>[] {

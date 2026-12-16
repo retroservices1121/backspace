@@ -84,10 +84,10 @@ export function useChannelChat({ channelId, channelUuid, communityUuid, enabled 
     const original = queryClient.getQueryCache().find({ queryKey: key });
     const cached = new Set(query.data.pages.flatMap((page) => page.messages.map((message) => message.uuid)));
     const fetchPage = (lastId?: string) => getChannelMessages(apiClient, channelId, lastId);
-    void fetchUntilCached(fetchPage, cached, CHANNEL_MESSAGES_PAGE_SIZE).then(({ messages: latest, connected: bridged }) => {
+    void fetchUntilCached(fetchPage, cached, CHANNEL_MESSAGES_PAGE_SIZE).then(({ messages: latest, connected: bridged, hasMore }) => {
       if (!original || original !== queryClient.getQueryCache().find({ queryKey: key })) return;
       if (bridged) upsert(latest);
-      else queryClient.setQueryData<Pages>(key, { pages: [{ messages: flattenMessages([latest]), hasMore: true }], pageParams: [undefined] });
+      else queryClient.setQueryData<Pages>(key, { pages: [{ messages: flattenMessages([latest]), hasMore }], pageParams: [undefined] });
     }).catch(refreshDeniedAccess).finally(() => setRefreshing(false));
   }, [enabled, refreshing, connected, signal, query.isFetching, query.data, queryClient, key, channelId, upsert, refreshDeniedAccess]);
 

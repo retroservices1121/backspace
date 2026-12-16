@@ -102,10 +102,13 @@ async function assertMessageAuthor(
   if (!user) return { status: 404, body: 'user not found' };
   const existing = await prisma.message.findUnique({
     where: { uuid },
-    select: { authorId: true, channelId: true },
+    select: { authorId: true, channelId: true, post: { select: { id: true } } },
   });
   if (!existing) return { status: 404, body: 'message not found' };
   if (existing.authorId !== user.id) return { status: 403, body: 'forbidden' };
+  // Community posts own a linked Message. Editing or deleting that row through the chat API would
+  // desync or detach the post (Post.messageId is set null), so posts are managed via /post only.
+  if (existing.post) return { status: 409, body: 'message belongs to a post' };
   const access = await getChannelAccess({ id: existing.channelId }, user.id);
   if (!access?.canRead || (write && (!access.canWrite || !acceptsMessages(access.channel.type)))) {
     return { status: 403, body: 'forbidden' };

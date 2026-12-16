@@ -5,7 +5,7 @@
 
 import prisma from 'api2/prisma';
 import { createHandler, requireAuthMiddleware } from 'lib/nextconnect';
-import { displayUser } from 'api2/channelAccess';
+import { displayUser } from 'api2/publicSelects';
 
 const handler = createHandler();
 handler.use(requireAuthMiddleware);

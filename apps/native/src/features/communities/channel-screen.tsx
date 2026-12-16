@@ -5,7 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { EmptyState, LoadingState } from '@/components/screen-state';
 import { colors } from '@/constants/theme';
 import { UserAvatar } from './avatars';
-import { type ChannelAccess, channelAccess, formatMessageTime, type Identity, isContinuation, MAX_MESSAGE_LENGTH, plainText } from './community-core';
+import { type ChannelAccess, channelAccess, formatMessageTime, type Identity, isContinuation, isPostMessage, MAX_MESSAGE_LENGTH, plainText } from './community-core';
 import { CloseIcon, HashIcon, SendIcon } from './icons';
 import { LockedNotice } from './locked-notice';
 import { StackHeader } from './stack-header';
@@ -44,8 +44,11 @@ function ChannelChat({ community, channel, access, me }: { community: Community;
 
   const isMine = useCallback((message: ChannelMessage) => Boolean(me && ((me.id && message.authorId === me.id) || (me.uuid && message.author?.uuid === me.uuid))), [me]);
 
+  // Post-backed messages are managed as posts; chat edit/delete would detach them from the community.
+  const canManage = useCallback((message: ChannelMessage) => isMine(message) && !isPostMessage(message), [isMine]);
+
   const onLongPress = useCallback((message: ChannelMessage) => {
-    if (!isMine(message)) return;
+    if (!canManage(message)) return;
     Alert.alert('Your message', undefined, [
       ...(access.canWrite ? [{ text: 'Edit', onPress: () => setEditing(message) }] : []),
       { text: 'Delete', style: 'destructive', onPress: () => Alert.alert('Delete message?', 'This cannot be undone.', [
@@ -54,7 +57,7 @@ function ChannelChat({ community, channel, access, me }: { community: Community;
       ]) },
       { text: 'Cancel', style: 'cancel' },
     ]);
-  }, [access.canWrite, isMine, chat.remove]);
+  }, [access.canWrite, canManage, chat.remove]);
 
   let list;
   if (query.isLoading) list = <LoadingState label="Loading messages" />;
@@ -64,7 +67,7 @@ function ChannelChat({ community, channel, access, me }: { community: Community;
     inverted
     data={messages}
     keyExtractor={(message) => message.uuid}
-    renderItem={({ item, index }) => <MessageRow message={item} continued={isContinuation(item, messages[index + 1])} mine={isMine(item)} canWrite={access.canWrite} onLongPress={onLongPress} />}
+    renderItem={({ item, index }) => <MessageRow message={item} continued={isContinuation(item, messages[index + 1])} mine={canManage(item)} canWrite={access.canWrite} onLongPress={onLongPress} />}
     onEndReached={() => { if (query.hasNextPage && !query.isFetching) query.fetchNextPage().catch(() => undefined); }}
     onEndReachedThreshold={0.4}
     ListFooterComponent={query.isFetchingNextPage ? <ActivityIndicator color={colors.brand2} style={styles.older} /> : null}
