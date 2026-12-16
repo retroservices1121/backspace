@@ -186,3 +186,15 @@ export interface UpdateProfileBody {
 }
 
 export type ProfileMediaType = 'AVATAR' | 'BANNER';
+
+/** GET /post?uuid=: one post, or null when it is missing or hidden from the viewer. */
+export const profilePostOrNullSchema = z.unknown().transform((value): ProfilePost | null => {
+  if (value === null || value === undefined) return null;
+  const parsed = profilePostSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
+});
+
+/** POST/DELETE /post/{id}/repost|bookmark answer: the new total and whether the caller now has one. */
+export const postToggleSchema = z.object({ count: countSchema, mine: z.boolean() }).loose();
+
+export type PostToggle = z.infer<typeof postToggleSchema>;

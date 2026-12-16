@@ -1,5 +1,5 @@
 import { type ProfileMedia, type ProfileMediaType, updateProfile, uploadProfileMedia } from '@backspace/api-client';
-import { useQueryClient } from '@tanstack/react-query';
+import { type QueryClient, useQueryClient } from '@tanstack/react-query';
 import { Image } from 'expo-image';
 import { type ImagePickerAsset, launchImageLibraryAsync } from 'expo-image-picker';
 import { router } from 'expo-router';
@@ -21,6 +21,20 @@ import { profileKeys } from './query-keys';
 import { useProfile } from './use-profiles';
 
 const ASPECT: Record<ProfileMediaType, [number, number]> = { AVATAR: [1, 1], BANNER: [3, 1] };
+
+/**
+ * Name, bio and photos appear in more than the profile header: the /user/self row, follow lists and
+ * replies (under `profile`), every cached post's author (under `posts`: profile tabs, threads, feeds) and
+ * user search results. Refetch them all so no screen keeps the old identity.
+ */
+function invalidateOwnIdentity(queryClient: QueryClient) {
+  return Promise.all([
+    queryClient.invalidateQueries({ queryKey: queryKeys.me }),
+    queryClient.invalidateQueries({ queryKey: profileKeys.all }),
+    queryClient.invalidateQueries({ queryKey: profileKeys.posts }),
+    queryClient.invalidateQueries({ queryKey: profileKeys.searchAll }),
+  ]);
+}
 
 /**
  * Edit the signed-in user's display name, bio, avatar and banner (web `settings/account`). Photos go
@@ -85,11 +99,11 @@ function EditProfileForm({ initial, uuid, username, avatarMedia, bannerMedia }: 
         // Re-uploads keep the same storage path (avatars/user/<uuid>.<ext>), so drop cached copies.
         await Promise.all([Image.clearMemoryCache(), Image.clearDiskCache()]).catch(() => undefined);
       }
-      await Promise.all([queryClient.invalidateQueries({ queryKey: queryKeys.me }), queryClient.invalidateQueries({ queryKey: profileKeys.all })]);
+      await invalidateOwnIdentity(queryClient);
       if (router.canGoBack()) router.back(); else router.replace('/(tabs)/profile');
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Your profile could not be saved. Try again.');
-      if (photosChanged) void queryClient.invalidateQueries({ queryKey: profileKeys.all });
+      if (photosChanged) void invalidateOwnIdentity(queryClient);
     } finally {
       setSaving(false);
     }

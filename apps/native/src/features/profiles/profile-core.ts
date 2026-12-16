@@ -70,6 +70,22 @@ export function withFollowing<T>(self: T, accountId: string, follow: boolean): T
   return { ...self, following: follow ? [...without, { accountId }] : without };
 }
 
+/**
+ * Identity of a cached /user/self payload (its `uuid`), or null. Optimistic rollbacks compare it with the
+ * identity captured when the mutation started, so a request that fails after sign-out (or after another
+ * account signed in) never writes the old account's state back into the cache.
+ */
+export function selfUuidOf(self: unknown): string | null {
+  if (!self || typeof self !== 'object') return null;
+  const uuid = (self as { uuid?: unknown }).uuid;
+  return typeof uuid === 'string' && uuid.length > 0 ? uuid : null;
+}
+
+/** True when a rollback captured for `owner` may still be applied to the current cache. */
+export function canRollBack(owner: string | null, currentSelf: unknown): boolean {
+  return owner !== null && selfUuidOf(currentSelf) === owner;
+}
+
 /** Applies a follower delta to a count without going below zero. */
 export function adjustCount(count: number, delta: number): number {
   return Math.max(0, (Number.isFinite(count) ? count : 0) + delta);

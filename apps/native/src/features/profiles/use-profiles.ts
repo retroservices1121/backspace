@@ -17,7 +17,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useMe } from '@/hooks/use-me';
 import { apiClient } from '@/lib/api/client';
 import { queryKeys } from '@/lib/api/query-keys';
-import { adjustCount, followingIdsOf, normalizeSearchQuery, type ProfileTab, withFollowing } from './profile-core';
+import { adjustCount, canRollBack, followingIdsOf, normalizeSearchQuery, type ProfileTab, selfUuidOf, withFollowing } from './profile-core';
 import { profileKeys } from './query-keys';
 
 /** 4xx answers (missing user, bad request) will not change on retry. */
@@ -73,11 +73,19 @@ export function useFollowingIds(): Set<string> {
 }
 
 type FollowVars = { accountId: string; follow: boolean; username?: string };
-type FollowContext = { previousMe: unknown; previousProfile?: Profile | null; profileKey?: readonly unknown[] };
+/** `owner` is the signed-in account (self uuid) the optimistic update was applied for. */
+type FollowContext = { owner: string | null; profileKey?: readonly unknown[] };
+
+function withFollowerDelta(profile: Profile | null | undefined, delta: number): Profile | null | undefined {
+  return profile ? { ...profile, _count: { ...profile._count, followers: adjustCount(profile._count.followers, delta) } } : profile;
+}
 
 /**
  * Follow / unfollow with an optimistic update of the viewer's `following` rows and the profile's follower
- * count; both roll back if the request fails. The follow lists and both profiles refetch afterwards.
+ * count. On failure the change is undone by applying the inverse to the *current* cache, and only while the
+ * same account is still signed in: snapshots are never written back, so a request that fails after
+ * sign-out (which clears the cache) or after an account switch cannot restore another account's data.
+ * The follow lists and both profiles refetch afterwards.
  */
 export function useFollowMutation() {
   const queryClient = useQueryClient();
@@ -85,21 +93,20 @@ export function useFollowMutation() {
     mutationFn: ({ accountId, follow }) => setFollow(apiClient, { accountId, follow }),
     onMutate: async ({ accountId, follow, username }) => {
       await queryClient.cancelQueries({ queryKey: queryKeys.me });
-      const previousMe = queryClient.getQueryData(queryKeys.me);
-      if (previousMe) queryClient.setQueryData(queryKeys.me, withFollowing(previousMe, accountId, follow));
-      if (!username) return { previousMe };
+      const currentMe = queryClient.getQueryData(queryKeys.me);
+      const owner = selfUuidOf(currentMe);
+      if (currentMe) queryClient.setQueryData(queryKeys.me, withFollowing(currentMe, accountId, follow));
+      if (!username) return { owner };
       const profileKey = profileKeys.profile(username);
       await queryClient.cancelQueries({ queryKey: profileKey });
-      const previousProfile = queryClient.getQueryData<Profile | null>(profileKey);
-      queryClient.setQueryData<Profile | null>(profileKey, (old) => old
-        ? { ...old, _count: { ...old._count, followers: adjustCount(old._count.followers, follow ? 1 : -1) } }
-        : old);
-      return { previousMe, previousProfile, profileKey };
+      queryClient.setQueryData<Profile | null>(profileKey, (old) => withFollowerDelta(old, follow ? 1 : -1));
+      return { owner, profileKey };
     },
-    onError: (_error, _vars, context) => {
-      if (!context) return;
-      if (context.previousMe !== undefined) queryClient.setQueryData(queryKeys.me, context.previousMe);
-      if (context.profileKey && context.previousProfile !== undefined) queryClient.setQueryData(context.profileKey, context.previousProfile);
+    onError: (_error, { accountId, follow }, context) => {
+      const currentMe = queryClient.getQueryData(queryKeys.me);
+      if (!context || !canRollBack(context.owner, currentMe)) return;
+      queryClient.setQueryData(queryKeys.me, withFollowing(currentMe, accountId, !follow));
+      if (context.profileKey) queryClient.setQueryData<Profile | null>(context.profileKey, (old) => withFollowerDelta(old, follow ? -1 : 1));
     },
     onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.me });

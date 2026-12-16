@@ -37,3 +37,11 @@ export function CameraIcon(props: Props) {
 export function CloseIcon(props: Props) {
   return <Base {...props}><Path d="M18 6 6 18M6 6l12 12" /></Base>;
 }
+
+export function BookmarkIcon({ filled, ...props }: Props & { filled?: boolean }) {
+  return <Base {...props} fill={filled ? props.color : 'none'}><Path d="M6 3.5h12a1 1 0 0 1 1 1V21l-7-4.5L5 21V4.5a1 1 0 0 1 1-1Z" /></Base>;
+}
+
+export function PlayIcon({ color = '#fff', size = 22 }: { color?: string; size?: number }) {
+  return <Svg width={size} height={size} viewBox="0 0 24 24"><Path fill={color} d="M8 5.5v13a.8.8 0 0 0 1.2.7l10.2-6.5a.8.8 0 0 0 0-1.4L9.2 4.8A.8.8 0 0 0 8 5.5Z" /></Svg>;
+}
