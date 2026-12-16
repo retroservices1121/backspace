@@ -6,7 +6,7 @@ import { useViewer } from '@/hooks/use-viewer';
 import { apiClient } from '@/lib/api/client';
 import { queryKeys } from '@/lib/api/query-keys';
 import { isMine, withToggle } from './feed-core';
-import { updatePostInCaches } from './post-cache';
+import { cancelPostFetches, refetchCancelled, updatePostInCaches } from './post-cache';
 
 /** Public link for a post (same host the app's universal links use). */
 export function postShareUrl(uuid: string): string {
@@ -30,7 +30,7 @@ export function usePostActions(post: Post) {
     pending.current.add(kind);
     const was = isMine(post, kind);
     const next = !was;
-    await queryClient.cancelQueries({ queryKey: queryKeys.posts, type: 'active', predicate: (query) => query.state.data != null });
+    const cancelled = await cancelPostFetches(queryClient, post.id);
     updatePostInCaches(queryClient, post.id, (current) => withToggle(current, kind, next));
     try {
       if (kind === 'likes') {
@@ -48,6 +48,7 @@ export function usePostActions(post: Post) {
       updatePostInCaches(queryClient, post.id, (current) => withToggle(current, kind, was));
     } finally {
       pending.current.delete(kind);
+      refetchCancelled(queryClient, cancelled);
     }
   }
 

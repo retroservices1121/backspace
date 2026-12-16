@@ -5,7 +5,7 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 
-const { canReadPost, mapPostInData, mergeFeedPages, nextFeedCursor, prependToData, withCommentDelta, withCommentLike, withToggle, withViewCount } = require('../dist/test-build/features/posts/feed-core.js');
+const { canReadPost, dataHasPost, mapPostInData, mergeFeedPages, nextFeedCursor, prependToData, withCommentDelta, withCommentLike, withToggle, withViewCount } = require('../dist/test-build/features/posts/feed-core.js');
 const { postTextDraft, postTextEdit, parseRichText, richTextToPlain, tokenizeText, isSafeLink } = require('../dist/test-build/features/posts/rich-text-core.js');
 const { canSubmitPost, postableTargets, POST_MAX_LENGTH } = require('../dist/test-build/features/posts/post-targets-core.js');
 
@@ -73,6 +73,19 @@ test('mapPostInData updates single posts, lists and infinite pages, and removes 
   assert.equal(next.pages[1][1].bumped, true);
   assert.deepEqual(next.pageParams, infinite.pageParams);
   assert.equal(mapPostInData(infinite, '9', bump), infinite);
+  const same = (p) => p;
+  assert.equal(mapPostInData(list, '1', same), list, 'a no-op update keeps the list reference');
+  assert.equal(mapPostInData(infinite, '3', same), infinite, 'a no-op update keeps infinite data');
+});
+
+test('dataHasPost finds a post in single, list and infinite shapes', () => {
+  assert.equal(dataHasPost(post('1'), '1'), true);
+  assert.equal(dataHasPost(post('1'), '2'), false);
+  assert.equal(dataHasPost([post('1'), post('2')], '2'), true);
+  assert.equal(dataHasPost({ pages: [[post('1')], [post('3')]] }, '3'), true);
+  assert.equal(dataHasPost({ pages: [[post('1')]] }, '3'), false);
+  assert.equal(dataHasPost(null, '1'), false);
+  assert.equal(dataHasPost(undefined, '1'), false);
 });
 
 test('prependToData puts a new post at the top of the first page without duplicates', () => {

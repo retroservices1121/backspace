@@ -23,6 +23,7 @@ export const ReplyComposer = forwardRef<TextInput, { postId: string; replyTo: st
         accessibilityLabel={`Reply to @${replyTo}`}
         value={text}
         onChangeText={setText}
+        editable={!create.isPending}
         placeholder="Post your reply"
         placeholderTextColor={colors.ink3}
         maxLength={POST_MAX_LENGTH}

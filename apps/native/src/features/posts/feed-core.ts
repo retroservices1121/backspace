@@ -50,8 +50,8 @@ function mapList(list: readonly unknown[], id: string, fn: (item: Identified) =>
   const out: unknown[] = [];
   for (const item of list) {
     if (isRecord(item) && item.id === id) {
-      changed = true;
       const next = fn(item as unknown as Identified);
+      if (next !== (item as unknown)) changed = true;
       if (next) out.push(next);
     } else {
       out.push(item);
@@ -80,6 +80,15 @@ export function mapPostInData(data: unknown, id: string, fn: (item: Identified) 
   }
   if (data.id === id) return fn(data as unknown as Identified);
   return data;
+}
+
+/** Whether a cached query shape (single post, list or infinite pages) holds the post with `id`. */
+export function dataHasPost(data: unknown, id: string): boolean {
+  const has = (list: readonly unknown[]) => list.some((item) => isRecord(item) && item.id === id);
+  if (Array.isArray(data)) return has(data);
+  if (!isRecord(data)) return false;
+  if (Array.isArray(data.pages)) return data.pages.some((page: unknown) => Array.isArray(page) && has(page));
+  return data.id === id;
 }
 
 /** Adds `item` to the top of the first page of infinite feed data (or the front of a list). */
