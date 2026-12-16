@@ -12,3 +12,6 @@ export { MAX_AVATAR_BYTES, MEDIA_HOST, uploadUrlResponseSchema } from './schemas
 export type { CreateAvatarMediaBody, CreateUploadUrlBody, UploadUrlResponse } from './schemas/media';
 export { createAvatarMedia, createDefaultAvatarMedia, createUploadUrl, defaultAvatarPath } from './endpoints/media';
 export { claimAccount } from './endpoints/auth';
+export { profileMediaSchema, profilePostListSchema, profilePostSchema, profileReplyListSchema, profileReplySchema, profileResponseSchema, profileSchema, publicUserListSchema, publicUserSchema } from './schemas/profile';
+export type { Profile, ProfileCommunity, ProfileMedia, ProfileMediaType, ProfilePost, ProfileReply, PublicUser, SetFollowBody, UpdateProfileBody } from './schemas/profile';
+export { getFollowers, getFollowing, getProfile, getUserLikes, getUserMedia, getUserPosts, getUserReplies, MAX_FOLLOW_LIST, searchUsers, setFollow, updateProfile, uploadProfileMedia } from './endpoints/users';
