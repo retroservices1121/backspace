@@ -65,7 +65,7 @@ function ComposerForm({ editing }: { editing: Post | null }) {
   const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
   const viewer = useViewer();
-  const targets = useMemo(() => postableTargets(viewer?.memberships ?? []), [viewer?.memberships]);
+  const targets = useMemo(() => postableTargets(viewer?.memberships ?? [], viewer?.id), [viewer?.memberships, viewer?.id]);
   const [text, setText] = useState(() => (editing ? postTextDraft(editing.text) : ''));
   const [commentsEnabled, setCommentsEnabled] = useState(editing ? editing.enableComments !== false : true);
   const [asset, setAsset] = useState<ImagePickerAsset | null>(null);

@@ -184,6 +184,8 @@ export const membershipSchema = z
         id: idSchema,
         uuid: z.string().optional(),
         name: z.string(),
+        /** Community.ownerId: the only proof of ownership (legacy OWNER member rows are not). */
+        ownerId: idSchema.nullish(),
         archived: z.boolean().nullable().optional(),
         archivedAt: z.string().nullish(),
         channels: lenientArray(

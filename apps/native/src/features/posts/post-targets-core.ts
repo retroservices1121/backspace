@@ -14,6 +14,8 @@ export interface MembershipLike {
   community: {
     id: string;
     name: string;
+    /** Community.ownerId (BigInt serialised as a string or number by the server). */
+    ownerId?: string | number | null;
     archived?: boolean | null;
     archivedAt?: string | null;
     channels: { id: string; name: string; readPermission?: string; writePermission?: string }[];
@@ -28,16 +30,28 @@ export interface ChannelTarget {
 }
 
 /**
- * Channels the person may post to, like web `selectPostableCommunities`: every channel whose write
- * permission is at or below their role in that community. Blocked members and archived communities get
- * none. Ordered by community, then channel, as the memberships arrive.
+ * The person's effective role, like the server's `getChannelAccess`: only `Community.ownerId` proves
+ * ownership, so a legacy OWNER member row that doesn't match it grants nothing (null).
  */
-export function postableTargets(memberships: readonly MembershipLike[]): ChannelTarget[] {
+function effectiveRole(membership: MembershipLike, viewerId: string | null | undefined): number | null {
+  const ownerId = membership.community.ownerId;
+  if (viewerId != null && ownerId != null && String(ownerId) === String(viewerId)) return rank('OWNER', 'OWNER');
+  if (membership.role === 'OWNER') return null;
+  return rank(membership.role, 'MEMBER');
+}
+
+/**
+ * Channels the person may post to, like web `selectPostableCommunities`: every channel whose write
+ * permission is at or below their role in that community. Blocked members, stale OWNER rows and archived
+ * communities get none. Ordered by community, then channel, as the memberships arrive.
+ */
+export function postableTargets(memberships: readonly MembershipLike[], viewerId: string | null | undefined): ChannelTarget[] {
   const out: ChannelTarget[] = [];
   for (const membership of memberships) {
     const { community } = membership;
     if (community.archivedAt != null || community.archived) continue;
-    const role = rank(membership.role, 'MEMBER');
+    const role = effectiveRole(membership, viewerId);
+    if (role === null) continue;
     if (role <= rank('BLOCKED', 'BLOCKED')) continue;
     for (const channel of community.channels) {
       if (rank(channel.readPermission, 'EVERYONE') > role) continue;

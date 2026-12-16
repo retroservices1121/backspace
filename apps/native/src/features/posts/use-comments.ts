@@ -24,9 +24,14 @@ export function useCreateComment(postId: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (text: string) => createComment(apiClient, { postId, text }),
-    onSuccess: (comment) => {
-      queryClient.setQueryData<Comment[]>(queryKeys.comments(postId), (old) => [...(old ?? []).filter((c) => c.id !== comment.id), comment]);
+    onSuccess: async (comment) => {
+      const key = queryKeys.comments(postId);
+      // An older in-flight GET would overwrite the appended reply when it lands; cancel it, then
+      // append and refetch so the thread ends up server-authoritative either way.
+      await queryClient.cancelQueries({ queryKey: key, exact: true });
+      queryClient.setQueryData<Comment[]>(key, (old) => [...(old ?? []).filter((c) => c.id !== comment.id), comment]);
       updatePostInCaches(queryClient, postId, (post) => withCommentDelta(post, 1));
+      void queryClient.invalidateQueries({ queryKey: key, exact: true });
     },
   });
 }

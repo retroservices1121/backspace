@@ -151,19 +151,31 @@ test('isSafeLink only allows http(s)', () => {
 });
 
 test('postableTargets keeps channels the role may write to', () => {
-  const membership = (role, channels, extra = {}) => ({ role, community: { id: 'c1', name: 'Alpha', channels, ...extra } });
+  const membership = (role, channels, extra = {}) => ({ role, community: { id: 'c1', name: 'Alpha', ownerId: role === 'OWNER' ? '7' : '1', channels, ...extra } });
   const channels = [
     { id: 'a', name: 'general', writePermission: 'EVERYONE' },
     { id: 'b', name: 'members', writePermission: 'MEMBER' },
     { id: 'c', name: 'mods', writePermission: 'MODERATOR' },
     { id: 'd', name: 'default' },
   ];
-  assert.deepEqual(postableTargets([membership('MEMBER', channels)]).map((t) => t.channelId), ['a', 'b', 'd']);
-  assert.deepEqual(postableTargets([membership('OWNER', channels)]).map((t) => t.channelId), ['a', 'b', 'c', 'd']);
-  assert.deepEqual(postableTargets([membership('OWNER', channels, { archivedAt: '2026-01-01T00:00:00Z' })]), []);
-  assert.deepEqual(postableTargets([membership('BLOCKED', channels)]), []);
-  assert.deepEqual(postableTargets([membership('OWNER', channels, { archived: true })]), []);
-  assert.deepEqual(postableTargets([membership('MEMBER', [channels[0]])])[0], { communityId: 'c1', communityName: 'Alpha', channelId: 'a', channelName: 'general' });
+  assert.deepEqual(postableTargets([membership('MEMBER', channels)], '7').map((t) => t.channelId), ['a', 'b', 'd']);
+  assert.deepEqual(postableTargets([membership('OWNER', channels)], '7').map((t) => t.channelId), ['a', 'b', 'c', 'd']);
+  assert.deepEqual(postableTargets([membership('OWNER', channels, { archivedAt: '2026-01-01T00:00:00Z' })], '7'), []);
+  assert.deepEqual(postableTargets([membership('BLOCKED', channels)], '7'), []);
+  assert.deepEqual(postableTargets([membership('OWNER', channels, { archived: true })], '7'), []);
+  assert.deepEqual(postableTargets([membership('MEMBER', [channels[0]])], '7')[0], { communityId: 'c1', communityName: 'Alpha', channelId: 'a', channelName: 'general' });
+});
+
+test('only Community.ownerId proves ownership in the audience picker', () => {
+  const channels = [{ id: 'm', name: 'mods', writePermission: 'MODERATOR' }];
+  const community = (ownerId) => ({ id: 'c1', name: 'Alpha', ownerId, channels });
+  // Legacy OWNER row for someone who no longer owns the community: no destinations.
+  assert.deepEqual(postableTargets([{ role: 'OWNER', community: community('99') }], '7'), []);
+  // The real owner gets OWNER powers whatever their member row says (ids may be numbers).
+  assert.equal(postableTargets([{ role: 'MEMBER', community: community(7) }], '7').length, 1);
+  assert.equal(postableTargets([{ role: 'BLOCKED', community: community('7') }], '7').length, 1);
+  // Unknown viewer id never counts as ownership.
+  assert.deepEqual(postableTargets([{ role: 'OWNER', community: community('7') }], null), []);
 });
 
 test('canSubmitPost needs text or media and respects the limit', () => {
@@ -186,8 +198,8 @@ test('restricted posts require server authorization even when cached', () => {
 test('composer excludes channels above the member’s read permission', () => {
   const channel = { id: '1', name: 'mods', readPermission: 'MODERATOR', writePermission: 'MEMBER' };
   const community = { id: '2', name: 'group', channels: [channel] };
-  assert.deepEqual(postableTargets([{ role: 'MEMBER', community }]), []);
-  assert.equal(postableTargets([{ role: 'ADMIN', community }]).length, 1);
+  assert.deepEqual(postableTargets([{ role: 'MEMBER', community }], '7'), []);
+  assert.equal(postableTargets([{ role: 'ADMIN', community }], '7').length, 1);
 });
 
 test('settings edits retain Slate and text changes require conversion confirmation', () => {
