@@ -11,7 +11,7 @@ const retry = (count: number, error: unknown) => !(isApiError(error) && error.st
 
 /**
  * Read-only wallet list for settings: GET /wallets (stored Wallet rows), GET /native/markets/account (the
- * registered Coinbase CDP embedded trading wallet, stored in GateAccount, not Wallet) and
+ * Coinbase CDP embedded wallet, including inactive accounts, stored in GateAccount, not Wallet) and
  * GET /users/me/primary-wallet (ordering only). The trading-account and primary lookups are best-effort:
  * their failure does not fail the screen.
  */
@@ -19,7 +19,7 @@ export function useSettingsWallets() {
   const wallets = useQuery({ queryKey: settingsQueryKeys.wallets, queryFn: () => getWallets(apiClient), staleTime: 60_000, retry });
   const trading = useQuery({ queryKey: settingsQueryKeys.tradingAccount, queryFn: () => nativeGateApi<GateTradingAccount>('/account'), staleTime: 60_000, retry });
   const primary = useQuery({ queryKey: settingsQueryKeys.primaryWallet, queryFn: () => getPrimaryWalletAddress(apiClient), staleTime: 60_000, retry });
-  const tradingAddress = trading.data?.registered ? trading.data.address : null;
+  const tradingAddress = trading.data?.address ?? null;
   const rows = useMemo<DisplayWallet[]>(
     () => displayWallets(wallets.data ?? [], primary.data, tradingAddress),
     [wallets.data, primary.data, tradingAddress],

@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { router } from 'expo-router';
+import { router, useNavigation } from 'expo-router';
 import { useState } from 'react';
 import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -34,10 +34,13 @@ export function EditProfileScreen() {
 function EditProfileForm({ initial }: { initial: ProfileDraft }) {
   const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
-  const [draft, setDraft] = useState<ProfileDraft>(initial);
+  const navigation = useNavigation();
+  // Compare against the same snapshot that seeded the draft, even after a refetch.
+  const [baseline] = useState(initial);
+  const [draft, setDraft] = useState(baseline);
   const [touched, setTouched] = useState(false);
   const errors = validateProfileDraft(draft);
-  const changes = profileChanges(initial, draft);
+  const changes = profileChanges(baseline, draft);
   const hasChanges = Object.keys(changes).length > 0;
   const valid = !errors.name && !errors.bio;
 
@@ -45,6 +48,7 @@ function EditProfileForm({ initial }: { initial: ProfileDraft }) {
     mutationFn: (body: Partial<ProfileDraft>) => apiClient.request<unknown>('/user', { method: 'PATCH', body }),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: queryKeys.me });
+      if (!navigation.isFocused()) return;
       if (router.canGoBack()) router.back();
       else router.replace('/settings');
     },

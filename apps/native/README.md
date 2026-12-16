@@ -31,11 +31,12 @@ Routes live in `src/app/` (Expo Router):
 | `(tabs)/communities/` | Communities tab (own Stack) |
 | `(tabs)/messages/` | Messages tab (own Stack) |
 | `(tabs)/profile/` | Profile tab (own Stack): name, @username, Settings, sign out |
+| `bookmarks.tsx` | Read-only list of the latest 50 bookmarked posts with pull-to-refresh (`GET /users/me/bookmarks`) |
 | `settings/index.tsx` | Settings list: Account (display name, username, email, Edit profile), Appearance, Security, Wallet, Billing note, Terms/Privacy, Sign out, app version |
 | `settings/profile.tsx` | Edit display name and bio (`PATCH /api/user`) |
 | `settings/appearance.tsx` | Dark (default) or Light theme; saved on the device and applied after a restart |
 | `settings/security.tsx` | Passwordless sign-in copy, sign out of this device, account removal via `mailto:support@backspacethat.com` (+ copy account id) |
-| `settings/wallet.tsx` | Read-only wallet addresses (`GET /wallets` plus the registered CDP trading wallet from `GET /native/markets/account`, ordered by `GET /users/me/primary-wallet`) with copy; Gate copy and Trading wallet/Portfolio links only when the markets flag is on |
+| `settings/wallet.tsx` | Read-only wallet addresses (`GET /wallets` plus the CDP wallet address even when trading is inactive from `GET /native/markets/account`, ordered by `GET /users/me/primary-wallet`) with copy; Gate copy and Trading wallet/Portfolio links only when the markets flag is on |
 | `(tabs)/markets.tsx`, `(tabs)/portfolio.tsx`, `market/[id].tsx`, `market/funding.tsx` | Thin routes for the markets feature; redirect to `/` when the flag is off |
 
 The tab bar is **Communities · Messages · Profile**. With the markets flag on it is **Communities · Messages · Markets · Portfolio · Profile**. Tab bar height and padding follow the device safe-area insets. Android hardware back uses the default tab `backBehavior` (`firstRoute`; `(tabs)/_layout.tsx` does not override it):
@@ -46,13 +47,15 @@ The tab bar is **Communities · Messages · Profile**. With the markets flag on 
 
 ## Settings
 
+Tap the initial in any tab header to open the account sheet. It links to Profile, Communities, Messages, Bookmarks, Settings and Wallet, with sign out and flag-gated Markets and Portfolio entries.
+
 Screens live in `src/features/settings/` (route files in `src/app/settings/` only import them). They follow the web settings pages (`apps/web/src/pages/settings/*`):
 
 - **Account**: display name, @username and sign-in email (read-only). "Edit profile" opens `/settings/profile` to change the display name and bio (`PATCH /api/user`; the server identifies the user from the session). Photo and banner editing are not in this screen yet.
 - **Notifications**: omitted. Web's notifications page is a placeholder with no real settings.
 - **Appearance**: Dark (default) and Light, as on web. The choice is stored with `expo-secure-store` and read synchronously at launch by `src/constants/theme.ts`, which exports the matching palette (`src/lib/appearance-core.ts`: dark tokens from `@backspace/shared`, light tokens from the web light theme with the purple brand). Screens build their styles from `colors` at module load, so changing the theme offers "Restart now" (`expo-updates` reload). The navigation theme, status bar and system UI follow the mode. Use `colors.*` tokens only (no hard-coded colours) so both themes work.
 - **Security**: passwordless sign-in copy, "Sign out of this device" (revokes the session with `POST /api/auth/logout`). There is no "sign out everywhere" endpoint. Account deletion mirrors web: an email to `support@backspacethat.com` (subject "Account removal", account id in the body) plus a copy-account-id row. **App Store guideline 5.1.1(v) requires in-app account deletion; a server endpoint for that still needs to be built.**
-- **Wallet**: read-only list of the account's addresses (chain, embedded/linked, primary), tap to copy (`expo-clipboard`): stored `Wallet` rows plus the registered Coinbase CDP embedded trading wallet (kept in `GateAccount`, read from `GET /native/markets/account`), deduplicated by address. No sends, swaps or token trades. With the markets flag on, the web Gate copy and links to the trading wallet (`market/funding`) and Portfolio are shown; with it off, no market wording appears.
+- **Wallet**: read-only list of the account's addresses (chain, embedded/linked, primary), tap to copy (`expo-clipboard`): stored `Wallet` rows plus the Coinbase CDP embedded wallet even when trading is inactive (kept in `GateAccount`, read from `GET /native/markets/account`), deduplicated by address. No sends, swaps or token trades. With the markets flag on, the web Gate copy and links to the trading wallet (`market/funding`) and Portfolio are shown; with it off, no market wording appears.
 - **Billing / Creator**: Stripe subscriptions and creator payouts are not offered in the app (App Store rules). A neutral "not available in the app" note is shown, with no purchase button or external payment link.
 - **Legal**: Terms and Privacy open in the in-app browser (`expo-web-browser`), same URLs as web. The footer shows the app version and build (`expo-application`).
 
@@ -67,7 +70,7 @@ Signed-out people cannot open any tab. `AuthGateProvider` (`src/auth/auth-gate.t
 | `loading` | Session restoring, or `useMe` has not answered yet | `index` only (branded wordmark + spinner; the tabs never flash) |
 | `signed-out` | No session (including when sign-in is not configured) | `/sign-in` |
 | `needs-onboarding` | `useMe()` succeeded with JSON `null` (no User row), or with a User row missing any of avatar, username, display name or date of birth (`isOnboardingComplete()` in `src/lib/onboarding-core.ts`) | `/onboarding` |
-| `ready` | Signed in with a complete Backspace profile (avatar, username, display name and date of birth saved) | `(tabs)` (Communities, Messages, Profile, and Markets/Portfolio when flagged), `settings/*`, `market/[id]` and `market/funding` |
+| `ready` | Signed in with a complete Backspace profile (avatar, username, display name and date of birth saved) | `(tabs)` (Communities, Messages, Profile, and Markets/Portfolio when flagged), `bookmarks`, `settings/*`, `market/[id]` and `market/funding` |
 | `error` | `useMe()` failed with anything other than 401 | `index` only, with "Try again" and "Use a different account" (never the onboarding form) |
 | `expired` | `useMe()` returned 401 and clearing the session failed | `index` only, with "Sign in again" |
 

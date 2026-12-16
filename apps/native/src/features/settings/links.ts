@@ -19,7 +19,6 @@ export async function openMail(mailto: string, address: string) {
     { text: 'OK', style: 'cancel' },
   ]);
   try {
-    if (!(await Linking.canOpenURL(mailto))) return fallback();
     await Linking.openURL(mailto);
   } catch {
     fallback();

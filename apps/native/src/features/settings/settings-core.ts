@@ -51,7 +51,7 @@ type WalletLike = { uuid: string; chain: string; address: string; custodial?: bo
  * /users/me/primary-wallet, falling back to the row's isPrimary flag), then embedded, then the rest,
  * with duplicate chain+address rows removed.
  *
- * `tradingAddress` is the registered Gate trading account (GET /native/markets/account): the user's Coinbase
+ * `tradingAddress` is the Gate account address (GET /native/markets/account): the user's Coinbase
  * CDP embedded EVM wallet, stored in GateAccount rather than Wallet. It is added as an embedded EVM row
  * unless a stored wallet already has that address (then that row is marked embedded instead).
  */
