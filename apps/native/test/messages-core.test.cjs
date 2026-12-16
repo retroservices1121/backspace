@@ -275,15 +275,6 @@ test('formatMessageTime', () => {
   assert.equal(core.formatMessageTime('bad', now), '');
 });
 
-test('mediaUrl resolves R2 and https URL hosts only', () => {
-  assert.equal(core.mediaUrl({ host: 'R2', path: '/avatars/a.png' }, 'https://cdn.example/'), 'https://cdn.example/avatars/a.png');
-  assert.equal(core.mediaUrl({ host: 'R2', path: 'a.png' }, undefined), null);
-  assert.equal(core.mediaUrl({ host: 'URL', path: 'https://x.example/a.png' }, undefined), 'https://x.example/a.png');
-  assert.equal(core.mediaUrl({ host: 'URL', path: 'http://x.example/a.png' }, undefined), null);
-  assert.equal(core.mediaUrl({ host: 'FIREBASE', path: 'a.png' }, 'https://cdn.example'), null);
-  assert.equal(core.mediaUrl(null, 'https://cdn.example'), null);
-});
-
 test('memberCountLabel and memberHandles', () => {
   assert.equal(core.memberCountLabel(1), '1 member');
   assert.equal(core.memberCountLabel(3), '3 members');

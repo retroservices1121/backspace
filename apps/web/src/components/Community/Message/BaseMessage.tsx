@@ -35,7 +35,8 @@ type Props = {
     createdAt: Date;
     text: string;
   }
-  author: User
+  // May be missing briefly (e.g. a just-added member before the roster refreshes).
+  author?: User
   onDelete: (id: bigint) => void;
   // Called with the new text once the author finishes inline editing.
   onEdit?: (text: string) => void;
@@ -79,10 +80,11 @@ const BaseMessage: React.VFC<Props> = ({
     setEditing(false);
   };
 
-  const isMessageAuthor = author.id === user.id;
+  const isMessageAuthor = !!author && author.id === user.id;
   const canEdit = isMessageAuthor && !!onEdit;
 
-  const avatar = useMedia(author.avatar as Media);
+  const avatar = useMedia(author?.avatar as Media);
+  const username = author?.username;
 
   return (
     <Block className="rounded-xl py-3 px-2 my-2 w-full" key={`message-${message.id}`}>
@@ -91,8 +93,8 @@ const BaseMessage: React.VFC<Props> = ({
       <Avatar type={AvatarTypes.Profile} size={54} circle image={avatar} />
       <Space />
       <Content>
-        <Title isSelf={isMessageAuthor} onClick={() => router.push(`/${author.username}`)}>
-          {author.username}
+        <Title isSelf={isMessageAuthor} onClick={() => { if (username) router.push(`/${username}`); }}>
+          {username ?? 'Unknown user'}
           <Time>{time}</Time>
         </Title>
         {editing ? (

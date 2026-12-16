@@ -11,7 +11,8 @@ import { ConversationAvatar, UserAvatar } from './avatar';
 import { CloseIcon, MoreIcon, SendIcon } from './icons';
 import { attachmentKind, conversationTitle, displayName, formatMessageTime, isContinuation, isOwnMessage, MAX_MESSAGE_LENGTH, memberCountLabel, memberHandles, messageSummary, otherMembers, plainText } from './messages-core';
 import { MessagesStackHeader } from './stack-header';
-import { resolveMedia, useConversationThread, useLeaveConversation, useMyId } from './use-messages';
+import { useMediaUri } from '@/lib/media/media-url';
+import { useConversationThread, useLeaveConversation, useMyId } from './use-messages';
 
 /** One conversation (web components/messages/Conversation): members header, inverted thread, composer. */
 export function ThreadScreen({ conversationId }: { conversationId: string }) {
@@ -70,9 +71,9 @@ export function ThreadScreen({ conversationId }: { conversationId: string }) {
       showName={isGroup}
       onLongPress={onLongPress}
     />}
-    onEndReached={() => { if (thread.hasOlder) thread.loadOlder(); }}
+    onEndReached={() => { if (thread.hasOlder && !thread.olderFailed) thread.loadOlder(); }}
     onEndReachedThreshold={0.4}
-    ListFooterComponent={thread.loadingOlder ? <ActivityIndicator color={colors.brand2} style={styles.older} /> : null}
+    ListFooterComponent={<OlderFooter loading={thread.loadingOlder} failed={thread.olderFailed && thread.hasOlder} onRetry={thread.loadOlder} />}
     contentContainerStyle={styles.listContent}
     keyboardDismissMode="interactive"
     keyboardShouldPersistTaps="handled"
@@ -123,9 +124,21 @@ const Bubble = memo(function Bubble({ message, author, mine, continued, showName
   </View>;
 });
 
+/** Top-of-thread footer (the list is inverted): spinner while loading older messages, retry after a failure. */
+function OlderFooter({ loading, failed, onRetry }: { loading: boolean; failed: boolean; onRetry: () => void }) {
+  if (loading) return <ActivityIndicator color={colors.brand2} style={styles.older} />;
+  if (!failed) return null;
+  return <View style={styles.olderError}>
+    <Text style={styles.olderErrorText}>Could not load earlier messages.</Text>
+    <Pressable onPress={onRetry} hitSlop={8} style={({ pressed }) => [styles.retry, pressed && styles.retryPressed]} accessibilityRole="button" accessibilityLabel="Retry loading earlier messages">
+      <Text style={styles.retryText}>Retry</Text>
+    </Pressable>
+  </View>;
+}
+
 /** Inline image, or a neutral chip for video / other files and media the app cannot load. */
 function Attachment({ media }: { media: NonNullable<DirectMessage['media']>[number] }) {
-  const uri = resolveMedia(media);
+  const uri = useMediaUri(media);
   const kind = attachmentKind(media);
   if (uri && kind === 'image') {
     return <Image source={{ uri }} style={styles.image} contentFit="cover" accessible accessibilityLabel="Photo" accessibilityIgnoresInvertColors />;
@@ -180,6 +193,11 @@ const styles = StyleSheet.create({
   list: { flex: 1 },
   listContent: { paddingVertical: 12 },
   older: { marginVertical: 14 },
+  olderError: { alignItems: 'center', gap: 8, marginVertical: 14 },
+  olderErrorText: { color: colors.ink3, fontSize: 13 },
+  retry: { paddingHorizontal: 14, paddingVertical: 6, borderRadius: 999, borderWidth: 1, borderColor: colors.lineStrong, backgroundColor: colors.surface },
+  retryPressed: { opacity: 0.7 },
+  retryText: { color: colors.brand2, fontSize: 13, fontWeight: '700' },
   bubbleRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 8, paddingHorizontal: 12, marginTop: 10 },
   rowContinued: { marginTop: 3 },
   rowMine: { justifyContent: 'flex-end' },

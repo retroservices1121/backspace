@@ -54,6 +54,7 @@ const paginateMessages = createAsyncThunk(
 
     const { data, status } = await ApiClient.Conversation.getMessages(id, lastId);
     if (status === 200) {
+      if (Array.isArray(data.members)) dispatch(messageActions.setMembers({ id, members: data.members }));
       dispatch(messageActions.upsertMessages({
         id, messages: data.messages,
       }));
@@ -66,11 +67,16 @@ const refreshMessages = createAsyncThunk(
   async (id: bigint, { dispatch, getState }) => {
     const thread = (getState() as RootState).message.conversations[id.toString()];
     if (!thread) return;
+    // The newest page carries the current member list: a participant added since the
+    // conversation was loaded must have a profile before their messages render.
+    let members: Conversation['members'] | undefined;
     const messages = await fetchMessageWindow(thread.newestSyncedId, async (cursor) => {
       const { data, status } = await ApiClient.Conversation.getMessages(id, cursor);
       if (status !== 200) throw new Error('Failed to refresh messages');
+      if (members === undefined && Array.isArray(data.members)) members = data.members;
       return data.messages;
     });
+    if (members) dispatch(messageActions.setMembers({ id, members }));
     dispatch(messageActions.receiveMessages({ id, messages, synced: true }));
   },
 );
@@ -234,6 +240,10 @@ export const directMessageSlice = createSlice({
         }
       }
       conversation.messages.sort(sortByCreatedAt());
+    },
+    setMembers(state, { payload: { id, members } }: PayloadAction<{ id: bigint; members: Conversation['members'] }>) {
+      const conversation = state.conversations[id.toString()];
+      if (conversation) conversation.members = members;
     },
     deleteMessage(state, { payload }: PayloadAction<DirectMessage>) {
       const convo = state.conversations[state.activeConversation.toString()];

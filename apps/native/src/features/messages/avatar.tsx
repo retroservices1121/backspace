@@ -2,11 +2,11 @@ import { Image } from 'expo-image';
 import { StyleSheet, Text, View } from 'react-native';
 import { colors } from '@/constants/theme';
 import type { DmUserLike } from './messages-core';
-import { resolveMedia } from './use-messages';
+import { useMediaUri } from '@/lib/media/media-url';
 
 /** Round user avatar, falling back to the first letter of the display name. */
 export function UserAvatar({ user, size = 40 }: { user?: DmUserLike | null; size?: number }) {
-  const uri = resolveMedia(user?.avatar);
+  const uri = useMediaUri(user?.avatar);
   const style = { width: size, height: size, borderRadius: size / 2 };
   if (uri) return <Image source={{ uri }} style={[style, styles.image]} contentFit="cover" accessibilityIgnoresInvertColors />;
   const letter = (user?.name || user?.username || '?').trim().slice(0, 1).toUpperCase();

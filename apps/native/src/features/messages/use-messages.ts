@@ -32,7 +32,6 @@ import {
   isRefreshCurrent,
   loadedIds,
   maxId,
-  mediaUrl,
   mergeRefreshWindow,
   nextCursor,
   normalizeSearchQuery,
@@ -46,13 +45,6 @@ import {
   toRichText,
   upsertIntoPages,
 } from './messages-core';
-
-const R2_PUBLIC_URL = process.env.EXPO_PUBLIC_R2_PUBLIC_URL;
-
-/** Read URL for a Media row, or null (legacy host, or no R2 origin configured): show the fallback. */
-export function resolveMedia(media: { host: string; path: string } | null | undefined): string | null {
-  return mediaUrl(media, R2_PUBLIC_URL);
-}
 
 /** Numeric User.id of the signed-in user (string), used to tell own messages and other members apart. */
 export function useMyId(): string | null {
@@ -200,6 +192,8 @@ export function useConversationThread(conversationId: string) {
   // started, undoing sends/edits/deletes that landed meanwhile. The fetched page is merged into the
   // cache as it is when the response arrives instead (dropped if history was restarted meanwhile).
   const [loadingOlder, setLoadingOlder] = useState(false);
+  // A failed older page (other than membership loss) is surfaced so the screen can offer a retry.
+  const [olderFailed, setOlderFailed] = useState(false);
   const loadingOlderRef = useRef(false);
   const hasOlder = nextCursor(query.data?.pages[query.data.pages.length - 1]) !== undefined;
   const loadOlder = useCallback(() => {
@@ -208,6 +202,7 @@ export function useConversationThread(conversationId: string) {
     if (lostRef.current || loadingOlderRef.current || cursor === undefined || queryClient.isFetching({ queryKey: key })) return;
     loadingOlderRef.current = true;
     setLoadingOlder(true);
+    setOlderFailed(false);
     const original = queryClient.getQueryCache().find({ queryKey: key });
     const epoch = historyEpoch.current;
     fetchPage(conversationId, cursor).then((page) => {
@@ -217,7 +212,10 @@ export function useConversationThread(conversationId: string) {
         const merged = appendOlderPage(current.pages, page, cursor);
         return merged ? toPages(merged) : current;
       });
-    }).catch(onBackgroundError).finally(() => {
+    }).catch((error: Error) => {
+      if (isMembershipLoss(error)) onBackgroundError(error);
+      else setOlderFailed(true);
+    }).finally(() => {
       loadingOlderRef.current = false;
       setLoadingOlder(false);
     });
@@ -325,7 +323,7 @@ export function useConversationThread(conversationId: string) {
     },
   });
 
-  return { query, conversation, messages, unavailable, connected, hasOlder, loadingOlder, loadOlder, send, edit, remove };
+  return { query, conversation, messages, unavailable, connected, hasOlder, loadingOlder, olderFailed, loadOlder, send, edit, remove };
 }
 
 /** Leaves a conversation (deleted server-side when the caller was its last member). */

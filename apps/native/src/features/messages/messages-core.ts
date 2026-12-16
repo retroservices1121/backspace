@@ -4,7 +4,7 @@
  * components/messages/Conversation and store/messageSlice.
  */
 
-export interface DmMediaLike { host: string; path: string }
+export interface DmMediaLike { host: string; path: string; type?: string }
 export interface DmUserLike { id: string; username: string; name?: string | null; avatar?: DmMediaLike | null }
 export interface DmMessageLike {
   id: string;
@@ -418,14 +418,6 @@ export function formatMessageTime(iso: string, now: Date = new Date()): string {
 }
 
 // --- Media ------------------------------------------------------------------------------------------
-
-/** Public read URL for a Media row (web `pathToURL`): R2 → `<origin>/<path>`, URL → https path. Legacy → null. */
-export function mediaUrl(media: DmMediaLike | null | undefined, r2Origin: string | undefined): string | null {
-  if (!media?.path) return null;
-  if (media.host === 'URL') return /^https:\/\//i.test(media.path) ? media.path : null;
-  if (media.host === 'R2' && r2Origin) return `${r2Origin.replace(/\/+$/, '')}/${media.path.replace(/^\/+/, '')}`;
-  return null;
-}
 
 const IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'heif', 'avif', 'bmp']);
 const VIDEO_EXTENSIONS = new Set(['mp4', 'mov', 'm4v', 'webm', 'mkv', 'avi']);
