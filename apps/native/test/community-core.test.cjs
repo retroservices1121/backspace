@@ -161,6 +161,10 @@ test('plainText reads Slate JSON and legacy strings; toRichText round-trips', ()
   assert.equal(core.plainText('just text'), 'just text');
   assert.equal(core.plainText('[not json'), '[not json');
   assert.equal(core.plainText('[1, 2]'), '[1, 2]');
+  assert.equal(core.plainText('{"price":42}'), '{"price":42}', 'plain JSON objects are not Slate');
+  assert.equal(core.plainText('[{"a":1}]'), '[{"a":1}]');
+  assert.equal(core.plainText('[{"children":[{"price":42}]}]'), '[{"children":[{"price":42}]}]');
+  assert.equal(core.plainText('[]'), '[]');
   const rich = core.toRichText('  one\r\ntwo  ');
   assert.deepEqual(JSON.parse(rich), [{ type: 'paragraph', children: [{ text: 'one' }] }, { type: 'paragraph', children: [{ text: 'two' }] }]);
   assert.equal(core.plainText(rich), 'one\ntwo');

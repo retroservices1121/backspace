@@ -259,6 +259,13 @@ function inlineText(node: unknown): string {
   return '';
 }
 
+/** A Slate element (`children` array) or text leaf (`text` string); anything else is not rich text. */
+function isSlateNode(node: unknown): boolean {
+  if (!node || typeof node !== 'object' || Array.isArray(node)) return false;
+  const { text, children } = node as SlateNode;
+  return typeof text === 'string' || (Array.isArray(children) && children.every((child) => typeof child === 'string' || isSlateNode(child)));
+}
+
 /**
  * Message text is either stringified Slate JSON (what web ChatInput sends) or a legacy plain string
  * (web `RichRender`). Blocks become lines; mentions keep their `@username` text.
@@ -269,7 +276,8 @@ export function plainText(value: string): string {
   try {
     const parsed: unknown = JSON.parse(trimmed);
     const blocks = Array.isArray(parsed) ? parsed : [parsed];
-    if (!blocks.every((block) => block && typeof block === 'object')) return value;
+    // Plain JSON someone typed (e.g. `{"price":42}`) stays as written.
+    if (!blocks.length || !blocks.every(isSlateNode)) return value;
     return blocks.map(inlineText).join('\n');
   } catch {
     return value;

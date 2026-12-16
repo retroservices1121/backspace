@@ -9,6 +9,7 @@ import Header from 'components/Channel/Header';
 import FabPlus from 'components/FloatingActionButton/FabPlus';
 import ChatInput from 'components/Rich/ChatInput';
 import useChannel from 'hooks/entities/useChannel';
+import useChannelChat from 'hooks/useChannelChat';
 import useModals from 'hooks/useModals';
 import { hasPermission } from 'lib/role';
 import { OldCol } from 'styles/Flex';
@@ -23,8 +24,11 @@ type Props = { id: string };
 const ChannelFeed: React.FC<Props> = ({ id }) => {
   const { channel, role, run: { sendMessage } } = useChannel(id);
   const { toggleSubscribe, togglePost } = useModals();
+  const canRead = hasPermission(role, channel.readPermission);
+  // Realtime: new-message signals refetch the open channel through the authorized HTTP route.
+  useChannelChat(canRead);
 
-  if (!hasPermission(role, channel.readPermission))
+  if (!canRead)
     return (
       <OldCol $full>
         <Header channel={channel} />

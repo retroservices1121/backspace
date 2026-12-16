@@ -23,6 +23,8 @@ export function MembersScreen({ uuid }: { uuid: string }) {
 
   let body;
   if (!community && state.isLoading) body = <LoadingState label="Loading members" />;
+  // Access could not be verified: never fall back to a cached directory (matches the channel screen).
+  else if (state.isError) body = <EmptyState title="Could not verify access" message="Check your connection and try again." onRetry={() => { state.refetch().catch(() => undefined); }} />;
   else if (!community) body = <EmptyState title="Members unavailable" message="Join this community to see who's in it." onRetry={() => { state.refetch().catch(() => undefined); }} />;
   // The server hides the directory from banned members; never show a stale cached one.
   else if (state.isBlocked) body = <EmptyState title="Members unavailable" message="You have been blocked from this community." />;

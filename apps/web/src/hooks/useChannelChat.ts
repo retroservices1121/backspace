@@ -4,7 +4,8 @@
 // message into the community slice.
 //
 // Server side: pages/api/messages/[id].ts publishes on POST.
-// Client side: this hook is called by the active channel chat view.
+// Client side: components/Channel (ChannelFeed) calls this for the open channel
+// while the viewer can read it.
 
 import { useEffect } from 'react';
 import { useSelector } from 'react-redux';
@@ -18,14 +19,14 @@ import { useAppDispatch } from 'store/store';
 
 import { usePubSub } from './usePubSub';
 
-export default function useChannelChat() {
+export default function useChannelChat(enabled = true) {
   const channel = useSelector(selectCurrentChannel);
   const community = useSelector(selectCurrentCommunity);
   const dispatch = useAppDispatch();
   const { subscribe, unsubscribe } = usePubSub();
 
   useEffect(() => {
-    if (!channel?.uuid || !community?.uuid) return;
+    if (!enabled || !channel?.uuid || !community?.uuid) return;
     const topic = buildChannelTopic(channel.uuid);
     // Tokens can outlive membership. Only the authorized HTTP response contains text.
     let active = true;
@@ -47,5 +48,5 @@ export default function useChannelChat() {
       active = false;
       void unsubscribe(topic, SubEvents.MESSAGE);
     };
-  }, [channel?.uuid, community?.uuid]);
+  }, [enabled, channel?.uuid, community?.uuid]);
 }
