@@ -1,0 +1,244 @@
+import {
+  addConversationMember,
+  type Conversation,
+  createConversation,
+  deleteDirectMessage,
+  DM_PAGE_SIZE,
+  type DirectMessage,
+  type DmUser,
+  editDirectMessage,
+  getConversation,
+  getConversations,
+  isApiError,
+  leaveConversation,
+  searchUsers,
+  sendDirectMessage,
+} from '@backspace/api-client';
+import { type InfiniteData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useMe } from '@/hooks/use-me';
+import { apiClient } from '@/lib/api/client';
+import { conversationKeys, queryKeys } from '@/lib/api/query-keys';
+import { useAblyTopic } from '@/lib/realtime/ably';
+import {
+  addMembersError,
+  conversationTopic,
+  DM_MESSAGE_EVENT,
+  findDirectConversation,
+  flattenPages,
+  mediaUrl,
+  nextCursor,
+  normalizeSearchQuery,
+  removeFromPages,
+  sortConversations,
+  type ThreadPage,
+  toRichText,
+  upsertIntoPages,
+} from './messages-core';
+
+const R2_PUBLIC_URL = process.env.EXPO_PUBLIC_R2_PUBLIC_URL;
+
+/** Read URL for a Media row, or null (legacy host, or no R2 origin configured): show the fallback. */
+export function resolveMedia(media: { host: string; path: string } | null | undefined): string | null {
+  return mediaUrl(media, R2_PUBLIC_URL);
+}
+
+/** Numeric User.id of the signed-in user (string), used to tell own messages and other members apart. */
+export function useMyId(): string | null {
+  return useMe().data?.id ?? null;
+}
+
+/** The caller's conversations, most recently active first. */
+export function useConversationList() {
+  return useQuery({
+    queryKey: conversationKeys.list,
+    queryFn: () => getConversations(apiClient),
+    select: sortConversations,
+  });
+}
+
+/** One thread page: the conversation (members, name) plus a page of messages, newest first. */
+export type DmPage = ThreadPage<DirectMessage> & { conversation: Omit<Conversation, 'messages'> };
+type Pages = InfiniteData<DmPage, string | undefined>;
+
+async function fetchPage(conversationId: string, lastId?: string): Promise<DmPage> {
+  const { messages = [], ...conversation } = await getConversation(apiClient, conversationId, lastId);
+  return { conversation, messages, hasMore: messages.length >= DM_PAGE_SIZE };
+}
+
+/** How often the thread is refreshed while its realtime subscription is unavailable. */
+const POLL_INTERVAL_MS = 5_000;
+/** Ably only announces new messages; reconcile remote edits and deletes this often. */
+const RECONCILE_INTERVAL_MS = 30_000;
+
+/**
+ * A conversation thread for an inverted list: members plus messages newest first; older pages load
+ * with `lastId`. Realtime events on `conversation[{id}]` only trigger a refresh of the newest page,
+ * because Ably publishers are not trusted to send real message rows.
+ */
+export function useConversationThread(conversationId: string) {
+  const queryClient = useQueryClient();
+  const key = useMemo(() => conversationKeys.thread(conversationId), [conversationId]);
+  const [signal, setSignal] = useState(0);
+  const pending = useRef(false);
+  const connected = useAblyTopic(conversationTopic(conversationId), DM_MESSAGE_EVENT, () => setSignal((value) => value + 1));
+
+  const query = useInfiniteQuery({
+    queryKey: key,
+    queryFn: ({ pageParam }) => fetchPage(conversationId, pageParam),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (page) => nextCursor(page),
+    staleTime: 0,
+    refetchInterval: connected ? RECONCILE_INTERVAL_MS : POLL_INTERVAL_MS,
+    retry: (count, error) => !(isApiError(error) && error.status >= 400 && error.status < 500) && count < 2,
+  });
+
+  // Catch messages sent between the first fetch and attachment (and after reconnects).
+  useEffect(() => {
+    pending.current = connected || signal > 0;
+  }, [connected, signal]);
+
+  const upsert = useCallback((incoming: DirectMessage[], conversation?: DmPage['conversation']) => {
+    queryClient.setQueryData<Pages>(key, (data) => {
+      if (!data) return data;
+      const pages = upsertIntoPages(data.pages, incoming);
+      if (conversation && pages[0]) pages[0] = { ...pages[0], conversation };
+      return { ...data, pages };
+    });
+  }, [queryClient, key]);
+
+  // Merge the newest page without moving the history cursor or refetching every page.
+  const [refreshing, setRefreshing] = useState(false);
+  useEffect(() => {
+    if (refreshing || !pending.current || query.isFetching || !query.data) return;
+    pending.current = false;
+    setRefreshing(true);
+    const original = queryClient.getQueryCache().find({ queryKey: key });
+    fetchPage(conversationId).then((latest) => {
+      if (original && original === queryClient.getQueryCache().find({ queryKey: key })) upsert(latest.messages, latest.conversation);
+    }).catch(() => undefined).finally(() => setRefreshing(false));
+  }, [refreshing, connected, signal, query.isFetching, query.data, queryClient, key, conversationId, upsert]);
+
+  const messages = useMemo(() => flattenPages(query.data?.pages), [query.data]);
+  const conversation = query.data?.pages[0]?.conversation;
+
+  const send = useMutation({
+    mutationFn: (text: string) => sendDirectMessage(apiClient, conversationId, toRichText(text)),
+    onSuccess: (message) => {
+      upsert([message]);
+      void queryClient.invalidateQueries({ queryKey: conversationKeys.list });
+    },
+  });
+
+  const edit = useMutation({
+    mutationFn: ({ id, text }: { id: string; text: string }) => editDirectMessage(apiClient, conversationId, id, toRichText(text)),
+    onSuccess: (message) => upsert([message]),
+  });
+
+  const remove = useMutation({
+    mutationFn: (id: string) => deleteDirectMessage(apiClient, conversationId, id).then(() => id),
+    onSuccess: (id) => {
+      queryClient.setQueryData<Pages>(key, (data) => (data ? { ...data, pages: removeFromPages(data.pages, id) } : data));
+      void queryClient.invalidateQueries({ queryKey: conversationKeys.list });
+    },
+  });
+
+  return { query, conversation, messages, connected, send, edit, remove };
+}
+
+/** Leaves a conversation (deleted server-side when the caller was its last member). */
+export function useLeaveConversation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (conversationId: string) => leaveConversation(apiClient, conversationId),
+    onSuccess: (_result, conversationId) => {
+      queryClient.setQueryData<Conversation[]>(conversationKeys.list, (list) => list?.filter((item) => item.id !== conversationId));
+      queryClient.removeQueries({ queryKey: conversationKeys.thread(conversationId) });
+      void queryClient.invalidateQueries({ queryKey: conversationKeys.list });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.me });
+    },
+  });
+}
+
+/** Debounced GET /search/users results for the picker. */
+export function useUserSearch(text: string, delayMs = 300) {
+  const query = normalizeSearchQuery(text);
+  const [debounced, setDebounced] = useState(query);
+  useEffect(() => {
+    const timer = setTimeout(() => setDebounced(query), delayMs);
+    return () => clearTimeout(timer);
+  }, [query, delayMs]);
+  const result = useQuery({
+    queryKey: conversationKeys.userSearch(debounced),
+    queryFn: () => searchUsers(apiClient, debounced),
+    enabled: debounced.length > 0,
+    staleTime: 60_000,
+  });
+  return { ...result, query: debounced, settling: query !== debounced };
+}
+
+/** Adds each user by username; returns the usernames that could not be added. */
+async function addMembers(conversationId: string, users: readonly DmUser[]): Promise<string[]> {
+  const failed: string[] = [];
+  for (const user of users) {
+    try {
+      await addConversationMember(apiClient, conversationId, user.username);
+    } catch {
+      failed.push(user.username);
+    }
+  }
+  return failed;
+}
+
+export class AddMembersError extends Error {
+  constructor(message: string, readonly conversationId: string | null) {
+    super(message);
+    this.name = 'AddMembersError';
+  }
+}
+
+/**
+ * Opens a conversation with the picked people: an existing 1:1 conversation is reused, otherwise
+ * POST /conversation then PUT /conversation/{id}/member for each person (web `newConversation` +
+ * `addUserToConversation`). If nobody could be added the empty conversation is left (and so deleted).
+ */
+export function useStartConversation() {
+  const queryClient = useQueryClient();
+  const meId = useMyId();
+  return useMutation({
+    mutationFn: async (users: readonly DmUser[]): Promise<string> => {
+      if (users.length === 1) {
+        const existing = findDirectConversation(queryClient.getQueryData<Conversation[]>(conversationKeys.list), meId, users[0].id);
+        if (existing) return existing.id;
+      }
+      const created = await createConversation(apiClient);
+      const failed = await addMembers(created.id, users);
+      if (failed.length === users.length) {
+        await leaveConversation(apiClient, created.id).catch(() => undefined);
+        throw new AddMembersError(addMembersError(failed) ?? 'Could not start the conversation.', null);
+      }
+      if (failed.length) throw new AddMembersError(addMembersError(failed) ?? 'Some people could not be added.', created.id);
+      return created.id;
+    },
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: conversationKeys.list });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.me });
+    },
+  });
+}
+
+/** Adds people to an existing conversation. */
+export function useAddConversationMembers(conversationId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (users: readonly DmUser[]) => {
+      const failed = await addMembers(conversationId, users);
+      const message = addMembersError(failed);
+      if (message) throw new AddMembersError(message, conversationId);
+    },
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: conversationKeys.thread(conversationId) });
+      void queryClient.invalidateQueries({ queryKey: conversationKeys.list });
+    },
+  });
+}

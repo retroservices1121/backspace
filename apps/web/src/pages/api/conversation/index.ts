@@ -3,18 +3,36 @@
 // Proprietary and confidential
 // Author(s): See Git History
 
+import { getCallerId } from '@src/api2/access';
 import prisma from '@src/api2/prisma';
+import { publicUserSelect } from '@src/api2/publicSelects';
+import { sendJson } from '@src/lib/sendJson';
 import createHandler, { requireAuthMiddleware } from 'lib/nextconnect';
+
+/** Upper bound on conversations returned by GET /conversation. */
+const MAX_CONVERSATIONS = 100;
 
 
 const handler = createHandler();
 handler.use(requireAuthMiddleware);
 
-// GET    /conversation/      Get all user conversations
-handler.get((req, res) => {
-  // Currently, this data comes from 
-  res.send('Not implemented');
-  throw new Error('Not Implemented yet');
+// GET    /conversation/      The caller's conversations (members + latest message).
+// Identity comes from req.authId only. Members carry public profile fields
+// only (no authId / wallets), unlike user/self's conversations include.
+handler.get(async (req, res) => {
+  const meId = await getCallerId(req.authId);
+  if (meId === null) return sendJson(res.status(200), []);
+
+  const conversations = await prisma.conversation.findMany({
+    where: { members: { some: { id: meId } } },
+    include: {
+      members: { select: publicUserSelect },
+      messages: { orderBy: { createdAt: 'desc' }, take: 1 },
+    },
+    orderBy: { createdAt: 'desc' },
+    take: MAX_CONVERSATIONS,
+  });
+  return sendJson(res.status(200), conversations);
 });
 
 

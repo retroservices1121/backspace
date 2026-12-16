@@ -12,3 +12,9 @@ export { MAX_AVATAR_BYTES, MEDIA_HOST, uploadUrlResponseSchema } from './schemas
 export type { CreateAvatarMediaBody, CreateUploadUrlBody, UploadUrlResponse } from './schemas/media';
 export { createAvatarMedia, createDefaultAvatarMedia, createUploadUrl, defaultAvatarPath } from './endpoints/media';
 export { claimAccount } from './endpoints/auth';
+export { conversationListSchema, conversationRowSchema, conversationSchema, directMessageSchema, DM_PAGE_SIZE, dmUserSchema, userSearchResultsSchema } from './schemas/conversation';
+export type { Conversation, ConversationRow, DirectMessage, DmMedia, DmUser } from './schemas/conversation';
+export { addConversationMember, createConversation, deleteDirectMessage, editDirectMessage, getConversation, getConversations, leaveConversation, searchUsers, sendDirectMessage } from './endpoints/conversations';
+export { realtimeTokenRequestSchema } from './schemas/realtime';
+export type { RealtimeTokenRequest } from './schemas/realtime';
+export { getRealtimeToken } from './endpoints/realtime';
