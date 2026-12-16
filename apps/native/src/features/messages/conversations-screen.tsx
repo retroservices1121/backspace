@@ -48,7 +48,7 @@ export function ConversationsScreen() {
 
   return <GestureHandlerRootView style={[styles.screen, { paddingTop: insets.top }]}>
     <View>
-      <BrandHeader section="Messages" />
+      <BrandHeader section="Messages" search={false} />
       <Pressable onPress={() => router.push('/messages/new')} hitSlop={8} style={styles.newButton} accessibilityRole="button" accessibilityLabel="New message">
         <PlusIcon color={colors.brand2} width={22} height={22} />
       </Pressable>

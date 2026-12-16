@@ -17,6 +17,7 @@ import {
 import { type InfiniteData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMe } from '@/hooks/use-me';
+import { cacheSession, isCacheSession } from '@/lib/api/cache-session';
 import { apiClient } from '@/lib/api/client';
 import { conversationKeys, queryKeys } from '@/lib/api/query-keys';
 import { useAblyTopic } from '@/lib/realtime/ably';
@@ -37,6 +38,7 @@ import {
   reconcileCursor,
   refreshStep,
   removeFromPages,
+  repartitionPages,
   replaceWithWindow,
   sortConversations,
   type ThreadPage,
@@ -68,6 +70,11 @@ export function useConversationList() {
 /** One thread page: the conversation (members, name) plus a page of messages, newest first. */
 export type DmPage = ThreadPage<DirectMessage> & { conversation: Omit<Conversation, 'messages'> };
 type Pages = InfiniteData<DmPage, string | undefined>;
+
+/** Cache shape for merged pages: re-chunked to server page size so every loaded message stays reconciled. */
+function toPages(pages: readonly DmPage[]): Pages {
+  return repartitionPages(pages, DM_PAGE_SIZE);
+}
 
 async function fetchPage(conversationId: string, lastId?: string): Promise<DmPage> {
   const { messages = [], ...conversation } = await getConversation(apiClient, conversationId, lastId);
@@ -175,8 +182,12 @@ export function useConversationThread(conversationId: string) {
   }, [connected]);
 
   const upsert = useCallback((incoming: DirectMessage[]) => {
-    queryClient.setQueryData<Pages>(key, (data) => (data ? { ...data, pages: upsertIntoPages(data.pages, incoming) } : data));
+    queryClient.setQueryData<Pages>(key, (data) => (data ? toPages(upsertIntoPages(data.pages, incoming)) : data));
   }, [queryClient, key]);
+
+  // Bumped whenever loaded history is restarted from a fresh window: an older-page reconcile that started
+  // before may cover a range that is no longer loaded, so its result is dropped.
+  const historyEpoch = useRef(0);
 
   // Reconcile the newest messages without refetching every loaded page. Deletes are judged against the
   // cache snapshot taken before fetching, so messages sent meanwhile are kept.
@@ -201,13 +212,13 @@ export function useConversationThread(conversationId: string) {
         if (!data) return data;
         if (!result.reached) {
           // Too many new messages to bridge: restart history from the fetched window (no gap).
-          const pages = replaceWithWindow(data.pages, result.pages, snapshot);
-          return { pages, pageParams: result.pageParams };
+          historyEpoch.current += 1;
+          return toPages(replaceWithWindow(data.pages, result.pages, snapshot));
         }
         const fetched = result.pages.flatMap((page) => page.messages);
         const pages = mergeRefreshWindow(data.pages, fetched, result.complete, snapshot);
         if (pages[0]) pages[0] = { ...pages[0], conversation };
-        return { ...data, pages };
+        return toPages(pages);
       });
     }).catch(onBackgroundError).finally(() => setRefreshing(false));
   }, [lost, refreshing, connected, signal, query.isFetching, query.data, queryClient, key, conversationId, markSynced, onBackgroundError]);
@@ -230,14 +241,16 @@ export function useConversationThread(conversationId: string) {
       const snapshot = loadedIds(data.pages);
       const cursor = reconcileCursor(snapshot, boundary);
       const version = localVersion.current;
+      const epoch = historyEpoch.current;
       fetchPage(conversationId, cursor).then((page) => {
         if (!original || original !== queryClient.getQueryCache().find({ queryKey: key })) return;
         // A local edit/delete landed meanwhile: skip this turn; the rotation re-checks the page later.
         if (!isRefreshCurrent(version, localVersion.current)) return;
         queryClient.setQueryData<Pages>(key, (current) => {
-          // Skip if history was restarted meanwhile (the page's range may no longer be loaded).
-          if (!current || current.pageParams[index] !== boundary) return current;
-          return { ...current, pages: mergeRefreshWindow(current.pages, page.messages, !page.hasMore, snapshot, cursor) };
+          // Skip if history was restarted meanwhile (the page's range may no longer be loaded). The merge is
+          // by id range, so pages re-chunked meanwhile are still reconciled correctly.
+          if (!current || epoch !== historyEpoch.current) return current;
+          return toPages(mergeRefreshWindow(current.pages, page.messages, !page.hasMore, snapshot, cursor));
         });
       }).catch(onBackgroundError);
     }, OLDER_PAGE_RECONCILE_MS);
@@ -273,7 +286,7 @@ export function useConversationThread(conversationId: string) {
     mutationFn: (id: string) => deleteDirectMessage(apiClient, conversationId, id).then(() => id),
     onSuccess: (id) => {
       bumpLocalVersion();
-      queryClient.setQueryData<Pages>(key, (data) => (data ? { ...data, pages: removeFromPages(data.pages, id) } : data));
+      queryClient.setQueryData<Pages>(key, (data) => (data ? toPages(removeFromPages(data.pages, id)) : data));
       void queryClient.invalidateQueries({ queryKey: conversationKeys.list });
     },
   });
@@ -312,10 +325,26 @@ export function useUserSearch(text: string, delayMs = 300) {
   return { ...result, query: debounced, settling: query !== debounced };
 }
 
-/** Adds each user by username; returns the usernames that could not be added. */
-async function addMembers(conversationId: string, users: readonly DmUser[]): Promise<string[]> {
+/**
+ * Thrown when the signed-in account changed while a multi-request mutation was running. The API client
+ * resolves the token per request, so continuing would run the remaining requests as the next account.
+ */
+export class SessionChangedError extends Error {
+  constructor() {
+    super('You signed out before this finished.');
+    this.name = 'SessionChangedError';
+  }
+}
+
+function assertSession(session: number): void {
+  if (!isCacheSession(session)) throw new SessionChangedError();
+}
+
+/** Adds each user by username; returns the usernames that could not be added. Stops if the session changes. */
+async function addMembers(conversationId: string, users: readonly DmUser[], session: number): Promise<string[]> {
   const failed: string[] = [];
   for (const user of users) {
+    assertSession(session);
     try {
       await addConversationMember(apiClient, conversationId, user);
     } catch {
@@ -342,21 +371,26 @@ export function useStartConversation() {
   const meId = useMyId();
   return useMutation({
     mutationFn: async (users: readonly DmUser[]): Promise<string> => {
+      const session = cacheSession();
       if (users.length === 1) {
         const cached = findDirectConversation(queryClient.getQueryData<Conversation[]>(conversationKeys.list), meId, users[0].id);
         // The cache may be stale (someone else may have been added since): only reuse the thread if the
         // server still says it is exactly the caller and this person.
         if (cached) {
           const current = await getConversation(apiClient, cached.id).catch(() => null);
+          assertSession(session);
           if (current && findDirectConversation([current], meId, users[0].id)) return current.id;
         }
       }
       const created = await createConversation(apiClient);
-      const failed = await addMembers(created.id, users);
+      // On a session change the empty conversation cannot be cleaned up: leaving it now would run as
+      // the next account. It is only visible to (and removable by) the account that created it.
+      const failed = await addMembers(created.id, users, session);
       if (failed.length === users.length) {
-        await leaveConversation(apiClient, created.id).catch(() => undefined);
+        if (isCacheSession(session)) await leaveConversation(apiClient, created.id).catch(() => undefined);
         throw new AddMembersError(addMembersError(failed) ?? 'Could not start the conversation.', null);
       }
+      assertSession(session);
       if (failed.length) throw new AddMembersError(addMembersError(failed) ?? 'Some people could not be added.', created.id);
       return created.id;
     },
@@ -372,7 +406,7 @@ export function useAddConversationMembers(conversationId: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: async (users: readonly DmUser[]) => {
-      const failed = await addMembers(conversationId, users);
+      const failed = await addMembers(conversationId, users, cacheSession());
       const message = addMembersError(failed);
       if (message) throw new AddMembersError(message, conversationId);
     },

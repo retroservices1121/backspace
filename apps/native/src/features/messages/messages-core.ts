@@ -170,10 +170,41 @@ export function removeFromPages<M extends DmMessageLike, P extends ThreadPage<M>
   return pages.map((page) => ({ ...page, messages: page.messages.filter((message) => message.id !== messageId) }));
 }
 
-/** `lastId` for the next (older) page: the oldest message on the page, while the server had more. */
+/**
+ * `lastId` for the next (older) page while the server had more: the page's lowest message id (the server
+ * paginates by descending id, so timestamps that are out of order never make pages overlap).
+ */
 export function nextCursor(page: ThreadPage | undefined): string | undefined {
-  if (!page?.hasMore || !page.messages.length) return undefined;
-  return [...page.messages].sort(newestFirst)[page.messages.length - 1].id;
+  if (!page?.hasMore) return undefined;
+  return minId(page.messages.map((message) => message.id));
+}
+
+/**
+ * Re-chunks loaded pages into server-shaped pages of `pageSize` by descending id, with each page's
+ * `lastId` param the lowest id of the page above it. Realtime refreshes and local sends add messages to
+ * the newest page; without this it grows past the size of the newest refresh window, and the messages it
+ * displaces would fall outside both the newest refresh and the older-page rotation (so remote edits and
+ * deletes of them would never show). Older pages keep `hasMore: true`; the last keeps its own flag.
+ */
+export function repartitionPages<M extends DmMessageLike, P extends ThreadPage<M>>(
+  pages: readonly P[], pageSize: number,
+): { pages: P[]; pageParams: (string | undefined)[] } {
+  if (!pages.length) return { pages: [], pageParams: [] };
+  const byId = new Map<string, M>();
+  for (const page of pages) for (const message of page.messages) if (!byId.has(message.id)) byId.set(message.id, message);
+  const sorted = [...byId.values()].sort((a, b) => compareIds(b.id, a.id));
+  const size = Math.max(1, Math.floor(pageSize));
+  const chunks: M[][] = [];
+  for (let start = 0; start < sorted.length; start += size) chunks.push(sorted.slice(start, start + size));
+  if (!chunks.length) chunks.push([]);
+  const last = pages[pages.length - 1];
+  const nextPages = chunks.map((messages, index) => {
+    const template = pages[Math.min(index, pages.length - 1)];
+    const isLast = index === chunks.length - 1;
+    return { ...template, messages: messages.sort(newestFirst), hasMore: isLast ? last.hasMore : true };
+  });
+  const pageParams = chunks.map((_chunk, index) => (index === 0 ? undefined : minId(chunks[index - 1].map((message) => message.id))));
+  return { pages: nextPages, pageParams };
 }
 
 /** Latest activity of a conversation: its newest message, else its creation time. */

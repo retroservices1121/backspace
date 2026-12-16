@@ -152,6 +152,34 @@ test('nextCursor is the oldest id while the server had more', () => {
   assert.equal(core.nextCursor({ ...page, hasMore: false }), undefined);
   assert.equal(core.nextCursor({ messages: [], hasMore: true }), undefined);
   assert.equal(core.nextCursor(undefined), undefined);
+  // The server paginates by descending id: an out-of-order timestamp never moves the cursor.
+  const skewed = { messages: [msg('10', '2026-01-01T00:00:01Z'), msg('11', '2026-01-01T00:00:09Z'), msg('9', '2026-01-01T00:00:05Z')], hasMore: true };
+  assert.equal(core.nextCursor(skewed), '9');
+});
+
+test('repartitionPages re-chunks by descending id with lastId params', () => {
+  const conversation = { id: '9' };
+  const ids = (page) => page.messages.map((m) => m.id);
+  // Newest page grew to 5 messages via realtime (page size 2); older page holds 2 and 1.
+  const grown = [
+    { conversation, messages: ['7', '6', '5', '4', '3'].map((id) => msg(id, `2026-01-01T00:00:0${id}Z`)), hasMore: true },
+    { conversation, messages: ['2', '1'].map((id) => msg(id, `2026-01-01T00:00:0${id}Z`)), hasMore: false },
+  ];
+  const { pages, pageParams } = core.repartitionPages(grown, 2);
+  assert.deepEqual(pages.map(ids), [['7', '6'], ['5', '4'], ['3', '2'], ['1']]);
+  assert.deepEqual(pageParams, [undefined, '6', '4', '2']);
+  assert.deepEqual(pages.map((page) => page.hasMore), [true, true, true, false]);
+  assert.equal(pages[0].conversation, conversation);
+  // Every loaded page now matches what the server returns for its lastId (newest refresh covers page 0).
+  assert.equal(core.nextCursor(pages[0]), pageParams[1]);
+  // Duplicates across pages collapse; the last page keeps its own hasMore.
+  const dup = core.repartitionPages([{ messages: [msg('3', 'a'), msg('2', 'b')], hasMore: true }, { messages: [msg('2', 'b')], hasMore: true }], 5);
+  assert.deepEqual(dup.pages.map(ids), [['3', '2']]);
+  assert.equal(dup.pages[0].hasMore, true);
+  const empty = core.repartitionPages([{ messages: [], hasMore: false }], 20);
+  assert.deepEqual(empty.pages.map(ids), [[]]);
+  assert.deepEqual(empty.pageParams, [undefined]);
+  assert.deepEqual(core.repartitionPages([], 20), { pages: [], pageParams: [] });
 });
 
 test('sortConversations puts the most recent activity first', () => {
