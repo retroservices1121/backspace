@@ -31,10 +31,14 @@ export const usePubSub = () => {
     const id = buildID(topic, event);
     const match = subscriptionMap.get(id);
     if (match) { //Already subscribed to this topic and event, unsubscribe
-      await match.channel.unsubscribe(event);
-      subscriptionMap.set(id, undefined);
+      subscriptionMap.delete(id);
+      match.channel.unsubscribe(event);
     }
     const channel = ably.channels.get(topic);
+    const newSub: SubPubChannel = { id, topic, event, channel };
+    subscriptionMap.set(id, newSub);
+    // A replacement can share the same channel and event during recovery.
+    const isCurrent = () => subscriptionMap.get(id) === newSub;
     const standardCallback = (message) => {
       console.debug(`Received a message in realtime on topic ${id}`);
       callback(message);
@@ -48,11 +52,13 @@ export const usePubSub = () => {
     // In ably 1.2 subscribe() on a failed channel rejects without trying,
     // so re-authorize once, explicitly re-attach, then subscribe again.
     const reauthorizeAndAttach = async () => {
+      if (!isCurrent()) return;
       if (event) channel.unsubscribe(event, standardCallback);
       else channel.unsubscribe(standardCallback);
       await ably.auth.authorize();
+      if (!isCurrent()) return;
       await channel.attach(); // attach() is allowed from `failed`
-      await attach();
+      if (isCurrent()) await attach();
     };
     const recover = async () => {
       try {
@@ -73,14 +79,6 @@ export const usePubSub = () => {
         recover();
       });
     }
-    //Save in map
-    const newSub : SubPubChannel = {
-      id,
-      topic, 
-      event,
-      channel, 
-    };
-    subscriptionMap.set(id, newSub);
     return newSub;
   }
 
@@ -88,8 +86,8 @@ export const usePubSub = () => {
     const id = buildID(topic, event);
     const match = subscriptionMap.get(id);
     if (match) { //Already subscribed to this topic and event, unsubscribe
-      await match.channel.unsubscribe(event);
-      subscriptionMap.set(id, undefined);
+      subscriptionMap.delete(id);
+      match.channel.unsubscribe(event);
     }
   }
 

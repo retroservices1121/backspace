@@ -97,3 +97,27 @@ test('following paginates by post id while filtering by author', async () => {
     where: { AND: expect.arrayContaining([{ authorId: { in: [7n] } }]) },
   });
 });
+
+test('channel detail rejects out-of-range ids before querying Prisma', async () => {
+  const channel = require('../src/pages/api/channels/[id]').default;
+  const { parseBigIntId } = require('../src/api2/access');
+  expect(parseBigIntId('9223372036854775807')).toBe(9223372036854775807n);
+  expect(await request(channel.GET, {}, { id: '9223372036854775808' })).toBe(400);
+  expect(db.channel.findUnique).not.toHaveBeenCalled();
+});
+
+test('channel detail checks read permission before loading messages with public authors', async () => {
+  const channel = require('../src/pages/api/channels/[id]').default;
+  const { publicUserSelect } = require('../src/api2/publicSelects');
+  db.member.findUnique.mockResolvedValue(null);
+  expect(await request(channel.GET)).toBe(403);
+  db.member.findUnique.mockResolvedValue({ role: 'MEMBER' });
+  db.channel.findUnique.mockResolvedValueOnce({
+    id: 3n, communityId: 3n, community: { ownerId: 9n }, readPermission: 'ADMIN',
+  });
+  expect(await request(channel.GET)).toBe(403);
+  expect(db.channel.findUnique).toHaveBeenCalledTimes(2);
+  expect(await request(channel.GET)).toBe(200);
+  expect(db.channel.findUnique.mock.calls[3][0].include.messages.include.author)
+    .toEqual({ select: publicUserSelect });
+});

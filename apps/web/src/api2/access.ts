@@ -11,9 +11,11 @@ import prisma from './prisma';
 /** Parse a route/query id into a BigInt; null when malformed. */
 export function parseBigIntId(value: unknown): bigint | null {
   if (typeof value !== 'string' && typeof value !== 'number') return null;
-  const str = String(value);
-  if (!/^\d+$/.test(str)) return null;
-  return BigInt(str);
+  if (typeof value === 'number' && !Number.isSafeInteger(value)) return null;
+  const str = String(value).replace(/^0+(?=\d)/, '');
+  if (str.length > 19 || !/^\d+$/.test(str)) return null;
+  const id = BigInt(str);
+  return id <= BigInt('9223372036854775807') ? id : null; // PostgreSQL bigint
 }
 
 /** Numeric User.id for the authenticated caller, or null if no User row yet. */
