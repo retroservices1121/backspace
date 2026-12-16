@@ -6,7 +6,7 @@
 import prisma from '@src/api2/prisma';
 import { Prisma } from '@prisma/client';
 import createHandler from '@src/lib/nextconnect';
-import { Post } from '@src/types/prisma';
+import { publicPostInclude } from '@src/api2/publicSelects';
 
 const handler = createHandler();
 
@@ -23,7 +23,7 @@ handler.get(async (req, res) => {
   const posts = await prisma.post.findMany({
     where: { authorId: author.id },
     include: {
-      ...Post.include,
+      ...publicPostInclude,
       // Viewer-scoped overlays only matter when authed; otherwise
       // these come back empty and the UI treats it as "not mine."
       likes:     { where: { user: { authId: req.authId ?? '__none__' } } },

@@ -13,32 +13,57 @@
 //           cursor + skip 1). Omit for the first page.
 //   limit   optional. Page size, default 20 (the original fixed size),
 //           clamped to 1..50.
-// Response: Post[] (unchanged shape). Without before/limit the call is
-// identical to the original web call (first 20 posts). A page shorter
-// than `limit` means there is nothing more to load.
+// Response: Post[] (unchanged shape; nested users carry public fields
+// only). Without before/limit the call is identical to the original web
+// call (first 20 posts). A page shorter than `limit` means there is
+// nothing more to load.
+//
+// Visibility: a post is visible when it is a profile post, lives in an
+// EVERYONE-readable channel, or lives in a channel the caller can read
+// (member of the community with role >= readPermission; see
+// api2/access.ts). Gated posts never leak through any filter.
 
 import { Permissions, Prisma } from '@prisma/client';
+import { getReadableChannelsForUser } from '@src/api2/access';
 import prisma from '@src/api2/prisma';
+import { publicPostInclude } from '@src/api2/publicSelects';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
 import { FilterOptions } from '@src/store/feedSlice';
 import HttpStatus from 'http-status-codes';
-import { resolve } from 'path';
-
-import { Post, User } from 'types/prisma';
 
 const DEFAULT_PAGE_SIZE = 20;
 const MAX_PAGE_SIZE = 50;
+const FRESH_WINDOW_DAYS = 7;
+
+function feedInclude(authId: string) {
+  return {
+    ...publicPostInclude,
+    // Scope likes/reposts/bookmarks to the requesting user so the
+    // client gets a zero/one-element array per row meaning "is
+    // this mine." Counts come from _count regardless of viewer.
+    likes:     { where: { user: { authId } } },
+    reposts:   { where: { user: { authId } } },
+    bookmarks: { where: { user: { authId } } },
+  } satisfies Prisma.PostInclude;
+}
+
+type FeedPost = Prisma.PostGetPayload<{ include: ReturnType<typeof feedInclude> }>;
+
+/** Public posts: profile posts and posts in EVERYONE-readable channels. */
+const publicVisibility: Prisma.PostWhereInput[] = [
+  { message: { channel: { readPermission: Permissions.EVERYONE } } },
+  { profileId: { gte: 0 } },
+];
 
 const handler = createHandler();
 
 handler
   .use(requireAuthMiddleware)
   .get(async (req, res) => {
-    const { 
+    const {
       query: { filter, before, limit },
       authId,
     } = req;
-    let posts : any[] = [];
 
     const beforeStr = typeof before === 'string' ? before : undefined;
     if (beforeStr !== undefined && !/^\d+$/.test(beforeStr)) {
@@ -50,87 +75,73 @@ handler
       ? Math.min(Math.max(parsedLimit, 1), MAX_PAGE_SIZE)
       : DEFAULT_PAGE_SIZE;
 
-    let user : User.DefaultUser = await prisma.user.findUnique({
+    const user = await prisma.user.findUnique({
       where: { authId },
-      include: User.defaultArgs.include,
+      select: { id: true, following: { select: { accountId: true } } },
     });
 
-    const postFindManyBase : Prisma.PostFindManyArgs = {
+    const base = {
       take,
       ...(beforeStr ? { cursor: { id: BigInt(beforeStr) }, skip: 1 } : {}),
-      include: {
-        ...Post.include,
-        // Scope likes/reposts/bookmarks to the requesting user so the
-        // client gets a zero/one-element array per row meaning "is
-        // this mine." Counts come from _count regardless of viewer.
-        likes:     { where: { user: { authId } } },
-        reposts:   { where: { user: { authId } } },
-        bookmarks: { where: { user: { authId } } },
-      },
+      include: feedInclude(authId),
       // id tiebreak keeps the order deterministic so cursors never skip
       // or repeat rows with identical createdAt.
       orderBy: [
         { createdAt: Prisma.SortOrder.desc },
         { id: Prisma.SortOrder.desc },
       ],
-    };
+    } satisfies Prisma.PostFindManyArgs;
+
+    // Channels the caller may read (membership + readPermission). Only
+    // needed by filters that go beyond public posts.
+    const readableChannelIds = async (): Promise<bigint[]> =>
+      user ? (await getReadableChannelsForUser(user.id)).map((ch) => ch.id) : [];
+
+    let posts: FeedPost[] = [];
 
     switch (filter) {
       case FilterOptions.DISCOVER:
         posts = await prisma.post.findMany({
-          ...postFindManyBase,
+          ...base,
+          where: { OR: publicVisibility },
+        });
+        break;
+      case FilterOptions.RECENT: {
+        // Everything the caller is allowed to see, newest first.
+        const channelIds = await readableChannelIds();
+        posts = await prisma.post.findMany({
+          ...base,
           where: {
-            OR: [
-              {
-                message: {
-                  channel: {
-                    readPermission: Permissions.EVERYONE,
-                  },
-                },
-              },
-              {
-                profileId: { //exists check
-                  gte: 0,
-                },
-              },
-            ],
+            OR: [...publicVisibility, { message: { channelId: { in: channelIds } } }],
           },
         });
         break;
-      case FilterOptions.RECENT:
-        posts = await prisma.post.findMany({
-          ...postFindManyBase,
-        });
-        break;
-      case FilterOptions.FOLLOWING:
+      }
+      case FilterOptions.FOLLOWING: {
         if (!user) break;
+        // Posts *authored by* followed accounts (this used to compare
+        // post.id to user ids by mistake), limited to what the caller may
+        // read so following someone never exposes gated channel posts.
+        const channelIds = await readableChannelIds();
         posts = await prisma.post.findMany({
-          ...postFindManyBase,
-          // Posts *authored by* followed accounts (this used to compare
-          // post.id to user ids by mistake). Same visibility as DISCOVER,
-          // plus posts in communities the caller belongs to, so following
-          // someone never exposes gated channel posts.
+          ...base,
           where: {
-            authorId: { in: user.following?.map((follow) => follow.accountId) ?? [] },
-            OR: [
-              { message: { channel: { readPermission: Permissions.EVERYONE } } },
-              { profileId: { gte: 0 } },
-              { message: { communityId: { in: user.memberships?.map((m) => m.communityId) ?? [] } } },
-            ],
+            authorId: { in: user.following.map((follow) => follow.accountId) },
+            OR: [...publicVisibility, { message: { channelId: { in: channelIds } } }],
           },
         });
         break;
-      case FilterOptions.COMMUNITY:
+      }
+      case FilterOptions.COMMUNITY: {
         if (!user) break;
+        // Posts from the caller's communities, only in channels they can read.
+        const channelIds = await readableChannelIds();
         posts = await prisma.post.findMany({
-          ...postFindManyBase,
-          where: {
-            message: {
-              communityId: { in: user.memberships?.map((each) => each.communityId) },
-            },
-          },
+          ...base,
+          where: { message: { channelId: { in: channelIds } } },
         });
         break;
+      }
       case FilterOptions.ACCURACY: {
         // "For You" — rank visible posts by author's UserAccuracy.rankingScore.
         // Authors without an accuracy row sort to the bottom; recency is the
@@ -144,10 +155,9 @@ handler
         //
         // Visibility filter mirrors DISCOVER (EVERYONE-readable + profile
         // posts) — the ranking change shouldn't expose gated content.
-        const FRESH_WINDOW_DAYS = 7;
         const since = new Date(Date.now() - FRESH_WINDOW_DAYS * 24 * 60 * 60 * 1000);
         posts = await prisma.post.findMany({
-          ...postFindManyBase,
+          ...base,
           orderBy: [
             { author: { accuracy: { rankingScore: Prisma.SortOrder.desc } } },
             { createdAt: Prisma.SortOrder.desc },
@@ -155,10 +165,7 @@ handler
           ],
           where: {
             createdAt: { gte: since },
-            OR: [
-              { message: { channel: { readPermission: Permissions.EVERYONE } } },
-              { profileId: { gte: 0 } },
-            ],
+            OR: publicVisibility,
           },
         });
         break;
@@ -170,7 +177,6 @@ handler
     }
 
     res.json(posts);
-    resolve();
   });
 
 export default handler;

@@ -50,10 +50,12 @@ export type ChannelAccess = {
 
 /**
  * Resolve the caller's access to a community channel. Mirrors the web
- * client rules (components/Channel/index.tsx): read needs
- * role >= readPermission, write needs role >= writePermission. Writing
- * additionally requires actual membership (or ownership), so
- * EVERYONE-writable channels still need the caller to have joined.
+ * client rules (components/Channel/index.tsx) and additionally requires
+ * actual membership (or ownership) of the channel's community:
+ *   read  = member && role >= readPermission
+ *   write = read && role >= writePermission
+ * so EVERYONE channels still need the caller to have joined, and a low
+ * writePermission never lets someone post into a channel they can't read.
  */
 export async function getChannelAccess(
   where: Prisma.ChannelWhereUniqueInput,
@@ -71,12 +73,13 @@ export async function getChannelAccess(
   const role: Permissions = isOwner ? Permissions.OWNER : membership?.role ?? Permissions.EVERYONE;
   const blocked = role === Permissions.BLOCKED;
 
+  const canRead = !blocked && isMember && hasPermission(role, channel.readPermission);
   return {
     channel: { id: channel.id, uuid: channel.uuid, communityId: channel.communityId },
     role,
     isMember,
-    canRead: !blocked && hasPermission(role, channel.readPermission),
-    canWrite: !blocked && isMember && hasPermission(role, channel.writePermission),
+    canRead,
+    canWrite: canRead && hasPermission(role, channel.writePermission),
   };
 }
 
@@ -89,8 +92,10 @@ export async function getConversationIdsForUser(userId: bigint): Promise<bigint[
   return rows.map((r) => r.id);
 }
 
-/** UUIDs of channels the user can read in communities they own or belong to. */
-export async function getReadableChannelUuidsForUser(userId: bigint): Promise<string[]> {
+/** Channels the user can read in communities they own or belong to. */
+export async function getReadableChannelsForUser(
+  userId: bigint,
+): Promise<{ id: bigint; uuid: string }[]> {
   const [memberships, owned] = await Promise.all([
     prisma.member.findMany({ where: { userId }, select: { communityId: true, role: true } }),
     prisma.community.findMany({ where: { ownerId: userId }, select: { id: true } }),
@@ -102,12 +107,17 @@ export async function getReadableChannelUuidsForUser(userId: bigint): Promise<st
 
   const channels = await prisma.channel.findMany({
     where: { communityId: { in: Array.from(roleByCommunity.keys()) } },
-    select: { uuid: true, communityId: true, readPermission: true },
+    select: { id: true, uuid: true, communityId: true, readPermission: true },
   });
   return channels
     .filter((ch) => {
       const role = roleByCommunity.get(ch.communityId);
       return !!role && role !== Permissions.BLOCKED && hasPermission(role, ch.readPermission);
     })
-    .map((ch) => ch.uuid);
+    .map((ch) => ({ id: ch.id, uuid: ch.uuid }));
+}
+
+/** UUIDs of channels the user can read (see getReadableChannelsForUser). */
+export async function getReadableChannelUuidsForUser(userId: bigint): Promise<string[]> {
+  return (await getReadableChannelsForUser(userId)).map((ch) => ch.uuid);
 }

@@ -5,7 +5,7 @@
 import prisma from '@src/api2/prisma';
 import { Prisma } from '@prisma/client';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
-import { Comment } from '@src/types/prisma';
+import { publicCommentInclude } from '@src/api2/publicSelects';
 
 export type CommentBody = {
   postId: bigint,
@@ -42,7 +42,7 @@ handler
     const comment = await prisma.comment.create({
       data,
       include: {
-        ...Comment.include,
+        ...publicCommentInclude,
         // Viewer-scoped likes so the response shape matches the GET.
         likes: { where: { user: { authId } } },
       },
@@ -62,7 +62,7 @@ handler
       where: { id: commentId },
       data: { text, edited: true },
       include: {
-        ...Comment.include,
+        ...publicCommentInclude,
         likes: { where: { user: { authId } } },
       },
     });

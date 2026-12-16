@@ -6,7 +6,7 @@
 import prisma from '@src/api2/prisma';
 import { Prisma } from '@prisma/client';
 import createHandler from '@src/lib/nextconnect';
-import { Comment } from '@src/types/prisma';
+import { publicCommentInclude } from '@src/api2/publicSelects';
 
 const handler = createHandler();
 
@@ -23,7 +23,7 @@ handler.get(async (req, res) => {
   const comments = await prisma.comment.findMany({
     where: { authorId: author.id },
     include: {
-      ...Comment.include,
+      ...publicCommentInclude,
       // Viewer-scoped like overlay for the comment row.
       likes: { where: { user: { authId: req.authId ?? '__none__' } } },
       // Parent post context — just the fields the profile-reply card

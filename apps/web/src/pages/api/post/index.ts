@@ -12,7 +12,7 @@ import { findTokenSymbols } from '@src/lib/tokenMention';
 import { ensureGatePostReference } from '@src/lib/markets/gatePostReference';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
 import { PostFormState } from '@src/types/post';
-import { Post } from '@src/types/prisma';
+import { publicPostInclude } from '@src/api2/publicSelects';
 
 export type PostBody = PostFormState & {
   id?: bigint, //needed for updates
@@ -35,7 +35,7 @@ handler
         uuid: uuid ? uuid as string : undefined,
       },
       include: {
-        ...Post.include,
+        ...publicPostInclude,
         likes:     { where: { user: { authId } } },
         reposts:   { where: { user: { authId } } },
         bookmarks: { where: { user: { authId } } },
@@ -217,7 +217,7 @@ handler
       // channel/media) so the client can drop the row into the feed
       // without a follow-up GET.
       include: {
-        ...Post.include,
+        ...publicPostInclude,
         likes:     { where: { user: { authId } } },
         reposts:   { where: { user: { authId } } },
         bookmarks: { where: { user: { authId } } },
@@ -252,7 +252,7 @@ handler
       },
       data: update,
       include: {
-        ...Post.include,
+        ...publicPostInclude,
         likes:     { where: { user: { authId } } },
         reposts:   { where: { user: { authId } } },
         bookmarks: { where: { user: { authId } } },

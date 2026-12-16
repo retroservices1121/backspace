@@ -4,9 +4,10 @@
 // Author(s): See Git History
 
 
+import { NotificationType, Prisma } from '@prisma/client';
 import { getCallerId } from '@src/api2/access';
 import prisma from '@src/api2/prisma';
-import { NotificationType, Prisma } from '@prisma/client';
+import { publicUserSelect } from '@src/api2/publicSelects';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
 
 export type FollowBody = {
@@ -33,7 +34,7 @@ handler
     }
     const follows = await prisma.follow.findMany({
       where: { followerId: me.id },
-      include: { account: { include: { avatar: true } } },
+      include: { account: { select: publicUserSelect } },
       orderBy: { createdAt: 'desc' },
       take: 50,
     });

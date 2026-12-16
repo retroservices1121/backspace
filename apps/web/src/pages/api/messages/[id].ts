@@ -5,11 +5,11 @@
 
 import { getCallerId, getChannelAccess, parseBigIntId } from 'api2/access';
 import prisma from 'api2/prisma';
+import { publicMessageInclude } from 'api2/publicSelects';
 import { buildChannelTopic, SubEvents } from 'lib/ably';
 import { ablyLite } from 'lib/ablyServer';
 import createHandler, { requireAuthMiddleware } from 'lib/nextconnect';
 import { paginate } from 'lib/pagination';
-import { Message } from 'types/prisma';
 import { Edit, Paginate, Remove, Send } from 'types/requests/messages';
 
 const handler = createHandler();
@@ -36,7 +36,7 @@ handler.get(async (req: Paginate, res) => {
   const messages = await prisma.message.findMany({
     ...paginate(lastId),
     where: { channelId },
-    include: Message.include,
+    include: publicMessageInclude,
   });
 
   return res.json(messages);
@@ -66,7 +66,7 @@ handler.post(async (req: Send, res) => {
       community: { connect: { id: access.channel.communityId } },
       text: text,
     },
-    include: Message.include,
+    include: publicMessageInclude,
   });
 
   // Fan out to subscribers of this channel so other members see the
@@ -114,7 +114,7 @@ handler.patch(async (req: Edit, res) => {
   const response = await prisma.message.update({
     where: { uuid: messageId },
     data: { text },
-    include: Message.include,
+    include: publicMessageInclude,
   });
 
   return res.json(response);
@@ -129,7 +129,7 @@ handler.delete(async (req: Remove, res) => {
 
   const response = await prisma.message.delete({
     where: { uuid: messageId },
-    include: Message.include,
+    include: publicMessageInclude,
   });
 
   return res.json(response);

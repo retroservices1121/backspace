@@ -3,16 +3,15 @@
 // Proprietary and confidential
 // Author(s): See Git History
 
-import HttpStatus from 'http-status-codes';
-
 import { getCallerId, isConversationMember, parseBigIntId } from '@src/api2/access';
 import prisma from '@src/api2/prisma';
+import { publicConversationInclude } from '@src/api2/publicSelects';
 import { buildSubscriptionChannel, SubEvents } from '@src/lib/ably';
 import { ablyLite } from '@src/lib/ablyServer';
+import HttpStatus from 'http-status-codes';
 
 import createHandler, { requireAuthMiddleware } from 'lib/nextconnect';
 import { paginate } from 'lib/pagination';
-import { Conversation } from 'types/prisma';
 import { SendMessageInput } from 'types/requests/conversation';
 import { Rest } from 'types/utilityTypes';
 
@@ -35,10 +34,11 @@ handler.get(async (req: Rest<{ id: string, lastId: string }>, res) => {
 
   const conversation = await prisma.conversation.findFirst({
     where: { id: convoId, members: { some: { id: meId } } },
+    // Members carry public profile fields only (no authId / wallets).
     include: {
-      ...Conversation.include,
+      ...publicConversationInclude,
       messages: {
-        ...Conversation.include.messages,
+        ...publicConversationInclude.messages,
         ...paginate(lastId),
       },
     },

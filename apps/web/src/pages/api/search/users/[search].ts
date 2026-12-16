@@ -8,22 +8,11 @@
 // legacyAuthId, wallet addresses, emails or DOB.
 
 import { Prisma } from '@prisma/client';
-
 import prisma from '@src/api2/prisma';
+import { publicUserSelect } from '@src/api2/publicSelects';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
 
 const MAX_RESULTS = 25;
-
-const publicUserSelect = {
-  id: true,
-  uuid: true,
-  username: true,
-  name: true,
-  bio: true,
-  verified: true,
-  accountType: true,
-  avatar: true,
-} satisfies Prisma.UserSelect;
 
 const handler = createHandler();
 

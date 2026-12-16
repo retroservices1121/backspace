@@ -5,7 +5,7 @@
 import prisma from '@src/api2/prisma';
 import { Prisma } from '@prisma/client';
 import createHandler from '@src/lib/nextconnect';
-import { Post } from '@src/types/prisma';
+import { publicPostInclude } from '@src/api2/publicSelects';
 
 const handler = createHandler();
 
@@ -27,7 +27,7 @@ handler.get(async (req, res) => {
     select: {
       post: {
         include: {
-          ...Post.include,
+          ...publicPostInclude,
           likes:     { where: { user: { authId: req.authId ?? '__none__' } } },
           reposts:   { where: { user: { authId: req.authId ?? '__none__' } } },
           bookmarks: { where: { user: { authId: req.authId ?? '__none__' } } },

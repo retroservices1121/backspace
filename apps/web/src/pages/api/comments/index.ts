@@ -8,7 +8,7 @@
 
 import prisma from '@src/api2/prisma';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
-import { Comment } from '@src/types/prisma';
+import { publicCommentInclude } from '@src/api2/publicSelects';
 
 const handler = createHandler();
 
@@ -19,7 +19,7 @@ handler
     const comments = await prisma.comment.findMany({
       where: { postId: BigInt(postId as string) },
       include: {
-        ...Comment.include,
+        ...publicCommentInclude,
         // Viewer-scoped likes — zero/one-element array meaning "is mine."
         likes: { where: { user: { authId: req.authId } } },
       },

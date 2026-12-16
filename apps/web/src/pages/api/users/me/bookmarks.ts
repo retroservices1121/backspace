@@ -2,13 +2,13 @@
 //
 // Returns the caller's bookmarked posts, newest bookmark first.
 // Mirrors the post payload shape the feed already consumes
-// (Post.include) so the bookmarks page can render <NewPost /> rows
+// (Post.include shape, public author fields) so the bookmarks page can render <NewPost /> rows
 // straight from this response without extra hydration.
 
 import prisma from '@src/api2/prisma';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
 import HttpStatus from 'http-status-codes';
-import { Post } from 'types/prisma';
+import { publicPostInclude } from '@src/api2/publicSelects';
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
@@ -34,7 +34,7 @@ handler.get(async (req, res) => {
     orderBy: { createdAt: 'desc' },
     take: limit,
     include: {
-      post: { include: Post.include },
+      post: { include: publicPostInclude },
     },
   });
 

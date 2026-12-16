@@ -11,14 +11,17 @@ import Ably from 'ably';
 
 const KEY = process.env.ABLY_API_KEY;
 
-let cachedRest: Ably.Rest | null = null;
+// ably 1.2's default `Ably.Rest` is callback-based (createTokenRequest
+// without a callback throws "callback is not a function"), so use the
+// Promise variant everywhere on the server.
+let cachedRest: Ably.Types.RestPromise | null = null;
 
-function rest(): Ably.Rest {
+function rest(): Ably.Types.RestPromise {
   if (cachedRest) return cachedRest;
   if (!KEY) {
     throw new Error('ABLY_API_KEY is not configured');
   }
-  cachedRest = new Ably.Rest({ key: KEY });
+  cachedRest = new Ably.Rest.Promise({ key: KEY });
   return cachedRest;
 }
 
@@ -26,12 +29,11 @@ export function ablyLite() {
   function publish(topic: string, message: any, event?: string) {
     const channel = rest().channels.get(topic);
     if (event) {
-      // The Rest publish returns a Promise; callers don't currently
-      // await it (publish-and-forget is the usual pattern for
-      // post-write fanout) but if they ever do it'll work.
-      void channel.publish(event, message);
+      // Publish-and-forget is the usual pattern for post-write fanout,
+      // but log async failures instead of leaving an unhandled rejection.
+      channel.publish(event, message).catch((err) => console.error('Ably publish failed', err));
     } else {
-      void channel.publish('message', message);
+      channel.publish('message', message).catch((err) => console.error('Ably publish failed', err));
     }
   }
   return { publish };
