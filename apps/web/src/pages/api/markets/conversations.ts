@@ -24,18 +24,16 @@ function plainText(value: string): string {
   }
 }
 
-// Same visibility as the feed/post routes: profile posts plus public-channel
-// posts outside archived communities; a signed-in caller additionally goes
-// through readablePost (hides communities where they are BLOCKED, and adds
-// channels their role can read).
+// Signed-in callers get all readable rooms, including role-restricted ones.
+// Anonymous callers only see profiles and public rooms in active communities.
 function visiblePosts(authId: string | undefined): Prisma.PostWhereInput {
-  const isPublic: Prisma.PostWhereInput = {
+  if (authId) return readablePost(authId);
+  return {
     OR: [
       { messageId: null, profileId: { not: null } },
       { message: { channel: { readPermission: Permissions.EVERYONE, community: { archivedAt: null } } } },
     ],
   };
-  return authId ? { AND: [isPublic, readablePost(authId)] } : isPublic;
 }
 
 const handler = createHandler({ logRequestBody: false });

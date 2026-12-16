@@ -8,7 +8,7 @@ import { ChevronRightIcon } from '@/components/icons';
 import { EmptyState, LoadingState } from '@/components/screen-state';
 import { colors } from '@/constants/theme';
 import { CommunityAvatar } from './avatars';
-import { channelAccess, formatMemberCount, ownsCommunity, sortChannels } from './community-core';
+import { adminRole, canEditRoom, channelAccess, formatMemberCount, ownsCommunity, sortChannels } from './community-core';
 import { HashIcon, LockIcon } from './icons';
 import { StackHeader } from './stack-header';
 import { memberCountOf, resolveMedia, useCommunity, useJoinCommunity, useLeaveCommunity } from './use-communities';
@@ -42,7 +42,16 @@ export function CommunityScreen({ uuid }: { uuid: string }) {
     </> : <Text style={styles.hint}>Join to see this community&apos;s rooms and members.</Text>}
   </ScrollView>;
 
-  return <View style={[styles.screen, { paddingTop: insets.top }]}><StackHeader title={display?.name ?? 'Community'} />{body}</View>;
+  const settings = community && adminRole(community, state.me) ? (
+    <Pressable accessibilityRole="button" accessibilityLabel="Community settings" hitSlop={10}
+      onPress={() => router.push({ pathname: '/community/[uuid]/settings', params: { uuid } })}>
+      <Text style={styles.settings}>Settings</Text>
+    </Pressable>
+  ) : null;
+  return <View style={[styles.screen, { paddingTop: insets.top }]}>
+    <StackHeader title={display?.name ?? 'Community'} right={settings} />
+    {body}
+  </View>;
 }
 
 function Banner({ media }: { media?: MediaRow | null }) {
@@ -80,20 +89,29 @@ function Rooms({ community, role }: { community: Community; role: string }) {
     <Text style={styles.sectionTitle} accessibilityRole="header">Rooms</Text>
     {rooms.length === 0 ? <Text style={styles.hint}>{community.optimistic ? 'Loading rooms…' : 'No rooms yet.'}</Text> : rooms.map((room) => {
       const locked = !channelAccess(room, role).canRead;
-      return <Pressable key={room.uuid} onPress={() => router.push({ pathname: '/community/[uuid]/channel/[channelUuid]', params: { uuid: community.uuid, channelUuid: room.uuid } })} style={({ pressed }) => [styles.row, pressed && styles.pressed]} accessibilityRole="button" accessibilityLabel={`${room.name}${locked ? ', locked' : ''}`}>
-        {locked ? <LockIcon color={colors.ink3} width={18} height={18} /> : <HashIcon color={colors.brand2} width={18} height={18} />}
-        <View style={styles.roomCopy}>
-          <Text style={[styles.rowText, locked && styles.lockedText]} numberOfLines={1}>{room.name}</Text>
-          {room.description ? <Text style={styles.roomDescription} numberOfLines={1}>{room.description}</Text> : null}
-        </View>
-        <ChevronRightIcon color={colors.ink3} width={20} height={20} />
-      </Pressable>;
+      return <View key={room.uuid} style={styles.row}>
+        <Pressable onPress={() => router.push({ pathname: '/community/[uuid]/channel/[channelUuid]', params: { uuid: community.uuid, channelUuid: room.uuid } })} style={({ pressed }) => [styles.roomLink, pressed && styles.pressed]} accessibilityRole="button" accessibilityLabel={`${room.name}${locked ? ', locked' : ''}`}>
+          {locked ? <LockIcon color={colors.ink3} width={18} height={18} /> : <HashIcon color={colors.brand2} width={18} height={18} />}
+          <View style={styles.roomCopy}>
+            <Text style={[styles.rowText, locked && styles.lockedText]} numberOfLines={1}>{room.name}</Text>
+            {room.description ? <Text style={styles.roomDescription} numberOfLines={1}>{room.description}</Text> : null}
+          </View>
+          <ChevronRightIcon color={colors.ink3} width={20} height={20} />
+        </Pressable>
+        {canEditRoom(role, room) && (
+          <Pressable accessibilityRole="button" accessibilityLabel={`Edit #${room.name}`}
+            onPress={() => router.push({ pathname: '/community/[uuid]/settings', params: { uuid: community.uuid, room: room.uuid } })}>
+            <Text style={styles.settings}>Edit</Text>
+          </Pressable>
+        )}
+      </View>;
     })}
   </View>;
 }
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.canvas },
+  settings: { color: colors.brand2, fontWeight: '700', padding: 8 },
   banner: { height: 120, width: '100%' },
   identity: { alignItems: 'center', paddingHorizontal: 20, marginTop: -40 },
   avatarRing: { padding: 4, borderRadius: 26, backgroundColor: colors.canvas },
@@ -112,6 +130,7 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 52, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.line, borderRadius: 14, paddingHorizontal: 14, paddingVertical: 10 },
   membersRow: { marginHorizontal: 16, marginTop: 18 },
   pressed: { backgroundColor: colors.surfaceRaised },
+  roomLink: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 44 },
   roomCopy: { flex: 1, minWidth: 0 },
   rowText: { flex: 1, color: colors.ink, fontSize: 15, fontWeight: '700' },
   rowMeta: { color: colors.ink3, fontSize: 13, fontWeight: '700' },

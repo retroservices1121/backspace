@@ -445,16 +445,15 @@ export function useStartConversation() {
       if (users.length === 1) {
         // Always read the server's current list (staleTime 0): the cached one may be missing a
         // conversation created since (an invalidated list is not refetched while the inbox is
-        // unmounted), and reusing it would start a duplicate 1:1. The cache is only a fallback.
+        // unmounted), and reusing it would start a duplicate 1:1.
         const list = await queryClient
-          .fetchQuery({ queryKey: conversationKeys.list, queryFn: () => getConversations(apiClient), staleTime: 0 })
-          .catch(() => queryClient.getQueryData<Conversation[]>(conversationKeys.list));
+          .fetchQuery({ queryKey: conversationKeys.list, queryFn: () => getConversations(apiClient), staleTime: 0 });
         assertSession(session);
         const cached = findDirectConversation(list, meId, users[0].id);
         // The cache may be stale (someone else may have been added since): only reuse the thread if the
         // server still says it is exactly the caller and this person.
         if (cached) {
-          const current = await getConversation(apiClient, cached.id).catch(() => null);
+          const current = await getConversation(apiClient, cached.id);
           assertSession(session);
           if (current && findDirectConversation([current], meId, users[0].id)) return current.id;
         }

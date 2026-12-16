@@ -46,9 +46,9 @@ function buildPath(type: MediaUse, id: string, fileName: string): string {
     case MediaUse.BANNER:
       return `banners/user/${id}.${ext}`;
     case MediaUse.COMMUNITY_AVATAR:
-      return `avatars/community/${id}.${ext}`;
+      return `avatars/community/${id}/${uuidv4()}.${ext}`;
     case MediaUse.COMMUNITY_BANNER:
-      return `banners/community/${id}.${ext}`;
+      return `banners/community/${id}/${uuidv4()}.${ext}`;
     case MediaUse.MESSAGE:
       return `messages/${id}/${uuidv4()}.${ext}`;
     case MediaUse.POST:

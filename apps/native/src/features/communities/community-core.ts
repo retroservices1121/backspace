@@ -360,3 +360,34 @@ export function rollbackMembership<T extends { uuid: string; optimistic?: boolea
   if (current.some((item) => item.uuid === uuid)) return current;
   return [...current.slice(0, index), previous, ...current.slice(index)];
 }
+
+/** Administrative writes require a known caller and authoritative ownership. */
+export function adminRole(community: CommunityLike, me: Identity | null) {
+  if (!me?.id || !community.ownerId) return null;
+  if (community.ownerId === me.id) return 'OWNER';
+  return roleFor(community.members, me) === 'ADMIN' ? 'ADMIN' : null;
+}
+
+export interface RoomLike { hidden?: boolean | null; readPermission?: string | null; writePermission?: string | null }
+
+/**
+ * Server rule (web api2/roomAdmin `canEditExistingRoom`): moderator or above, ADMIN for hidden rooms, and
+ * at least the room's current read and write permissions (a moderator cannot edit an admin-only room).
+ */
+export function canEditRoom(role: string, room: RoomLike = {}): boolean {
+  if (role === 'BLOCKED' || !hasPermission(role, room.hidden ? 'ADMIN' : 'MODERATOR')) return false;
+  return (!room.readPermission || hasPermission(role, room.readPermission))
+    && (!room.writePermission || hasPermission(role, room.writePermission));
+}
+
+/** Room permissions the caller may assign: EVERYONE up to their own role (server `canAssignRoomInput`). */
+export function assignableRoomPermissions(role: string): Permission[] {
+  return PERMISSIONS.filter(permission => permission !== 'BLOCKED' && hasPermission(role, permission));
+}
+
+export function roleOptions(community: CommunityLike, me: Identity | null, target: MemberLike): Permission[] {
+  const actor = adminRole(community, me);
+  if (!actor || !target.userId || isMe(target, me) || target.userId === community.ownerId || target.role === 'OWNER') return [];
+  if (actor !== 'OWNER' && target.role === 'ADMIN') return [];
+  return PERMISSIONS.filter(role => role !== 'OWNER' && role !== target.role && (actor === 'OWNER' || role !== 'ADMIN'));
+}

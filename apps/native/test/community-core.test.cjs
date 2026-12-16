@@ -275,3 +275,50 @@ test('isPostMessage flags the chat copy of community posts', () => {
   assert.equal(core.isPostMessage({ post: null }), false);
   assert.equal(core.isPostMessage({}), false);
 });
+
+test('only the actual owner can manage admins, even without an owner membership', () => {
+  const community = { uuid: 'c', ownerId: me.id, members: [] };
+  assert.equal(core.adminRole(community, me), 'OWNER');
+  assert.ok(core.roleOptions(community, me, member('MEMBER', 'other', '8')).includes('ADMIN'));
+  assert.ok(core.roleOptions(community, me, member('ADMIN', 'other', '8')).includes('BLOCKED'));
+  assert.deepEqual(core.roleOptions(community, me, member('MEMBER', me.uuid, me.id)), []);
+});
+
+test('role changes protect self, owner and peers, allow bans and restoring membership', () => {
+  const community = { uuid: 'c', ownerId: '1', members: [member('ADMIN', me.uuid, me.id)] };
+  for (const target of [member('ADMIN', 'peer', '2'), member('MEMBER', 'owner', '1'), member('OWNER', 'old', '3'), ...community.members]) {
+    assert.deepEqual(core.roleOptions(community, me, target), []);
+  }
+  assert.deepEqual(core.roleOptions(community, me, member('MEMBER', 'other', '8')), ['BLOCKED', 'EVERYONE', 'SUBSCRIBER', 'MODERATOR']);
+  assert.ok(core.roleOptions(community, me, member('BLOCKED', 'other', '8')).includes('MEMBER'));
+  for (const role of ['MODERATOR', 'OWNER', 'MEMBER', 'BLOCKED', 'unknown']) {
+    const other = { ...community, members: [member(role, me.uuid, me.id)] };
+    assert.equal(core.adminRole(other, me), null);
+    assert.deepEqual(core.roleOptions(other, me, member('MEMBER', 'other', '8')), []);
+  }
+});
+
+test('moderators may edit visible rooms without community or role administration', () => {
+  const me = { id: '2' };
+  const community = { ownerId: '1', members: [{ userId: '2', role: 'MODERATOR' }] };
+  assert.equal(core.canEditRoom(core.communityRole(community, me)), true);
+  assert.equal(core.canEditRoom('MODERATOR', { hidden: true }), false);
+  assert.equal(core.adminRole(community, me), null);
+  assert.deepEqual(core.roleOptions(community, me, { userId: '3', role: 'MEMBER' }), []);
+  for (const role of ['OWNER', 'ADMIN']) assert.equal(core.canEditRoom(role, { hidden: true }), true);
+  for (const role of ['SUBSCRIBER', 'MEMBER', 'EVERYONE', 'BLOCKED', 'unknown']) {
+    assert.equal(core.canEditRoom(role), false);
+  }
+});
+
+test('room edit is checked against the room itself and permission choices cap at the caller role', () => {
+  assert.equal(core.canEditRoom('MODERATOR', { readPermission: 'MODERATOR', writePermission: 'MODERATOR' }), true);
+  assert.equal(core.canEditRoom('MODERATOR', { readPermission: 'ADMIN' }), false);
+  assert.equal(core.canEditRoom('MODERATOR', { writePermission: 'ADMIN' }), false);
+  assert.equal(core.canEditRoom('ADMIN', { readPermission: 'OWNER' }), false);
+  assert.equal(core.canEditRoom('OWNER', { readPermission: 'OWNER', hidden: true }), true);
+  assert.deepEqual(core.assignableRoomPermissions('MODERATOR'), ['EVERYONE', 'MEMBER', 'SUBSCRIBER', 'MODERATOR']);
+  assert.deepEqual(core.assignableRoomPermissions('ADMIN'), ['EVERYONE', 'MEMBER', 'SUBSCRIBER', 'MODERATOR', 'ADMIN']);
+  assert.ok(core.assignableRoomPermissions('OWNER').includes('OWNER'));
+  assert.deepEqual(core.assignableRoomPermissions('BLOCKED'), []);
+});

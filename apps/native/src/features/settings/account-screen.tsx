@@ -1,4 +1,4 @@
-import { getProfile, updatePrivate, updateUser, type User } from '@backspace/api-client';
+import { isApiError, getProfile, updatePrivate, updateUser, type User } from '@backspace/api-client';
 import { REJECTION_COPY, USERNAME_MAX_LENGTH, validateUsernameFormat } from '@backspace/usernames';
 import { type QueryClient, useQueryClient } from '@tanstack/react-query';
 import { router } from 'expo-router';
@@ -89,8 +89,17 @@ function AccountForm({ user }: { user: User }) {
           await updateUser(apiClient, { username: nextUsername });
           wrote = true;
         } catch (cause) {
-          if (mounted.current) setUsernameError(USERNAME_TAKEN);
-          throw cause;
+          if (isApiError(cause) && (cause.status === 409 || cause.code === 'username_taken' || cause.code === 'username_unavailable')) {
+            if (mounted.current && !abandoned()) {
+              setUsernameError(USERNAME_TAKEN);
+              if (wrote) {
+                setError('Your other changes were saved.');
+                void invalidateIdentity(queryClient);
+              }
+            }
+            return;
+          }
+          throw new Error('Your username could not be saved. Try again.');
         }
       }
       if (abandoned()) return;
