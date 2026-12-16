@@ -1,12 +1,11 @@
 import type { Href } from 'expo-router';
 
 /**
- * Settings destinations. `EDIT_PROFILE` is the phase d edit-profile route (`app/settings/profile.tsx`, on
- * the profiles branch). It is typed loosely so this module compiles before that route is merged.
+ * Settings destinations. Every entry must match a route file under `src/app`, so typed routes catch typos.
+ * Edit profile (`/settings/profile`) is added when the phase d profiles branch, which owns that route, is merged.
  */
 export const SETTINGS_ROUTES = {
   index: '/settings' as Href,
-  editProfile: '/settings/profile' as string as Href,
   notifications: '/settings/notifications' as Href,
   security: '/settings/security' as Href,
   wallet: '/settings/wallet' as Href,

@@ -31,7 +31,7 @@ Routes live in `src/app/` (Expo Router):
 | `(tabs)/communities/` | Communities tab (own Stack) |
 | `(tabs)/messages/` | Messages tab (own Stack) |
 | `(tabs)/profile/` | Profile tab (own Stack): name, @username, Settings, sign out |
-| `settings/index.tsx` | Settings list: Account (display name, username, email, Edit profile), Preferences (Notifications, Appearance: dark only), Security, Wallet, Billing note, Terms/Privacy, Sign out, app version |
+| `settings/index.tsx` | Settings list: Account (display name, username, email; Edit profile row arrives with the phase d `settings/profile` route), Preferences (Notifications, Appearance: dark only), Security, Wallet, Billing note, Terms/Privacy, Sign out, app version |
 | `settings/notifications.tsx` | Static copy: notification preferences are not available yet (same as web) |
 | `settings/security.tsx` | Passwordless sign-in copy, sign out of this device, account removal via `mailto:support@backspacethat.com` (+ copy account id) |
 | `settings/wallet.tsx` | Read-only wallet addresses (`GET /wallets`, ordered by `GET /users/me/primary-wallet`) with copy; Gate-only copy; Trading wallet and Portfolio links when the markets flag is on |
@@ -49,7 +49,7 @@ Screens live in `src/features/settings/` (route files in `src/app/settings/` onl
 
 - **Account**: display name, @username and sign-in email (read-only). "Edit profile" opens `/settings/profile`, the edit-profile screen from the profiles phase.
 - **Notifications**: web has no real settings yet (placeholder copy), so neither does the app.
-- **Appearance**: dark only. Web keeps light mode only as a legacy option, so the app shows a read-only "Dark" row.
+- **Appearance**: dark only for now. Web has working Dark and Light themes, but every native style uses the static dark tokens from `@backspace/shared`. Matching web needs a light token set and a theme provider across all screens, so the app shows a read-only "Dark" row and points to the web for Light.
 - **Security**: passwordless sign-in copy, "Sign out of this device" (revokes the session with `POST /api/auth/logout`). There is no "sign out everywhere" endpoint. Account deletion mirrors web: an email to `support@backspacethat.com` (subject "Account removal", account id in the body) plus a copy-account-id row. **App Store guideline 5.1.1(v) requires in-app account deletion; a server endpoint for that still needs to be built.**
 - **Wallet**: read-only list of the wallet rows on the account (chain, embedded/linked, primary), tap to copy (`expo-clipboard`). No sends, swaps or token trades. The Gate copy matches web; with the markets flag on it links to the trading wallet (`market/funding`) and Portfolio.
 - **Billing / Creator**: Stripe subscriptions and creator payouts are not offered in the app (App Store rules). A neutral "not available in the app" note is shown, with no purchase button or external payment link.
