@@ -26,11 +26,15 @@ import {
   DM_MESSAGE_EVENT,
   findDirectConversation,
   flattenPages,
+  loadedIds,
+  maxId,
   mediaUrl,
-  mergeNewestPage,
+  mergeRefreshWindow,
   nextCursor,
   normalizeSearchQuery,
+  refreshStep,
   removeFromPages,
+  replaceWithWindow,
   sortConversations,
   type ThreadPage,
   toRichText,
@@ -65,6 +69,28 @@ type Pages = InfiniteData<DmPage, string | undefined>;
 async function fetchPage(conversationId: string, lastId?: string): Promise<DmPage> {
   const { messages = [], ...conversation } = await getConversation(apiClient, conversationId, lastId);
   return { conversation, messages, hasMore: messages.length >= DM_PAGE_SIZE };
+}
+
+/** Most pages one refresh fetches to reach cached history before replacing it instead. */
+const MAX_REFRESH_PAGES = 5;
+
+interface RefreshWindow { pages: DmPage[]; pageParams: (string | undefined)[]; complete: boolean; reached: boolean }
+
+/** Newest pages, older ones until they reach `snapshotNewestId` (or the thread start, or the page cap). */
+async function fetchRefreshWindow(conversationId: string, snapshotNewestId: string | undefined): Promise<RefreshWindow> {
+  const pages: DmPage[] = [];
+  const pageParams: (string | undefined)[] = [];
+  let cursor: string | undefined;
+  while (pages.length < MAX_REFRESH_PAGES) {
+    const page = await fetchPage(conversationId, cursor);
+    pages.push(page);
+    pageParams.push(cursor);
+    const step = refreshStep(page, snapshotNewestId);
+    if ('complete' in step) return { pages, pageParams, complete: true, reached: true };
+    if ('reached' in step) return { pages, pageParams, complete: false, reached: true };
+    cursor = step.cursor;
+  }
+  return { pages, pageParams, complete: false, reached: false };
 }
 
 /** How often the thread is refreshed while its realtime subscription is unavailable. */
@@ -110,19 +136,28 @@ export function useConversationThread(conversationId: string) {
     queryClient.setQueryData<Pages>(key, (data) => (data ? { ...data, pages: upsertIntoPages(data.pages, incoming) } : data));
   }, [queryClient, key]);
 
-  // Merge the newest page without moving the history cursor or refetching every page.
+  // Reconcile the newest messages without refetching every loaded page. Deletes are judged against the
+  // cache snapshot taken before fetching, so messages sent meanwhile are kept.
   const [refreshing, setRefreshing] = useState(false);
   useEffect(() => {
     if (refreshing || !pending.current || query.isFetching || !query.data) return;
     pending.current = false;
     setRefreshing(true);
     const original = queryClient.getQueryCache().find({ queryKey: key });
-    fetchPage(conversationId).then((latest) => {
+    const snapshot = loadedIds(query.data.pages);
+    fetchRefreshWindow(conversationId, maxId(snapshot)).then((result) => {
       if (!original || original !== queryClient.getQueryCache().find({ queryKey: key })) return;
+      const conversation = result.pages[0].conversation;
       queryClient.setQueryData<Pages>(key, (data) => {
         if (!data) return data;
-        const pages = mergeNewestPage(data.pages, latest.messages);
-        if (pages[0]) pages[0] = { ...pages[0], conversation: latest.conversation };
+        if (!result.reached) {
+          // Too many new messages to bridge: restart history from the fetched window (no gap).
+          const pages = replaceWithWindow(data.pages, result.pages, snapshot);
+          return { pages, pageParams: result.pageParams };
+        }
+        const fetched = result.pages.flatMap((page) => page.messages);
+        const pages = mergeRefreshWindow(data.pages, fetched, result.complete, snapshot);
+        if (pages[0]) pages[0] = { ...pages[0], conversation };
         return { ...data, pages };
       });
     }).catch(() => undefined).finally(() => setRefreshing(false));

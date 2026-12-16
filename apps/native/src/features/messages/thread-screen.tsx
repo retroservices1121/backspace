@@ -6,11 +6,12 @@ import { ActivityIndicator, Alert, FlatList, KeyboardAvoidingView, Platform, Pre
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { EmptyState, LoadingState } from '@/components/screen-state';
 import { colors } from '@/constants/theme';
+import { Image } from 'expo-image';
 import { ConversationAvatar, UserAvatar } from './avatar';
 import { CloseIcon, MoreIcon, SendIcon } from './icons';
-import { conversationTitle, displayName, formatMessageTime, isContinuation, isOwnMessage, MAX_MESSAGE_LENGTH, memberCountLabel, memberHandles, otherMembers, plainText } from './messages-core';
+import { attachmentKind, conversationTitle, displayName, formatMessageTime, isContinuation, isOwnMessage, MAX_MESSAGE_LENGTH, memberCountLabel, memberHandles, messageSummary, otherMembers, plainText } from './messages-core';
 import { MessagesStackHeader } from './stack-header';
-import { useConversationThread, useLeaveConversation, useMyId } from './use-messages';
+import { resolveMedia, useConversationThread, useLeaveConversation, useMyId } from './use-messages';
 
 /** One conversation (web components/messages/Conversation): members header, inverted thread, composer. */
 export function ThreadScreen({ conversationId }: { conversationId: string }) {
@@ -97,7 +98,8 @@ export function ThreadScreen({ conversationId }: { conversationId: string }) {
 const Bubble = memo(function Bubble({ message, author, mine, continued, showName, onLongPress }: {
   message: DirectMessage; author: DmUser | undefined; mine: boolean; continued: boolean; showName: boolean; onLongPress: (message: DirectMessage) => void;
 }) {
-  const text = plainText(message.text);
+  const text = plainText(message.text).trim();
+  const media = message.media ?? [];
   const time = formatMessageTime(message.createdAt);
   const name = mine ? 'You' : displayName(author);
   return <View style={[styles.bubbleRow, mine ? styles.rowMine : styles.rowTheirs, continued && styles.rowContinued]}>
@@ -108,17 +110,29 @@ const Bubble = memo(function Bubble({ message, author, mine, continued, showName
         onLongPress={mine ? () => onLongPress(message) : undefined}
         delayLongPress={350}
         style={({ pressed }) => [styles.bubble, mine ? styles.bubbleMine : styles.bubbleTheirs, pressed && mine && styles.bubblePressed]}
-        accessibilityLabel={`${name}, ${time}: ${text}`}
+        accessibilityLabel={`${name}, ${time}: ${messageSummary(message)}`}
         accessibilityHint={mine ? 'Long press to edit or delete' : undefined}
         accessibilityActions={mine ? [{ name: 'longpress', label: 'Edit or delete' }] : undefined}
         onAccessibilityAction={mine ? () => onLongPress(message) : undefined}
       >
-        <Text style={[styles.text, mine && styles.textMine]} selectable>{text}</Text>
+        {media.map((item, index) => <Attachment key={item.id ?? `${item.path}-${index}`} media={item} />)}
+        {text ? <Text style={[styles.text, mine && styles.textMine, media.length > 0 && styles.textAfterMedia]} selectable>{text}</Text> : null}
       </Pressable>
       {continued ? null : <Text style={[styles.time, mine && styles.timeMine]}>{time}</Text>}
     </View>
   </View>;
 });
+
+/** Inline image, or a neutral chip for video / other files and media the app cannot load. */
+function Attachment({ media }: { media: NonNullable<DirectMessage['media']>[number] }) {
+  const uri = resolveMedia(media);
+  const kind = attachmentKind(media);
+  if (uri && kind === 'image') {
+    return <Image source={{ uri }} style={styles.image} contentFit="cover" accessible accessibilityLabel="Photo" accessibilityIgnoresInvertColors />;
+  }
+  const label = !uri ? 'Attachment unavailable' : kind === 'video' ? 'Video attachment' : 'File attachment';
+  return <View style={styles.attachment}><Text style={styles.attachmentText}>{label}</Text></View>;
+}
 
 function Composer({ editing, onCancelEdit, thread, bottomInset, placeholder }: {
   editing: DirectMessage | null; onCancelEdit: () => void; thread: ReturnType<typeof useConversationThread>; bottomInset: number; placeholder: string;
@@ -181,6 +195,10 @@ const styles = StyleSheet.create({
   bubblePressed: { opacity: 0.8 },
   text: { color: colors.ink, fontSize: 15, lineHeight: 21 },
   textMine: { color: colors.ink },
+  textAfterMedia: { marginTop: 6 },
+  image: { width: 220, height: 220, borderRadius: 12, marginVertical: 2, backgroundColor: colors.surface },
+  attachment: { borderRadius: 10, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.lineStrong, paddingHorizontal: 10, paddingVertical: 8, marginVertical: 2 },
+  attachmentText: { color: colors.ink2, fontSize: 13, fontWeight: '600' },
   time: { color: colors.ink3, fontSize: 11, marginTop: 4, marginLeft: 4 },
   timeMine: { marginLeft: 0, marginRight: 4 },
   composer: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.line, backgroundColor: colors.canvasRaised, paddingHorizontal: 12, paddingTop: 10 },

@@ -6,7 +6,13 @@
 
 export interface DmMediaLike { host: string; path: string }
 export interface DmUserLike { id: string; username: string; name?: string | null; avatar?: DmMediaLike | null }
-export interface DmMessageLike { id: string; createdAt: string; authorId: string; text: string }
+export interface DmMessageLike {
+  id: string;
+  createdAt: string;
+  authorId: string;
+  text: string;
+  media?: readonly { path: string; fileExtension?: string | null }[] | null;
+}
 export interface ConversationLike<M extends DmMessageLike = DmMessageLike, U extends DmUserLike = DmUserLike> {
   id: string;
   name?: string | null;
@@ -75,23 +81,78 @@ export function upsertIntoPages<M extends DmMessageLike, P extends ThreadPage<M>
   return next;
 }
 
+// --- Refresh (newest pages) -------------------------------------------------------------------------
+
+/** Ids of every loaded message: the snapshot taken before a refresh fetch starts. */
+export function loadedIds(pages: readonly ThreadPage[] | undefined): Set<string> {
+  const ids = new Set<string>();
+  for (const page of pages ?? []) for (const message of page.messages) ids.add(message.id);
+  return ids;
+}
+
+function extremeId(ids: Iterable<string>, sign: 1 | -1): string | undefined {
+  let best: string | undefined;
+  for (const id of ids) if (best === undefined || sign * compareIds(id, best) > 0) best = id;
+  return best;
+}
+
+/** Highest id, or undefined when empty. */
+export function maxId(ids: Iterable<string>): string | undefined {
+  return extremeId(ids, 1);
+}
+
+/** Lowest id, or undefined when empty. */
+export function minId(ids: Iterable<string>): string | undefined {
+  return extremeId(ids, -1);
+}
+
 /**
- * Reconciles a freshly fetched newest page into the loaded pages: upserts its messages, and drops cached
- * messages inside its id window (oldest..newest id it returned) that it no longer contains (remote
- * deletes). Messages newer than the window are kept, since they may have arrived after the fetch began.
+ * After fetching one newest-first refresh page: `complete` when the server has nothing older (the
+ * fetched window spans the whole thread), `reached` when the page reaches back to the newest message
+ * cached before the fetch (no gap between the window and loaded history), else the `cursor` of the
+ * next older page to fetch.
  */
-export function mergeNewestPage<M extends DmMessageLike, P extends ThreadPage<M>>(pages: readonly P[], latest: readonly M[]): P[] {
-  if (!latest.length) return upsertIntoPages(pages, latest);
-  const ids = latest.map((message) => message.id).sort(compareIds);
-  const oldest = ids[0];
-  const newest = ids[ids.length - 1];
-  const present = new Set(ids);
+export function refreshStep(page: ThreadPage, snapshotNewestId: string | undefined):
+  { complete: true } | { reached: true } | { cursor: string } {
+  const cursor = nextCursor(page);
+  if (!cursor) return { complete: true };
+  if (snapshotNewestId !== undefined && compareIds(cursor, snapshotNewestId) <= 0) return { reached: true };
+  return { cursor };
+}
+
+/**
+ * Reconciles a freshly fetched newest window (messages from the newest down to the oldest fetched,
+ * contiguous) into the loaded pages. Cached messages inside the window (everything when `complete`)
+ * that were loaded before the fetch (`snapshotIds`) but are missing from it were deleted remotely and
+ * are dropped; messages that were not in the snapshot (sent while the fetch was in flight) are kept.
+ * Only valid when the window reaches the cached history (see `refreshStep`).
+ */
+export function mergeRefreshWindow<M extends DmMessageLike, P extends ThreadPage<M>>(
+  pages: readonly P[], fetched: readonly M[], complete: boolean, snapshotIds: ReadonlySet<string>,
+): P[] {
+  const present = new Set(fetched.map((message) => message.id));
+  const lower = complete ? undefined : minId(present);
+  const inWindow = (id: string) => lower === undefined || compareIds(id, lower) >= 0;
   const kept = pages.map((page) => ({
     ...page,
-    messages: page.messages.filter((message) => present.has(message.id)
-      || compareIds(message.id, oldest) < 0 || compareIds(message.id, newest) > 0),
+    messages: page.messages.filter((message) => present.has(message.id) || !snapshotIds.has(message.id) || !inWindow(message.id)),
   }));
-  return upsertIntoPages(kept, latest);
+  return upsertIntoPages(kept, fetched);
+}
+
+/**
+ * When the fetched window does not reach the cached history (more new messages than the refresh fetches),
+ * the loaded history is replaced by the fetched pages so no messages are skipped and pagination continues
+ * from the window's oldest message. Messages sent while the fetch was in flight are carried over.
+ */
+export function replaceWithWindow<M extends DmMessageLike, P extends ThreadPage<M>>(
+  current: readonly P[], fetchedPages: readonly P[], snapshotIds: ReadonlySet<string>,
+): P[] {
+  const fetched = loadedIds(fetchedPages);
+  const lower = minId(fetched);
+  const carried = flattenPages(current).filter((message) => !snapshotIds.has(message.id) && !fetched.has(message.id)
+    && (lower === undefined || compareIds(message.id, lower) > 0));
+  return upsertIntoPages(fetchedPages, carried);
 }
 
 export function removeFromPages<M extends DmMessageLike, P extends ThreadPage<M>>(pages: readonly P[], messageId: string): P[] {
@@ -167,7 +228,7 @@ export function findDirectConversation<C extends ConversationLike>(conversations
 export function conversationPreview(conversation: ConversationLike, meId: string | null | undefined): string {
   const latest = latestMessage(conversation);
   if (!latest) return memberHandles(otherMembers(conversation, meId)) || 'No messages yet';
-  const text = oneLine(plainText(latest.text)) || 'Message';
+  const text = messageSummary(latest) || 'Message';
   if (meId && latest.authorId === meId) return `You: ${text}`;
   if (otherMembers(conversation, meId).length > 1) {
     const author = conversation.members.find((member) => member.id === latest.authorId);
@@ -304,4 +365,28 @@ export function mediaUrl(media: DmMediaLike | null | undefined, r2Origin: string
   if (media.host === 'URL') return /^https:\/\//i.test(media.path) ? media.path : null;
   if (media.host === 'R2' && r2Origin) return `${r2Origin.replace(/\/+$/, '')}/${media.path.replace(/^\/+/, '')}`;
   return null;
+}
+
+const IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'heif', 'avif', 'bmp']);
+const VIDEO_EXTENSIONS = new Set(['mp4', 'mov', 'm4v', 'webm', 'mkv', 'avi']);
+
+/** How a message attachment is shown: inline image, or a labelled video / file chip. */
+export function attachmentKind(media: { path: string; fileExtension?: string | null }): 'image' | 'video' | 'file' {
+  const fromPath = /\.([a-z0-9]+)(?:[?#].*)?$/i.exec(media.path)?.[1];
+  const extension = (media.fileExtension || fromPath || '').replace(/^\./, '').toLowerCase();
+  if (IMAGE_EXTENSIONS.has(extension)) return 'image';
+  if (VIDEO_EXTENSIONS.has(extension)) return 'video';
+  return 'file';
+}
+
+/** Readable text of a message for previews and labels, falling back to its attachments. */
+export function messageSummary(message: { text: string; media?: readonly { path: string; fileExtension?: string | null }[] | null }): string {
+  const text = oneLine(plainText(message.text));
+  if (text) return text;
+  const media = message.media ?? [];
+  if (!media.length) return '';
+  const kinds = media.map(attachmentKind);
+  if (kinds.every((kind) => kind === 'image')) return media.length === 1 ? 'Photo' : `${media.length} photos`;
+  if (kinds.every((kind) => kind === 'video')) return media.length === 1 ? 'Video' : `${media.length} videos`;
+  return media.length === 1 ? 'Attachment' : `${media.length} attachments`;
 }

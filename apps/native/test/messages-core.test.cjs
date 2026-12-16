@@ -53,18 +53,66 @@ test('upsertIntoPages replaces edits in place and adds new messages to the newes
   assert.deepEqual(core.upsertIntoPages([], [msg('1', '2026-01-01T00:00:00Z')]), []);
 });
 
-test('mergeNewestPage drops remote deletes inside the fetched window only', () => {
+const at = (id) => msg(id, `2026-01-01T00:00:${String(id).padStart(2, '0')}Z`);
+
+test('mergeRefreshWindow drops remote deletes judged against the pre-fetch snapshot', () => {
   const pages = [
-    { messages: [msg('9', '2026-01-01T00:00:09Z'), msg('8', '2026-01-01T00:00:08Z'), msg('7', '2026-01-01T00:00:07Z'), msg('6', '2026-01-01T00:00:06Z')], hasMore: true },
-    { messages: [msg('2', '2026-01-01T00:00:02Z')], hasMore: false },
+    { messages: [at('9'), at('8'), at('7'), at('6')], hasMore: true },
+    { messages: [at('2')], hasMore: false },
   ];
-  // Fetched before '9' was sent; '7' was deleted remotely; '8' was edited.
-  const latest = [{ ...msg('8', '2026-01-01T00:00:08Z'), text: 'edited' }, msg('6', '2026-01-01T00:00:06Z')];
-  const next = core.mergeNewestPage(pages, latest);
+  // Snapshot before fetching had 8, 7, 6, 2; '9' was sent while the fetch was in flight.
+  const snapshot = new Set(['8', '7', '6', '2']);
+  // Server window: '7' deleted remotely, '8' edited.
+  const fetched = [{ ...at('8'), text: 'edited' }, at('6')];
+  const next = core.mergeRefreshWindow(pages, fetched, false, snapshot);
   assert.deepEqual(next[0].messages.map((m) => m.id), ['9', '8', '6']);
   assert.equal(next[0].messages[1].text, 'edited');
-  assert.deepEqual(next[1].messages.map((m) => m.id), ['2'], 'older pages outside the window are untouched');
-  assert.equal(core.mergeNewestPage(pages, [])[0].messages.length, 4, 'empty fetch removes nothing');
+  assert.deepEqual(next[1].messages.map((m) => m.id), ['2'], 'older history outside the window is untouched');
+});
+
+test('mergeRefreshWindow removes a deleted latest or only message', () => {
+  const pages = [{ messages: [at('5'), at('4')], hasMore: false }];
+  const latestGone = core.mergeRefreshWindow(pages, [at('4')], true, new Set(['5', '4']));
+  assert.deepEqual(latestGone[0].messages.map((m) => m.id), ['4'], 'deleted newest message disappears');
+  const onlyGone = core.mergeRefreshWindow([{ messages: [at('5')], hasMore: false }], [], true, new Set(['5']));
+  assert.deepEqual(onlyGone[0].messages, [], 'empty thread clears the deleted only message');
+  const sentMeanwhile = core.mergeRefreshWindow([{ messages: [at('6'), at('5')], hasMore: false }], [], true, new Set(['5']));
+  assert.deepEqual(sentMeanwhile[0].messages.map((m) => m.id), ['6'], 'a send during the fetch survives');
+});
+
+test('refreshStep keeps fetching older pages until it reaches the cached history', () => {
+  const full = (ids) => ({ messages: ids.map(at), hasMore: true });
+  assert.deepEqual(core.refreshStep({ messages: [at('3')], hasMore: false }, '1'), { complete: true });
+  assert.deepEqual(core.refreshStep(full(['30', '29']), '10'), { cursor: '29' });
+  assert.deepEqual(core.refreshStep(full(['12', '10']), '10'), { reached: true });
+  assert.deepEqual(core.refreshStep(full(['12', '11']), undefined), { cursor: '11' }, 'empty cache never counts as reached');
+  assert.equal(core.maxId(new Set(['9', '10', '2'])), '10');
+  assert.equal(core.minId(['9', '10', '2']), '2');
+  assert.equal(core.maxId([]), undefined);
+});
+
+test('replaceWithWindow restarts history from the fetched window without gaps', () => {
+  const current = [{ messages: [at('41'), at('5'), at('4')], hasMore: true }];
+  const fetchedPages = [{ messages: [at('40'), at('39')], hasMore: true }, { messages: [at('38'), at('37')], hasMore: true }];
+  const next = core.replaceWithWindow(current, fetchedPages, new Set(['5', '4']));
+  assert.deepEqual(next.map((page) => page.messages.map((m) => m.id)), [['41', '40', '39'], ['38', '37']]);
+  assert.equal(next[1].hasMore, true, 'pagination continues from the window');
+  assert.deepEqual([...core.loadedIds(current)].sort(), ['4', '41', '5']);
+});
+
+test('attachmentKind and messageSummary describe media-only messages', () => {
+  assert.equal(core.attachmentKind({ path: 'a/b.JPG' }), 'image');
+  assert.equal(core.attachmentKind({ path: 'a/b', fileExtension: 'png' }), 'image');
+  assert.equal(core.attachmentKind({ path: 'a/b.mov' }), 'video');
+  assert.equal(core.attachmentKind({ path: 'a/b.pdf' }), 'file');
+  assert.equal(core.messageSummary({ text: '', media: [{ path: 'x.png' }] }), 'Photo');
+  assert.equal(core.messageSummary({ text: '', media: [{ path: 'x.png' }, { path: 'y.jpg' }] }), '2 photos');
+  assert.equal(core.messageSummary({ text: '', media: [{ path: 'x.mp4' }] }), 'Video');
+  assert.equal(core.messageSummary({ text: '', media: [{ path: 'x.png' }, { path: 'y.pdf' }] }), '2 attachments');
+  assert.equal(core.messageSummary({ text: 'hi', media: [{ path: 'x.png' }] }), 'hi');
+  assert.equal(core.messageSummary({ text: '' }), '');
+  const convo = { id: '9', members: [ME, ADA], messages: [{ ...msg('1', '2026-01-01T00:00:00Z', '2', ''), media: [{ host: 'R2', path: 'p.png' }] }] };
+  assert.equal(core.conversationPreview(convo, '1'), 'Photo');
 });
 
 test('removeFromPages drops the message from every page', () => {
