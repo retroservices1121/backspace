@@ -34,3 +34,5 @@ export { getPrimaryWalletAddress, getWallets } from './endpoints/wallets';
 export { marketConversationListSchema, marketConversationSchema } from './schemas/market';
 export type { MarketConversation } from './schemas/market';
 export { getMarketConversations, searchMarkets, type MarketConversationsFilter } from './endpoints/markets';
+export { saveCommunityRoom, updateCommunity, updateMemberRole, uploadCommunityMedia } from './endpoints/community-admin';
+export type { CommunityChanges, RoomSettings } from './schemas/community-admin';

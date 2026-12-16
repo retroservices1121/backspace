@@ -8,7 +8,7 @@ import { ChevronRightIcon } from '@/components/icons';
 import { EmptyState, LoadingState } from '@/components/screen-state';
 import { colors } from '@/constants/theme';
 import { CommunityAvatar } from './avatars';
-import { channelAccess, formatMemberCount, ownsCommunity, sortChannels } from './community-core';
+import { adminRole, channelAccess, formatMemberCount, ownsCommunity, sortChannels } from './community-core';
 import { HashIcon, LockIcon } from './icons';
 import { StackHeader } from './stack-header';
 import { memberCountOf, resolveMedia, useCommunity, useJoinCommunity, useLeaveCommunity } from './use-communities';
@@ -42,7 +42,16 @@ export function CommunityScreen({ uuid }: { uuid: string }) {
     </> : <Text style={styles.hint}>Join to see this community&apos;s rooms and members.</Text>}
   </ScrollView>;
 
-  return <View style={[styles.screen, { paddingTop: insets.top }]}><StackHeader title={display?.name ?? 'Community'} />{body}</View>;
+  const settings = community && adminRole(community, state.me) ? (
+    <Pressable accessibilityRole="button" accessibilityLabel="Community settings" hitSlop={10}
+      onPress={() => router.push({ pathname: '/community/[uuid]/settings', params: { uuid } })}>
+      <Text style={styles.settings}>Settings</Text>
+    </Pressable>
+  ) : null;
+  return <View style={[styles.screen, { paddingTop: insets.top }]}>
+    <StackHeader title={display?.name ?? 'Community'} right={settings} />
+    {body}
+  </View>;
 }
 
 function Banner({ media }: { media?: MediaRow | null }) {
@@ -94,6 +103,7 @@ function Rooms({ community, role }: { community: Community; role: string }) {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.canvas },
+  settings: { color: colors.brand2, fontWeight: '700', padding: 8 },
   banner: { height: 120, width: '100%' },
   identity: { alignItems: 'center', paddingHorizontal: 20, marginTop: -40 },
   avatarRing: { padding: 4, borderRadius: 26, backgroundColor: colors.canvas },

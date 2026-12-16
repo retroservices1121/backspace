@@ -360,3 +360,17 @@ export function rollbackMembership<T extends { uuid: string; optimistic?: boolea
   if (current.some((item) => item.uuid === uuid)) return current;
   return [...current.slice(0, index), previous, ...current.slice(index)];
 }
+
+/** Administrative writes require a known caller and authoritative ownership. */
+export function adminRole(community: CommunityLike, me: Identity | null) {
+  if (!me?.id || !community.ownerId) return null;
+  if (community.ownerId === me.id) return 'OWNER';
+  return roleFor(community.members, me) === 'ADMIN' ? 'ADMIN' : null;
+}
+
+export function roleOptions(community: CommunityLike, me: Identity | null, target: MemberLike): Permission[] {
+  const actor = adminRole(community, me);
+  if (!actor || !target.userId || isMe(target, me) || target.userId === community.ownerId || target.role === 'OWNER') return [];
+  if (actor !== 'OWNER' && target.role === 'ADMIN') return [];
+  return PERMISSIONS.filter(role => role !== 'OWNER' && role !== target.role && (actor === 'OWNER' || role !== 'ADMIN'));
+}

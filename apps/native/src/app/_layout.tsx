@@ -46,6 +46,7 @@ function RootStack() {
       <Stack.Screen name="communities/create" options={{ presentation: 'modal', animation: 'slide_from_bottom' }} />
       <Stack.Screen name="community/[uuid]/index" />
       <Stack.Screen name="community/[uuid]/members" />
+      <Stack.Screen name="community/[uuid]/settings" />
       <Stack.Screen name="community/[uuid]/channel/[channelUuid]" />
       <Stack.Screen name="user/[username]/index" />
       <Stack.Screen name="user/[username]/followers" />
