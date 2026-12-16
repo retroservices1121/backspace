@@ -80,13 +80,17 @@ export function useChat() {
     if (conversation?.id) {
       const channel = buildSubscriptionChannel(conversation.id);
       console.debug(`subscribing to ${channel}`);
-      pubsub.subscribe(channel, (msg) => {
-        dispatch(messageActions.upsertMessages({
-          id: conversation.id,
-          messages: [msg?.data],
-        }));
-
-        console.debug('message in ', msg);
+      const conversationId = conversation.id;
+      // The event only announces a new message (no contents); read it through the member-checked API.
+      pubsub.subscribe(channel, async () => {
+        try {
+          const { status, data } = await ApiClient.Conversation.getMessages(conversationId);
+          if (status === 200) {
+            dispatch(messageActions.receiveMessages({ id: conversationId, messages: data.messages }));
+          }
+        } catch (error) {
+          console.error('Failed to load new messages', error);
+        }
       });
     } 
     

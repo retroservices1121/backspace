@@ -1,7 +1,9 @@
 import type { Conversation } from '@backspace/api-client';
 import { router, useFocusEffect } from 'expo-router';
-import { memo, useCallback } from 'react';
+import { memo, useCallback, useRef } from 'react';
 import { Alert, FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
+import ReanimatedSwipeable, { type SwipeableMethods } from 'react-native-gesture-handler/ReanimatedSwipeable';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BrandHeader } from '@/components/brand-header';
 import { MessagesIcon, PlusIcon } from '@/components/icons';
@@ -24,9 +26,9 @@ export function ConversationsScreen() {
   // Previews go stale while a thread is open; refresh whenever the tab comes back into view.
   useFocusEffect(useCallback(() => { refetch().catch(() => undefined); }, [refetch]));
 
-  const confirmLeave = useCallback((conversation: Conversation, title: string) => {
+  const confirmLeave = useCallback((conversation: Conversation, title: string, onCancel?: () => void) => {
     Alert.alert('Leave conversation?', `You will no longer see messages with ${title}.`, [
-      { text: 'Cancel', style: 'cancel' },
+      { text: 'Cancel', style: 'cancel', onPress: onCancel },
       { text: 'Leave', style: 'destructive', onPress: () => leave.mutate(conversation.id, { onError: (error) => Alert.alert('Could not leave', error instanceof Error ? error.message : 'Try again.') }) },
     ]);
   }, [leave]);
@@ -44,7 +46,7 @@ export function ConversationsScreen() {
     refreshControl={<RefreshControl refreshing={list.isRefetching && !list.isLoading} onRefresh={() => { refetch().catch(() => undefined); }} tintColor={colors.brand2} />}
   />;
 
-  return <View style={[styles.screen, { paddingTop: insets.top }]}>
+  return <GestureHandlerRootView style={[styles.screen, { paddingTop: insets.top }]}>
     <View>
       <BrandHeader section="Messages" />
       <Pressable onPress={() => router.push('/messages/new')} hitSlop={8} style={styles.newButton} accessibilityRole="button" accessibilityLabel="New message">
@@ -52,34 +54,47 @@ export function ConversationsScreen() {
       </Pressable>
     </View>
     {body}
-  </View>;
+  </GestureHandlerRootView>;
 }
 
-const ConversationRow = memo(function ConversationRow({ conversation, meId, onLeave }: { conversation: Conversation; meId: string | null; onLeave: (conversation: Conversation, title: string) => void }) {
+type LeaveHandler = (conversation: Conversation, title: string, onCancel?: () => void) => void;
+
+/** Swipe a row left to reveal "Leave" (web: swipe-to-leave on the mobile list). */
+const ConversationRow = memo(function ConversationRow({ conversation, meId, onLeave }: { conversation: Conversation; meId: string | null; onLeave: LeaveHandler }) {
+  const swipeable = useRef<SwipeableMethods>(null);
   const title = conversationTitle(conversation, meId);
   const preview = conversationPreview(conversation, meId);
   const when = conversation.messages?.length ? formatListTime(lastActivity(conversation)) : '';
   const open = () => router.push({ pathname: '/messages/[id]', params: { id: conversation.id } });
-  return <Pressable
-    onPress={open}
-    onLongPress={() => onLeave(conversation, title)}
-    delayLongPress={400}
-    style={({ pressed }) => [styles.row, pressed && styles.pressed]}
-    accessibilityRole="button"
-    accessibilityLabel={`${title}. ${preview}${when ? `. ${when}` : ''}`}
-    accessibilityHint="Opens the conversation. Long press to leave it."
-    accessibilityActions={[{ name: 'activate' }, { name: 'leave', label: 'Leave conversation' }]}
-    onAccessibilityAction={(event) => (event.nativeEvent.actionName === 'leave' ? onLeave(conversation, title) : open())}
+  const leave = () => onLeave(conversation, title, () => swipeable.current?.close());
+  return <ReanimatedSwipeable
+    ref={swipeable}
+    friction={2}
+    rightThreshold={40}
+    overshootRight={false}
+    renderRightActions={() => <Pressable onPress={leave} style={styles.leaveAction} accessibilityRole="button" accessibilityLabel={`Leave conversation with ${title}`}>
+      <Text style={styles.leaveText}>Leave</Text>
+    </Pressable>}
   >
-    <ConversationAvatar others={otherMembers(conversation, meId)} />
-    <View style={styles.rowBody}>
-      <View style={styles.rowTop}>
-        <Text style={styles.title} numberOfLines={1}>{title}</Text>
-        {when ? <Text style={styles.time}>{when}</Text> : null}
+    <Pressable
+      onPress={open}
+      style={({ pressed }) => [styles.row, pressed && styles.pressed]}
+      accessibilityRole="button"
+      accessibilityLabel={`${title}. ${preview}${when ? `. ${when}` : ''}`}
+      accessibilityHint="Opens the conversation. Swipe left to leave it."
+      accessibilityActions={[{ name: 'activate' }, { name: 'leave', label: 'Leave conversation' }]}
+      onAccessibilityAction={(event) => (event.nativeEvent.actionName === 'leave' ? onLeave(conversation, title) : open())}
+    >
+      <ConversationAvatar others={otherMembers(conversation, meId)} />
+      <View style={styles.rowBody}>
+        <View style={styles.rowTop}>
+          <Text style={styles.title} numberOfLines={1}>{title}</Text>
+          {when ? <Text style={styles.time}>{when}</Text> : null}
+        </View>
+        <Text style={styles.preview} numberOfLines={1}>{preview}</Text>
       </View>
-      <Text style={styles.preview} numberOfLines={1}>{preview}</Text>
-    </View>
-  </Pressable>;
+    </Pressable>
+  </ReanimatedSwipeable>;
 });
 
 /** Empty state (web: "No conversations yet. Tap + to start one."). */
@@ -99,8 +114,10 @@ const styles = StyleSheet.create({
   newButton: { position: 'absolute', right: 8, top: 8, width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
   content: { paddingTop: 4 },
   emptyContent: { flexGrow: 1 },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingVertical: 12 },
+  row: { backgroundColor: colors.canvas, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingVertical: 12 },
   pressed: { backgroundColor: colors.surface },
+  leaveAction: { width: 88, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.pink },
+  leaveText: { color: colors.ink, fontSize: 15, fontWeight: '800' },
   rowBody: { flex: 1, minWidth: 0 },
   rowTop: { flexDirection: 'row', alignItems: 'baseline', gap: 8 },
   title: { flex: 1, color: colors.ink, fontSize: 15, fontWeight: '800' },

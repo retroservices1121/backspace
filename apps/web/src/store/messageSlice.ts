@@ -197,6 +197,17 @@ export const directMessageSlice = createSlice({
       // If len is 0, we still want to keep track of lastId
       conversation.lastId = messages[messages.length - 1]?.id || conversation.lastId;
     },
+    // Merge the newest page fetched after a realtime notice; pagination state (lastId/canPaginate) is untouched.
+    receiveMessages(state, { payload: { id, messages } }: PayloadAction<{ id: bigint; messages: DirectMessage[] }>) {
+      const conversation = state.conversations[id.toString()];
+      if (!conversation) return;
+      for (const msg of messages) {
+        if (conversation.messages.findIndex(m => m.id === msg.id) === -1) {
+          conversation.messages.push(msg);
+        }
+      }
+      conversation.messages.sort(sortByCreatedAt());
+    },
     deleteMessage(state, { payload }: PayloadAction<DirectMessage>) {
       const convo = state.conversations[state.activeConversation.toString()];
       convo.messages = convo.messages.filter(m => m.id !== payload.id);

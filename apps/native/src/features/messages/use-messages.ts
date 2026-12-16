@@ -97,23 +97,37 @@ async function fetchRefreshWindow(conversationId: string, snapshotNewestId: stri
 const POLL_INTERVAL_MS = 5_000;
 /** Ably only announces new messages; reconcile remote edits and deletes this often. */
 const RECONCILE_INTERVAL_MS = 30_000;
+/** One older loaded page is re-fetched this often (in rotation) to pick up remote edits and deletes. */
+const OLDER_PAGE_RECONCILE_MS = 15_000;
 
 /**
  * A conversation thread for an inverted list: members plus messages newest first; older pages load
- * with `lastId`. Realtime events on `conversation[{id}]` and the poll timer only refresh the newest
- * page (Ably publishers are not trusted to send real message rows, and refetching every loaded page
- * would re-download the whole history each tick).
+ * with `lastId`. Realtime events on `conversation[{id}]` (a content-free notice) and the poll timer
+ * refresh the newest pages; older loaded pages are re-fetched one at a time in rotation so remote
+ * edits and deletes there show up without re-downloading the whole history each tick.
  */
 export function useConversationThread(conversationId: string) {
   const queryClient = useQueryClient();
   const key = useMemo(() => conversationKeys.thread(conversationId), [conversationId]);
   const [signal, setSignal] = useState(0);
   const pending = useRef(false);
+  // Newest message id the server has confirmed contiguous with the loaded history. Only server fetches
+  // move it (never local sends/edits), so a refresh after a send still reaches back past missed messages.
+  // Keyed by conversation so a reused hook instance never carries another thread's boundary.
+  const synced = useRef(new Map<string, string>());
+  const markSynced = useCallback((page: DmPage) => {
+    const newest = maxId(loadedIds([page]));
+    if (newest !== undefined) synced.current.set(conversationId, newest);
+  }, [conversationId]);
   const connected = useAblyTopic(conversationTopic(conversationId), DM_MESSAGE_EVENT, () => setSignal((value) => value + 1));
 
   const query = useInfiniteQuery({
     queryKey: key,
-    queryFn: ({ pageParam }) => fetchPage(conversationId, pageParam),
+    queryFn: async ({ pageParam }) => {
+      const page = await fetchPage(conversationId, pageParam);
+      if (pageParam === undefined) markSynced(page);
+      return page;
+    },
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (page) => nextCursor(page),
     staleTime: 0,
@@ -145,9 +159,10 @@ export function useConversationThread(conversationId: string) {
     setRefreshing(true);
     const original = queryClient.getQueryCache().find({ queryKey: key });
     const snapshot = loadedIds(query.data.pages);
-    fetchRefreshWindow(conversationId, maxId(snapshot)).then((result) => {
+    fetchRefreshWindow(conversationId, synced.current.get(conversationId)).then((result) => {
       if (!original || original !== queryClient.getQueryCache().find({ queryKey: key })) return;
       const conversation = result.pages[0].conversation;
+      markSynced(result.pages[0]);
       queryClient.setQueryData<Pages>(key, (data) => {
         if (!data) return data;
         if (!result.reached) {
@@ -161,7 +176,35 @@ export function useConversationThread(conversationId: string) {
         return { ...data, pages };
       });
     }).catch(() => undefined).finally(() => setRefreshing(false));
-  }, [refreshing, connected, signal, query.isFetching, query.data, queryClient, key, conversationId]);
+  }, [refreshing, connected, signal, query.isFetching, query.data, queryClient, key, conversationId, markSynced]);
+
+  // Re-fetch one older loaded page per tick (rotating) and reconcile its range: edits replace the cached
+  // copies, messages missing from the server response were deleted remotely.
+  const olderTurn = useRef(0);
+  const refreshingRef = useRef(false);
+  useEffect(() => {
+    refreshingRef.current = refreshing;
+  }, [refreshing]);
+  useEffect(() => {
+    const timer = setInterval(() => {
+      const data = queryClient.getQueryData<Pages>(key);
+      if (!data || data.pages.length < 2 || refreshingRef.current || queryClient.isFetching({ queryKey: key })) return;
+      const index = 1 + (olderTurn.current++ % (data.pages.length - 1));
+      const cursor = data.pageParams[index];
+      if (cursor === undefined) return;
+      const original = queryClient.getQueryCache().find({ queryKey: key });
+      const snapshot = loadedIds(data.pages);
+      fetchPage(conversationId, cursor).then((page) => {
+        if (!original || original !== queryClient.getQueryCache().find({ queryKey: key })) return;
+        queryClient.setQueryData<Pages>(key, (current) => {
+          // Skip if history was restarted meanwhile (the page's range may no longer be loaded).
+          if (!current || !current.pageParams.includes(cursor)) return current;
+          return { ...current, pages: mergeRefreshWindow(current.pages, page.messages, !page.hasMore, snapshot, cursor) };
+        });
+      }).catch(() => undefined);
+    }, OLDER_PAGE_RECONCILE_MS);
+    return () => clearInterval(timer);
+  }, [queryClient, key, conversationId]);
 
   const messages = useMemo(() => flattenPages(query.data?.pages), [query.data]);
   const conversation = query.data?.pages[0]?.conversation;

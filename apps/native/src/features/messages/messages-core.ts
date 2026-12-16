@@ -121,18 +121,23 @@ export function refreshStep(page: ThreadPage, snapshotNewestId: string | undefin
 }
 
 /**
- * Reconciles a freshly fetched newest window (messages from the newest down to the oldest fetched,
- * contiguous) into the loaded pages. Cached messages inside the window (everything when `complete`)
+ * Reconciles a freshly fetched contiguous window (messages from its newest down to the oldest fetched)
+ * into the loaded pages. Cached messages inside the window (everything below `upperExclusive`, or
+ * everything when it is undefined, down to the oldest fetched, or to the thread start when `complete`)
  * that were loaded before the fetch (`snapshotIds`) but are missing from it were deleted remotely and
  * are dropped; messages that were not in the snapshot (sent while the fetch was in flight) are kept.
- * Only valid when the window reaches the cached history (see `refreshStep`).
+ * Edits in the window replace the cached copies. Without `upperExclusive` (the newest window) it is
+ * only valid when the window reaches the cached history (see `refreshStep`); with it, `fetched` must
+ * be the page the server returns for `lastId = upperExclusive`.
  */
 export function mergeRefreshWindow<M extends DmMessageLike, P extends ThreadPage<M>>(
-  pages: readonly P[], fetched: readonly M[], complete: boolean, snapshotIds: ReadonlySet<string>,
+  pages: readonly P[], fetched: readonly M[], complete: boolean, snapshotIds: ReadonlySet<string>, upperExclusive?: string,
 ): P[] {
   const present = new Set(fetched.map((message) => message.id));
   const lower = complete ? undefined : minId(present);
-  const inWindow = (id: string) => lower === undefined || compareIds(id, lower) >= 0;
+  if (!complete && lower === undefined) return upsertIntoPages(pages, fetched);
+  const inWindow = (id: string) => (lower === undefined || compareIds(id, lower) >= 0)
+    && (upperExclusive === undefined || compareIds(id, upperExclusive) < 0);
   const kept = pages.map((page) => ({
     ...page,
     messages: page.messages.filter((message) => present.has(message.id) || !snapshotIds.has(message.id) || !inWindow(message.id)),

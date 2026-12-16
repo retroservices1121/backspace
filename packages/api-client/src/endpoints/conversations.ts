@@ -1,5 +1,5 @@
 import type { ApiClient } from '../client';
-import { isApiError } from '../errors';
+import { ApiError } from '../errors';
 import {
   type Conversation,
   type ConversationRow,
@@ -23,17 +23,24 @@ const path = (conversationId: string) => `/conversation/${encodeURIComponent(con
 
 /**
  * The caller's conversations, each with members and its latest message. Uses GET /conversation; servers
- * that predate it answer that route with a non-JSON "Not implemented" body, so fall back to the
- * `conversations` of GET /user/self (members only, no message preview).
+ * that predate it answer that route with 200 and a non-JSON "Not implemented" body, and only then do we
+ * fall back to the `conversations` of GET /user/self (members only, no message preview). Any other
+ * failure (HTTP errors, malformed JSON lists) is surfaced instead of being masked by the fallback.
  */
 export async function getConversations(client: ApiClient): Promise<Conversation[]> {
-  try {
-    return await client.request('/conversation', { schema: conversationListSchema });
-  } catch (error) {
-    if (!isApiError(error) || error.status === 401 || error.status === 0) throw error;
+  const raw = await client.request<unknown>('/conversation');
+  if (isLegacyListResponse(raw)) {
     const self = await client.request('/user/self', { schema: selfConversationsSchema });
     return self?.conversations ?? [];
   }
+  const parsed = conversationListSchema.safeParse(raw);
+  if (!parsed.success) throw new ApiError(200, 'Unexpected response from the server.', 'invalid_response');
+  return parsed.data;
+}
+
+/** The legacy list route sends plain text, which the client parses as `undefined` (no JSON body). */
+function isLegacyListResponse(raw: unknown): boolean {
+  return raw === undefined;
 }
 
 /** GET /conversation/{id}?lastId=: members plus a page of messages (newest first) older than `lastId`. */

@@ -72,9 +72,11 @@ handler.post(async (req: Rest<{ id: string }, Partial<SendMessageInput>>, res) =
       conversation: { connect: { id: convoId } },
     },
   });
+  // Realtime carries a content-free notice only: subscribe capabilities outlive membership for up to
+  // the token TTL, so contents are always read back through the member-checked GET above.
   try {
     const pubsub = ablyLite();
-    pubsub.publish(buildSubscriptionChannel(convoId), newMessage, SubEvents.MESSAGE);
+    pubsub.publish(buildSubscriptionChannel(convoId), { id: newMessage.id, conversationId: convoId }, SubEvents.MESSAGE);
   } catch (error) {
     console.error(error);
   }

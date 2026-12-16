@@ -91,6 +91,29 @@ test('refreshStep keeps fetching older pages until it reaches the cached history
   assert.equal(core.maxId([]), undefined);
 });
 
+test('mergeRefreshWindow with an upper bound only reconciles that older range', () => {
+  // Loaded: newest page 30..21 plus an older page 20..11; the server page below lastId=21 lost 15 and edited 12.
+  const newest = { messages: ['30', '25', '21'].map(at), hasMore: true };
+  const older = { messages: ['20', '15', '12', '11'].map(at), hasMore: true };
+  const snapshot = new Set(['30', '25', '21', '20', '15', '12', '11']);
+  const edited = { ...at('12'), text: 'edited' };
+  const next = core.mergeRefreshWindow([newest, older], [at('20'), edited, at('11')], false, snapshot, '21');
+  assert.deepEqual(core.flattenPages(next).map((m) => m.id), ['30', '25', '21', '20', '12', '11']);
+  assert.equal(core.flattenPages(next).find((m) => m.id === '12').text, 'edited');
+  // Anything newer than the bound is untouched, even if absent from the fetched page.
+  assert.deepEqual(next[0].messages.map((m) => m.id), ['30', '25', '21']);
+  // Complete (thread start reached): everything below the bound that the server omits is dropped.
+  const start = core.mergeRefreshWindow([newest, older], [at('20')], true, snapshot, '21');
+  assert.deepEqual(core.flattenPages(start).map((m) => m.id), ['30', '25', '21', '20']);
+});
+
+test('refreshStep from a server-confirmed boundary bridges missed messages despite a newer local send', () => {
+  // Synced through 10; 25 messages arrived while offline (11..35); the local send 36 is not the boundary.
+  const full = (ids) => ({ messages: ids.map(at), hasMore: true });
+  assert.deepEqual(core.refreshStep(full(['36', '17']), '10'), { cursor: '17' });
+  assert.deepEqual(core.refreshStep(full(['16', '10']), '10'), { reached: true });
+});
+
 test('replaceWithWindow restarts history from the fetched window without gaps', () => {
   const current = [{ messages: [at('41'), at('5'), at('4')], hasMore: true }];
   const fetchedPages = [{ messages: [at('40'), at('39')], hasMore: true }, { messages: [at('38'), at('37')], hasMore: true }];
