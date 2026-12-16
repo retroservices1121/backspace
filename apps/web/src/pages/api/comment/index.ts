@@ -5,7 +5,8 @@
 import prisma from '@src/api2/prisma';
 import { Prisma } from '@prisma/client';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
-import { Comment } from '@src/types/prisma';
+import { publicCommentInclude } from '@src/api2/publicSelects';
+import { canViewPost, getCallerId, parseBigIntId } from '@src/api2/access';
 
 export type CommentBody = {
   postId: bigint,
@@ -34,15 +35,21 @@ handler
   .post(async (req, res) => {
     const { body, authId } = req;
     const typedBody : CommentBody = body;
+    const postId = parseBigIntId(typedBody?.postId?.toString());
+    if (postId === null) return res.status(400).end('invalid postId');
+    // Only posts the caller can see may be commented on.
+    if (!(await canViewPost(postId, await getCallerId(authId)))) {
+      return res.status(404).end('post not found');
+    }
     const data : Prisma.CommentCreateInput = {
       text: typedBody.text,
-      post:   { connect: { id: BigInt(body.postId) } },
+      post:   { connect: { id: postId } },
       author: { connect: { authId } },
     };
     const comment = await prisma.comment.create({
       data,
       include: {
-        ...Comment.include,
+        ...publicCommentInclude,
         // Viewer-scoped likes so the response shape matches the GET.
         likes: { where: { user: { authId } } },
       },
@@ -62,7 +69,7 @@ handler
       where: { id: commentId },
       data: { text, edited: true },
       include: {
-        ...Comment.include,
+        ...publicCommentInclude,
         likes: { where: { user: { authId } } },
       },
     });
