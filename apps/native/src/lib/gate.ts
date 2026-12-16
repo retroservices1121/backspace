@@ -13,5 +13,5 @@ const GATE_EC_API = /\/prediction\/?$/.test(GATE_API)
   : 'https://api.dexbuilder.com/api/v4/event_contracts';
 const GATE_API_BY_PRODUCT: Record<GateProduct, string> = { prediction: GATE_API, event_contracts: GATE_EC_API };
 
-export const { listMarkets, getMarket, getMarketTrades, getOrderBook, getPriceHistory } =
+export const { listMarkets, getMarket, getMarketAnyProduct, getMarketTrades, getOrderBook, getPriceHistory } =
   createGateClient(fetch as unknown as GateFetch, GATE_API_BY_PRODUCT);

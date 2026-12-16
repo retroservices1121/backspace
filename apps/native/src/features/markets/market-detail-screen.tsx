@@ -7,15 +7,19 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ArrowLeftIcon } from '@/components/icons';
 import { EmptyState, LoadingState } from '@/components/screen-state';
 import { colors } from '@/constants/theme';
-import { cents, getMarket, getMarketTrades, getOrderBook, getPriceHistory, money, parseProduct, type BookLevel, type Trade } from '@/lib/gate';
+import { cents, getMarket, getMarketAnyProduct, getMarketTrades, getOrderBook, getPriceHistory, money, parseProduct, type BookLevel, type Trade } from '@/lib/gate';
 import { MarketConversations } from './market-conversations';
 import { ProbabilityChart } from './probability-chart';
 import { TradeTicket } from './trade-ticket';
 import { useMarketLive } from './use-market-live';
 
 export function MarketDetailScreen() {
-  const params = useLocalSearchParams<{ id: string; product?: string }>(); const id = params.id; const product = parseProduct(params.product); const insets = useSafeAreaInsets(); const { width } = useWindowDimensions();
-  const market = useQuery({ queryKey: ['gate-market', id, product], queryFn: () => getMarket(id, product), enabled: Boolean(id), refetchInterval: 60_000 });
+  const params = useLocalSearchParams<{ id: string; product?: string }>(); const id = params.id; const insets = useSafeAreaInsets(); const { width } = useWindowDimensions();
+  // Links from posts only know the market id (posts store `gateMarketId` without a product), so resolve
+  // the product across catalogs when the route does not name one.
+  const explicitProduct = params.product ? parseProduct(params.product) : null;
+  const market = useQuery({ queryKey: ['gate-market', id, explicitProduct ?? 'any'], queryFn: () => (explicitProduct ? getMarket(id, explicitProduct) : getMarketAnyProduct(id)), enabled: Boolean(id), refetchInterval: 60_000 });
+  const product = explicitProduct ?? market.data?.product ?? 'prediction';
   // The live WebSocket is the Prediction Markets stream; Event Contracts use REST polling.
   const token = market.data?.outcomes[0]; const liveStream = product === 'prediction'; const live = useMarketLive(liveStream ? token?.id : undefined, liveStream ? market.data?.conditionId ?? undefined : undefined);
   const history = useQuery({ queryKey: ['gate-history', token?.id, product], queryFn: () => getPriceHistory(token!.id, product), enabled: Boolean(token?.id), refetchInterval: 60_000 });

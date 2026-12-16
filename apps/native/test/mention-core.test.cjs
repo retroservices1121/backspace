@@ -35,8 +35,11 @@ test('insertMention replaces the typed token and places the cursor after a space
 });
 
 test('insertMention keeps punctuation and line breaks after the handle', () => {
-  assert.deepEqual(insertMention('@jo—thanks!', { start: 0, query: 'jo' }, 3, 'jonas'), { text: '@jonas —thanks!', cursor: 7 });
-  assert.deepEqual(insertMention('hi @jo, see you', { start: 3, query: 'jo' }, 6, 'jonas'), { text: 'hi @jonas , see you', cursor: 10 });
+  assert.deepEqual(insertMention('@jo—thanks!', { start: 0, query: 'jo' }, 3, 'jonas'), { text: '@jonas—thanks!', cursor: 6 });
+  assert.deepEqual(insertMention('hi @jo, see you', { start: 3, query: 'jo' }, 6, 'jonas'), { text: 'hi @jonas, see you', cursor: 9 });
+  assert.deepEqual(insertMention('ask @jo.', { start: 4, query: 'jo' }, 7, 'jonas'), { text: 'ask @jonas.', cursor: 10 });
+  assert.deepEqual(insertMention('@jo-ish', { start: 0, query: 'jo' }, 3, 'jonas'), { text: '@jonas-ish', cursor: 6 });
+  assert.deepEqual(insertMention('@', { start: 0, query: '' }, 1, 'jonas'), { text: '@jonas ', cursor: 7 });
   assert.deepEqual(insertMention('@jo\nnext line', { start: 0, query: 'jo' }, 3, 'jonas'), { text: '@jonas \nnext line', cursor: 7 });
   assert.deepEqual(insertMention('@jo\n\nmore', { start: 0, query: 'jo' }, 3, 'jonas'), { text: '@jonas \n\nmore', cursor: 7 });
 });
@@ -50,7 +53,8 @@ test('mentionSuggestions keeps username prefix matches, drops self and duplicate
     { id: '4', username: 'jo' },
   ];
   assert.deepEqual(mentionSuggestions(users, 'jo', '4').map((u) => u.id), ['1', '3']);
-  assert.deepEqual(mentionSuggestions(users, ''), []);
+  // Bare `@`: every candidate (the viewer's follows), still without self and duplicates.
+  assert.deepEqual(mentionSuggestions(users, '', '4').map((u) => u.id), ['1', '2', '3']);
   assert.deepEqual(mentionSuggestions(undefined, 'jo'), []);
   const many = Array.from({ length: 20 }, (_, i) => ({ id: String(i), username: `jo${i}` }));
   assert.equal(mentionSuggestions(many, 'jo').length, MAX_MENTION_SUGGESTIONS);

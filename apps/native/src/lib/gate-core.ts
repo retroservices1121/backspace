@@ -116,6 +116,14 @@ export function createGateClient(fetchImpl: GateFetch, bases: Record<GateProduct
     return market;
   }
 
+  /**
+   * One market when the product is unknown (a post only stores `gateMarketId`): Prediction first, then
+   * Event Contracts, like web `GET /api/markets/{id}` without `?product=`. The result carries its product.
+   */
+  async function getMarketAnyProduct(id: string): Promise<Market> {
+    try { return await getMarket(id, 'prediction'); } catch { return getMarket(id, 'event_contracts'); }
+  }
+
   /** Public trades: documented page `{ items, next_cursor }`, `trade_id`, `timestamp` in ms. */
   async function getMarketTrades(id: string, outcomes: Outcome[] = [], product: GateProduct = 'prediction'): Promise<Trade[]> {
     const page = await getJson<Page<Record<string, unknown>>>(`/markets/${encodeURIComponent(id)}/trades?limit=30`, product);
@@ -143,7 +151,7 @@ export function createGateClient(fetchImpl: GateFetch, bases: Record<GateProduct
     return (raw.history ?? []).flatMap((point) => { const price = number(point.p); return price === null || !point.t ? [] : [{ price, timestamp: point.t < 10_000_000_000 ? point.t * 1000 : point.t }]; });
   }
 
-  return { listMarkets, getMarket, getMarketTrades, getOrderBook, getPriceHistory };
+  return { listMarkets, getMarket, getMarketAnyProduct, getMarketTrades, getOrderBook, getPriceHistory };
 }
 
 export function groupMarkets(markets: Market[]): EventGroup[] {

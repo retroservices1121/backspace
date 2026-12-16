@@ -152,3 +152,24 @@ test('closingIn formats like web MarketPicker', () => {
   assert.equal(closingIn(new Date('2026-12-16T05:30:00Z'), now), '5h');
   assert.equal(closingIn(new Date('2026-12-19T01:00:00Z'), now), '3d');
 });
+
+test('getMarketAnyProduct falls back to Event Contracts and reports the product', async () => {
+  const calls = [];
+  const fetchImpl = async (input) => {
+    const url = new URL(input);
+    calls.push(url.pathname);
+    if (url.pathname === '/api/v4/event_contracts/markets/ec1') {
+      return { ok: true, status: 200, json: async () => ({ ...TITLELESS, market_id: 'ec1', question: 'EC question' }) };
+    }
+    if (url.pathname.endsWith('/tokens/prices')) return { ok: true, status: 200, json: async () => ({ items: [] }) };
+    return { ok: false, status: 404, json: async () => ({}) };
+  };
+  const client = createGateClient(fetchImpl, BASES);
+  const market = await client.getMarketAnyProduct('ec1');
+  assert.equal(market.id, 'ec1');
+  assert.equal(market.product, 'event_contracts');
+  assert.ok(calls[0].startsWith('/api/v4/prediction/markets/ec1'), 'tries Prediction first');
+
+  const { client: prediction } = mockGate('prediction');
+  assert.equal((await prediction.getMarketAnyProduct('m1')).product, 'prediction');
+});

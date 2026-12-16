@@ -33,25 +33,28 @@ export function mentionToken(username: string): string {
 }
 
 /**
- * Replaces the active mention with the picked username plus a trailing space; returns the new text and
- * cursor. Only the rest of the handle after the cursor is replaced (same characters `activeMention`
- * accepts); everything else, including punctuation and line breaks, is kept. One existing space after
- * the handle is reused instead of doubling it.
+ * Replaces the active mention with the picked username; returns the new text and cursor. Only the rest of
+ * the handle's word characters after the cursor are replaced; everything else, including `.`, `-`, other
+ * punctuation and line breaks, is kept. A space follows the mention unless punctuation already does (web
+ * renders `@handle,` as a mention followed by `,`); one existing space is reused instead of doubling it.
  */
 export function insertMention(text: string, mention: ActiveMention, cursor: number, username: string): { text: string; cursor: number } {
-  const token = `${mentionToken(username)} `;
-  const after = text.slice(cursor).replace(/^[A-Za-z0-9_.-]*/, '').replace(/^ /, '');
-  const next = `${text.slice(0, mention.start)}${token}${after}`;
-  return { text: next, cursor: mention.start + token.length };
+  const token = mentionToken(username);
+  const rest = text.slice(cursor).replace(/^[A-Za-z0-9_]*/, '');
+  const joined = rest === '' || /^\s/.test(rest) ? ` ${rest.replace(/^ /, '')}` : rest;
+  const next = `${text.slice(0, mention.start)}${token}${joined}`;
+  const gap = joined.startsWith(' ') ? 1 : 0;
+  return { text: next, cursor: mention.start + token.length + gap };
 }
 
 /**
- * Suggestions for `query` from search results, like web RichInput: usernames starting with the query
- * (case-insensitive), de-duplicated, without the author, at most `MAX_MENTION_SUGGESTIONS`.
+ * Suggestions for `query` from `users`, like web RichInput: usernames starting with the query
+ * (case-insensitive), de-duplicated, without the author, at most `MAX_MENTION_SUGGESTIONS`. An empty
+ * query (a bare `@`) keeps every user, so the caller passes the people the viewer follows (web seeds its
+ * suggestions from `user.following`).
  */
 export function mentionSuggestions<U extends { id: string; username: string }>(users: readonly U[] | undefined, query: string, selfId?: string | null): U[] {
   const needle = query.toLowerCase();
-  if (!needle) return [];
   const seen = new Set<string>();
   const out: U[] = [];
   for (const user of users ?? []) {

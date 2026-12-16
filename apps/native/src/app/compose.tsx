@@ -10,7 +10,7 @@ import { Avatar } from '@/components/avatar';
 import { CloseIcon, ImageIcon } from '@/components/icons';
 import { MarketPicker } from '@/features/markets/market-picker';
 import { activeMention, insertMention, mentionSuggestions } from '@/features/posts/mention-core';
-import { useUserSearch } from '@/features/profiles/use-profiles';
+import { useFollowList, useUserSearch } from '@/features/profiles/use-profiles';
 import { LoadingState } from '@/components/screen-state';
 import { canReadPost } from '@/features/posts/feed-core';
 import { chrome, colors } from '@/constants/theme';
@@ -82,7 +82,11 @@ function ComposerForm({ editing, initialMarket }: { editing: Post | null; initia
   // @mention typeahead (web RichInput): only while the cursor sits right after `@handle`.
   const mention = selection.start === selection.end ? activeMention(text, selection.start) : null;
   const mentionSearch = useUserSearch(mention?.query ?? '');
-  const suggestions = mention && !mentionSearch.pending ? mentionSuggestions(mentionSearch.data, mention.query, viewer?.id) : [];
+  // A bare `@` suggests the people the viewer follows (web seeds RichInput with `user.following`).
+  const mentionFollows = useFollowList(mention && !mention.query ? viewer?.username ?? '' : '', 'following');
+  const suggestions = !mention ? []
+    : mention.query ? (mentionSearch.pending ? [] : mentionSuggestions(mentionSearch.data, mention.query, viewer?.id))
+      : mentionSuggestions(mentionFollows.data, '', viewer?.id);
   const [audience, setAudience] = useState<Audience>({ kind: 'profile' });
   const [picking, setPicking] = useState(false);
   const [audienceOpen, setAudienceOpen] = useState(false);

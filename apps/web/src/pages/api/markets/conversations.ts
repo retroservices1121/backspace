@@ -1,7 +1,8 @@
-import type { NextApiRequest, NextApiResponse } from 'next';
-import { Permissions } from '@prisma/client';
+import { Permissions, Prisma } from '@prisma/client';
 
 import prisma from '@src/api2/prisma';
+import createHandler from '@src/lib/nextconnect';
+import { readablePost } from '@src/lib/postAccess';
 import { ensureGatePostReference } from '@src/lib/markets/gatePostReference';
 import { matchConversationToMarket } from '@src/lib/markets/matchConversation';
 import { gateCatalogAdapter, GatePredictionAdapter } from '@backspace/markets';
@@ -23,8 +24,23 @@ function plainText(value: string): string {
   }
 }
 
-export default async function handler(req: NextApiRequest, res: NextApiResponse) {
-  if (req.method !== 'GET') return res.status(405).end();
+// Same visibility as the feed/post routes: profile posts plus public-channel
+// posts outside archived communities; a signed-in caller additionally goes
+// through readablePost (hides communities where they are BLOCKED, and adds
+// channels their role can read).
+function visiblePosts(authId: string | undefined): Prisma.PostWhereInput {
+  const isPublic: Prisma.PostWhereInput = {
+    OR: [
+      { messageId: null, profileId: { not: null } },
+      { message: { channel: { readPermission: Permissions.EVERYONE, community: { archivedAt: null } } } },
+    ],
+  };
+  return authId ? { AND: [isPublic, readablePost(authId)] } : isPublic;
+}
+
+const handler = createHandler({ logRequestBody: false });
+
+handler.get(async (req, res) => {
   res.setHeader('Cache-Control', 'private, no-store, max-age=0');
   await ensureGatePostReference();
 
@@ -47,7 +63,10 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         .catch(() => null);
       if (target) break;
     }
-    if (!target) return res.json([]);
+    if (!target) {
+      res.json([]);
+      return;
+    }
   }
 
   const select = {
@@ -58,19 +77,16 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     author: { select: { username: true, name: true, verified: true } },
     _count: { select: { likes: true, comments: true, reposts: true } },
   };
-  const visible = [
-    { profileId: { not: null } },
-    { message: { channel: { readPermission: Permissions.EVERYONE } } },
-  ];
+  const visible = visiblePosts(req.authId);
   const recent = await (prisma.post as any).findMany({
-    where: target ? { OR: visible, gateMarketId: null } : { OR: visible },
+    where: target ? { AND: [visible, { gateMarketId: null }] } : visible,
     orderBy: { createdAt: 'desc' },
     take: 60,
     select,
   });
   const attachedPosts = target
     ? await (prisma.post as any).findMany({
-      where: { OR: visible, gateMarketId: target.externalId },
+      where: { AND: [visible, { gateMarketId: target.externalId }] },
       orderBy: { createdAt: 'desc' },
       take: 12,
       select,
@@ -109,5 +125,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     };
   }).slice(0, 12);
 
-  return res.json(matches);
-}
+  res.json(matches);
+});
+
+export default handler;

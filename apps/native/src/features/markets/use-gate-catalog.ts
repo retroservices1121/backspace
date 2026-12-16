@@ -1,7 +1,7 @@
 import { getMarketConversations } from '@backspace/api-client';
 import { useQuery } from '@tanstack/react-query';
 import { apiClient } from '@/lib/api/client';
-import { type GateProduct, getMarket, listMarkets, type Market } from '@/lib/gate';
+import { type GateProduct, getMarketAnyProduct, listMarkets } from '@/lib/gate';
 import { marketQueryKeys } from './query-keys';
 
 /** The live Gate catalog (active, open markets), shared by the Markets tab, the feed and the composer. */
@@ -22,9 +22,7 @@ export function useGateCatalog(product: GateProduct = 'prediction', enabled = tr
 export function useAnyGateMarket(id: string | null) {
   return useQuery({
     queryKey: [...marketQueryKeys.market(id ?? '', 'prediction'), 'any'],
-    queryFn: async (): Promise<Market> => {
-      try { return await getMarket(id ?? '', 'prediction'); } catch { return getMarket(id ?? '', 'event_contracts'); }
-    },
+    queryFn: () => getMarketAnyProduct(id ?? ''),
     enabled: Boolean(id),
     staleTime: 60_000,
     retry: false,
