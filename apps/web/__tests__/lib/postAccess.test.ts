@@ -10,12 +10,14 @@ test('channel reads scope the allowed roles to the signed-in member', () => {
   ]) {
     expect(conditions).toContainEqual({
       message: { channel: { readPermission, community: {
+        archivedAt: null,
         members: { some: { user: { authId: 'viewer' }, role: { in: roles } } },
       } } },
     });
   }
   expect(conditions).toContainEqual({
     message: { channel: { readPermission: 'EVERYONE', community: {
+      archivedAt: null,
       members: { none: { user: { authId: 'viewer' }, role: 'BLOCKED' } },
     } } },
   });
