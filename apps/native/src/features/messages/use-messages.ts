@@ -118,9 +118,13 @@ export function useConversationThread(conversationId: string) {
   // move it (never local sends/edits), so a refresh after a send still reaches back past missed messages.
   // Keyed by conversation so a reused hook instance never carries another thread's boundary.
   const synced = useRef(new Map<string, string>());
+  // Set once this screen instance has fetched the newest page (and so the current members) from the
+  // server. Cached data from an earlier visit may list stale members, so composing waits for this.
+  const [verifiedId, setVerifiedId] = useState<string | null>(null);
   const markSynced = useCallback((page: DmPage) => {
     const newest = maxId(loadedIds([page]));
     if (newest !== undefined) synced.current.set(conversationId, newest);
+    setVerifiedId(conversationId);
   }, [conversationId]);
   const connected = useAblyTopic(conversationTopic(conversationId), DM_MESSAGE_EVENT, () => setSignal((value) => value + 1));
 
@@ -289,10 +293,27 @@ export function useConversationThread(conversationId: string) {
     return () => clearInterval(timer);
   }, [queryClient, key, conversationId, onBackgroundError]);
 
-  // Foreground fetches (first page, load older) can also learn the caller lost access.
-  const unavailable = lost || (query.isError && isMembershipLoss(query.error));
+  // Foreground fetches (first page, refetches) can also learn the caller lost access: purge the cached
+  // private messages exactly like a background failure so a later visit cannot show them again.
+  const foregroundLoss = query.isError && isMembershipLoss(query.error);
+  useEffect(() => {
+    if (!foregroundLoss || lost || !query.error) return;
+    const error = query.error;
+    let active = true;
+    // Deferred out of the effect body: the purge updates state (marking the thread lost, which also
+    // disables the query so removing its cache entry cannot trigger a refetch loop).
+    void Promise.resolve().then(() => {
+      if (active) onBackgroundError(error);
+    });
+    return () => {
+      active = false;
+    };
+  }, [foregroundLoss, lost, query.error, onBackgroundError]);
+  const unavailable = lost || foregroundLoss;
   const messages = useMemo(() => (unavailable ? [] : flattenPages(query.data?.pages)), [query.data, unavailable]);
   const conversation = unavailable ? undefined : query.data?.pages[0]?.conversation;
+  // Members confirmed by a server fetch during this visit (not just cached from an earlier one).
+  const verified = !unavailable && verifiedId === conversationId && !!conversation;
 
   const send = useMutation({
     mutationFn: (text: string) => sendDirectMessage(apiClient, conversationId, toRichText(text)),
@@ -311,6 +332,8 @@ export function useConversationThread(conversationId: string) {
     onSuccess: (message) => {
       bumpLocalVersion();
       upsert([message]);
+      // The edited message may be the inbox preview.
+      void queryClient.invalidateQueries({ queryKey: conversationKeys.list });
     },
   });
 
@@ -323,7 +346,7 @@ export function useConversationThread(conversationId: string) {
     },
   });
 
-  return { query, conversation, messages, unavailable, connected, hasOlder, loadingOlder, olderFailed, loadOlder, send, edit, remove };
+  return { query, conversation, messages, unavailable, verified, connected, hasOlder, loadingOlder, olderFailed, loadOlder, send, edit, remove };
 }
 
 /** Leaves a conversation (deleted server-side when the caller was its last member). */

@@ -38,7 +38,12 @@ export function NewMessageScreen({ conversationId }: { conversationId?: string }
   const busy = start.isPending || add.isPending;
 
   const existingIds = useMemo(() => target.data?.members.map((member) => member.id) ?? [], [target.data]);
-  const results = useMemo(() => filterCandidates(search.data, meId, existingIds), [search.data, meId, existingIds]);
+  // Results for the previous text are hidden while the new text is debouncing, so a tap cannot pick
+  // someone who does not match what was typed.
+  const results = useMemo(
+    () => (search.settling ? [] : filterCandidates(search.data, meId, existingIds)),
+    [search.settling, search.data, meId, existingIds],
+  );
   const selectedIds = useMemo(() => new Set(selected.map((user) => user.id)), [selected]);
 
   if (conversationId && (!target.isFetchedAfterMount || !target.data || target.isError)) {

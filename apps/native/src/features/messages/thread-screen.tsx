@@ -79,7 +79,10 @@ export function ThreadScreen({ conversationId }: { conversationId: string }) {
     keyboardShouldPersistTaps="handled"
   />;
 
-  const canCompose = Boolean(conversation) && !missing;
+  // Cached data from an earlier visit may list stale members: only compose once this visit has
+  // confirmed the current membership with the server (so the header names everyone who will read it).
+  const canCompose = thread.verified && !missing;
+  const checking = Boolean(conversation) && !missing && !thread.verified;
   return <KeyboardAvoidingView style={[styles.screen, { paddingTop: insets.top }]} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
     <MessagesStackHeader
       title={title}
@@ -92,8 +95,25 @@ export function ThreadScreen({ conversationId }: { conversationId: string }) {
     <View style={styles.list}>{list}</View>
     {canCompose
       ? <Composer editing={editing} onCancelEdit={() => setEditing(null)} thread={thread} bottomInset={insets.bottom} placeholder={others.length === 1 ? `Message ${displayName(others[0])}` : 'Message'} />
-      : <View style={{ height: insets.bottom }} />}
+      : checking
+        ? <MembershipCheck failed={query.isError && !query.isFetching} onRetry={() => { query.refetch().catch(() => undefined); }} bottomInset={insets.bottom} />
+        : <View style={{ height: insets.bottom }} />}
   </KeyboardAvoidingView>;
+}
+
+/** Shown instead of the composer while the conversation's current members are being confirmed. */
+function MembershipCheck({ failed, onRetry, bottomInset }: { failed: boolean; onRetry: () => void; bottomInset: number }) {
+  return <View style={[styles.composer, styles.checking, { paddingBottom: Math.max(bottomInset, 10) }]}>
+    {failed ? <>
+      <Text style={styles.olderErrorText}>Could not refresh this conversation.</Text>
+      <Pressable onPress={onRetry} hitSlop={8} style={({ pressed }) => [styles.retry, pressed && styles.retryPressed]} accessibilityRole="button" accessibilityLabel="Retry loading conversation">
+        <Text style={styles.retryText}>Retry</Text>
+      </Pressable>
+    </> : <>
+      <ActivityIndicator color={colors.brand2} size="small" />
+      <Text style={styles.olderErrorText}>Checking conversation…</Text>
+    </>}
+  </View>;
 }
 
 const Bubble = memo(function Bubble({ message, author, mine, continued, showName, onLongPress }: {
@@ -220,6 +240,7 @@ const styles = StyleSheet.create({
   time: { color: colors.ink3, fontSize: 11, marginTop: 4, marginLeft: 4 },
   timeMine: { marginLeft: 0, marginRight: 4 },
   composer: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.line, backgroundColor: colors.canvasRaised, paddingHorizontal: 12, paddingTop: 10 },
+  checking: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10 },
   editing: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 },
   editingText: { color: colors.brand2, fontSize: 12, fontWeight: '800' },
   error: { color: colors.pink2, fontSize: 12, marginBottom: 8 },
