@@ -2,8 +2,12 @@ import { Prisma } from '@prisma/client';
 import { hasPermission } from '../lib/role';
 import prisma from './prisma';
 
+export const displayUser = {
+  select: { id: true, uuid: true, name: true, username: true, verified: true, avatar: true },
+} as const;
+
 export const messageInclude = {
-  author: { select: { id: true, uuid: true, name: true, username: true, verified: true, avatar: true } },
+  author: displayUser,
 } as const;
 
 export async function accessibleChannel(authId: string, where: Prisma.ChannelWhereUniqueInput, write = false) {

@@ -15,22 +15,13 @@ handler.use(requireAuthMiddleware);
 
 // DELETE /member/:id (leave community, id is communityId)
 handler.delete(async (req: Leave, res) => {
-  const communityId = req.query.id;
-  const { id } = await prisma.user.findUnique({
-    where: {
-      authId: req.authId,
-    },
+  const communityId = BigInt(req.query.id);
+  // Check the role in the delete itself so a concurrent ban cannot be removed.
+  const removed = await prisma.member.deleteMany({
+    where: { communityId, user: { authId: req.authId }, role: { not: Permissions.BLOCKED } },
   });
-  const response = await prisma.member.delete({
-    where: {
-      membership: {
-        communityId: BigInt(communityId),
-        userId: id,
-      },
-    },
-  });
-  
-  res.json(response);
+  if (!removed.count) return res.status(HttpStatus.FORBIDDEN).end();
+  return res.json({ communityId: communityId.toString() });
 });
 // ADD /member/:id (id is communityId)
 handler.post(async (req: Join, res) => {
@@ -76,7 +67,7 @@ export type MemberUpdateRequest = {
 handler.put(async (req: Leave, res) => {
   const communityId = BigInt(req.query.id as string);
   const typedBody = req.body as MemberUpdateRequest;
-  const { id, memberships, communities } = await prisma.user.findUnique({
+  const { memberships, communities } = await prisma.user.findUnique({
     where: {
       authId: req.authId,
     },
@@ -95,7 +86,9 @@ handler.put(async (req: Leave, res) => {
   });
   //Check that requesting user has permissions equal or higher to the permission they are setting
   // communities supercedes permission since that indicates ownership
-  if (memberships && (communities || hasPermission(memberships[0].role, typedBody.role))) {
+  const role = memberships[0]?.role;
+  if (role !== Permissions.BLOCKED && (communities.length > 0 ||
+    (role && hasPermission(role, Permissions.MODERATOR) && hasPermission(role, typedBody.role)))) {
     const response = await prisma.member.update({
       where: {
         membership: {

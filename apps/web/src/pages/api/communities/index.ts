@@ -5,14 +5,11 @@
 
 import prisma from 'api2/prisma';
 import { createHandler, requireAuthMiddleware } from 'lib/nextconnect';
-import { Community } from 'types/prisma';
+import { displayUser } from 'api2/channelAccess';
 
 const handler = createHandler();
 handler.use(requireAuthMiddleware);
 
-// TODO only users with authId = authId should be able to receive this data.
-
-// get /comunities/
 handler.get(async (req, res) => {
   const authId = req.authId;
   const communities = await prisma.community.findMany({
@@ -25,7 +22,14 @@ handler.get(async (req, res) => {
         },
       },
     },
-    include: Community.include,
+    include: {
+      avatar: true,
+      banner: true,
+      tiers: true,
+      channels: true,
+      members: { include: { user: displayUser } },
+      owner: displayUser,
+    },
   });
   return res.json(communities);
 });
