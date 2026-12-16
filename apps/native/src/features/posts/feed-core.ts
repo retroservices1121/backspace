@@ -1,6 +1,14 @@
 // Pure feed pagination and cache helpers. No React Native, Expo or workspace imports, so it compiles on
 // its own for `node --test` (see tsconfig.test.json).
 
+/** Legacy servers omit canRead. Only public channels can safely fall back to their permission. */
+export function canReadPost(post: {
+  canRead?: boolean;
+  message?: { channel?: { readPermission?: string } | null } | null;
+}): boolean {
+  return post.canRead ?? (!post.message || post.message.channel?.readPermission === 'EVERYONE');
+}
+
 export interface Identified {
   id: string;
 }

@@ -8,7 +8,7 @@
 import prisma from '@src/api2/prisma';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
 import HttpStatus from 'http-status-codes';
-import { Post } from 'types/prisma';
+import { postInclude, publicPost, readablePost } from '@src/lib/postAccess';
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
@@ -30,19 +30,12 @@ handler.get(async (req, res) => {
   );
 
   const bookmarks = await prisma.bookmark.findMany({
-    where: { userId: me.id },
+    where: { userId: me.id, post: readablePost(req.authId) },
     orderBy: { createdAt: 'desc' },
     take: limit,
     include: {
       post: {
-        include: {
-          ...Post.include,
-          // Viewer-scoped rows (same as the feed) so liked/reposted/
-          // bookmarked state renders correctly on the bookmarks list.
-          likes:     { where: { user: { authId: req.authId } } },
-          reposts:   { where: { user: { authId: req.authId } } },
-          bookmarks: { where: { user: { authId: req.authId } } },
-        },
+        include: postInclude(req.authId),
       },
     },
   });
@@ -54,7 +47,7 @@ handler.get(async (req, res) => {
     .map((b) => b.post)
     .filter((p): p is NonNullable<typeof p> => !!p);
 
-  return res.status(HttpStatus.OK).json(posts);
+  return res.status(HttpStatus.OK).json(posts.map(publicPost));
 });
 
 export default handler;

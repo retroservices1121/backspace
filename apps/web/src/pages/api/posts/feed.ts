@@ -9,9 +9,9 @@ import prisma from '@src/api2/prisma';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
 import { FilterOptions } from '@src/store/feedSlice';
 import HttpStatus from 'http-status-codes';
-import { resolve } from 'path';
 
-import { Post, User } from 'types/prisma';
+
+import { postInclude, publicPost, readablePost } from '@src/lib/postAccess';
 
 const handler = createHandler();
 
@@ -22,33 +22,32 @@ handler
       query: { filter },
       authId,
     } = req;
-    let posts : any[]; 
-    let user : User.DefaultUser = await prisma.user.findUnique({
+    const user = await prisma.user.findUnique({
       where: { authId },
-      include: User.defaultArgs.include,
-    });
-
-    const postFindManyBase : Prisma.PostFindManyArgs = {
-      take: 20,
-      include: {
-        ...Post.include,
-        // Scope likes/reposts/bookmarks to the requesting user so the
-        // client gets a zero/one-element array per row meaning "is
-        // this mine." Counts come from _count regardless of viewer.
-        likes:     { where: { user: { authId } } },
-        reposts:   { where: { user: { authId } } },
-        bookmarks: { where: { user: { authId } } },
+      select: {
+        following: { select: { accountId: true } },
+        memberships: { select: { communityId: true } },
       },
+    });
+    if (!user) return res.status(404).end();
+
+    const visible = readablePost(authId);
+    const postFindManyBase = {
+      where: visible,
+      take: 20,
+      include: postInclude(authId),
       orderBy: {
         createdAt: Prisma.SortOrder.desc,
       },
     };
 
+    let posts: Prisma.PostGetPayload<typeof postFindManyBase>[];
     switch (filter) {
       case FilterOptions.DISCOVER:
         posts = await prisma.post.findMany({
           ...postFindManyBase,
           where: {
+            AND: visible,
             OR: [
               {
                 message: {
@@ -72,19 +71,19 @@ handler
         });
         break;
       case FilterOptions.FOLLOWING:
-        if (!user) break;
         posts = await prisma.post.findMany({
           ...postFindManyBase,
           where: {
-            id: { in: user.following?.map((follow) => follow.accountId) },
+            AND: visible,
+            authorId: { in: user.following?.map((follow) => follow.accountId) },
           },
         });
         break;
       case FilterOptions.COMMUNITY:
-        if (!user) break;
         posts = await prisma.post.findMany({
           ...postFindManyBase,
           where: {
+            AND: visible,
             message: {
               communityId: { in: user.memberships?.map((each) => each.communityId) },
             },
@@ -113,6 +112,7 @@ handler
             { createdAt: Prisma.SortOrder.desc },
           ],
           where: {
+            AND: visible,
             createdAt: { gte: since },
             OR: [
               { message: { channel: { readPermission: Permissions.EVERYONE } } },
@@ -124,11 +124,11 @@ handler
       }
       default:
         console.error(`Unsupported Filter of ${filter}`);
-        res.status(HttpStatus.INTERNAL_SERVER_ERROR);
+        return res.status(HttpStatus.BAD_REQUEST).end();
     }
 
-    res.json(posts);
-    resolve();
+    res.json(posts.map(publicPost));
+
   });
 
 export default handler;

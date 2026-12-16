@@ -6,6 +6,7 @@ import { ActivityIndicator, FlatList, KeyboardAvoidingView, Platform, RefreshCon
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BackHeader } from '@/components/back-header';
 import { EmptyState, LoadingState } from '@/components/screen-state';
+import { canReadPost } from '@/features/posts/feed-core';
 import { colors } from '@/constants/theme';
 import { CommentRow } from '@/features/posts/comment-row';
 import { findCachedPost } from '@/features/posts/post-cache';
@@ -33,7 +34,7 @@ export default function PostThreadScreen() {
     enabled: Boolean(uuid),
     placeholderData: () => findCachedPost(queryClient, uuid),
   });
-  const data = post.data ?? null;
+  const data = post.data && canReadPost(post.data) ? post.data : null;
   const comments = useComments(data?.id);
   const commentActions = useCommentActions(data?.id ?? '');
   const recordView = useRecordView();
@@ -58,7 +59,7 @@ export default function PostThreadScreen() {
       <BackHeader title="Post" />
       {post.isPending ? <LoadingState label="Loading post" />
         : post.isError ? <EmptyState title="Couldn’t load this post" message={post.error instanceof Error ? post.error.message : 'Something went wrong.'} onRetry={() => post.refetch()} />
-          : <EmptyState title="This post isn’t available" message="It may have been deleted." />}
+          : <EmptyState title="Not available in the app" message="This post may be restricted or deleted." />}
     </View>;
   }
 

@@ -5,6 +5,7 @@ import { memo, type ReactNode, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Avatar } from '@/components/avatar';
 import { BookmarkIcon, DotsIcon, HeartIcon, MarketsIcon, ReplyIcon, RepostIcon, ShareIcon, VerifiedIcon, ViewsIcon } from '@/components/icons';
+import { canReadPost } from '@/features/posts/feed-core';
 import { colors } from '@/constants/theme';
 import { FEATURE_MARKETS } from '@/lib/flags';
 import { compactCount, relativeTime } from '@/lib/format-core';
@@ -31,6 +32,7 @@ function openProfile(username: string) {
 /** Feed / thread post, mirroring web `Post/NewPost.tsx`. */
 export const PostCard = memo(function PostCard({ post, variant = 'feed', onDeleted, onReply }: Props) {
   const actions = usePostActions(post);
+  if (!canReadPost(post)) return <View style={styles.root}><Text style={styles.name}>Not available in the app</Text></View>;
   const { author } = post;
   const displayName = author.name || author.username;
   const community = post.message?.community;

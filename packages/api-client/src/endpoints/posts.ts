@@ -83,16 +83,12 @@ export async function deletePost(client: ApiClient, id: string): Promise<void> {
 
 export interface SetPostLikeInput {
   postId: string;
-  /** The post author's user id (the like row's `postOwner`). */
-  authorId: string;
-  /** The caller's user id; the server resolves the caller from the session. */
-  userId: string;
   like: boolean;
 }
 
 /** PUT /like: likes or unlikes a post (web `usePost.setLike`). */
 export async function setPostLike(client: ApiClient, input: SetPostLikeInput): Promise<void> {
-  await client.request('/like', { method: 'PUT', body: input });
+  await client.request('/like', { method: 'PUT', body: { postId: input.postId, like: input.like } });
 }
 
 /** POST /post/{id}/repost. */

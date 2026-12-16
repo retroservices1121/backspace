@@ -5,7 +5,7 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 
-const { mapPostInData, mergeFeedPages, nextFeedCursor, prependToData, withCommentDelta, withCommentLike, withToggle, withViewCount } = require('../dist/test-build/features/posts/feed-core.js');
+const { canReadPost, mapPostInData, mergeFeedPages, nextFeedCursor, prependToData, withCommentDelta, withCommentLike, withToggle, withViewCount } = require('../dist/test-build/features/posts/feed-core.js');
 const { parseRichText, richTextToPlain, tokenizeText, isSafeLink } = require('../dist/test-build/features/posts/rich-text-core.js');
 const { canSubmitPost, postableTargets, POST_MAX_LENGTH } = require('../dist/test-build/features/posts/post-targets-core.js');
 
@@ -151,4 +151,21 @@ test('canSubmitPost needs text or media and respects the limit', () => {
   assert.equal(canSubmitPost('  ', true), true);
   assert.equal(canSubmitPost('gm', false), true);
   assert.equal(canSubmitPost('x'.repeat(POST_MAX_LENGTH + 1), false), false);
+});
+
+test('restricted posts require server authorization even when cached', () => {
+  const message = { channel: { readPermission: 'SUBSCRIBER' } };
+  assert.equal(canReadPost({ message }), false);
+  assert.equal(canReadPost({ message, canRead: true }), true);
+  assert.equal(canReadPost({ message: {} }), false);
+  assert.equal(canReadPost({ message: null }), true);
+  assert.equal(canReadPost({ message: { channel: { readPermission: 'EVERYONE' } } }), true);
+  assert.equal(canReadPost({ canRead: false }), false);
+});
+
+test('composer excludes channels above the member’s read permission', () => {
+  const channel = { id: '1', name: 'mods', readPermission: 'MODERATOR', writePermission: 'MEMBER' };
+  const community = { id: '2', name: 'group', channels: [channel] };
+  assert.deepEqual(postableTargets([{ role: 'MEMBER', community }]), []);
+  assert.equal(postableTargets([{ role: 'ADMIN', community }]).length, 1);
 });

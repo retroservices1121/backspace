@@ -5,13 +5,11 @@
 
 
 import prisma from '@src/api2/prisma';
-import { Prisma } from '@prisma/client';
+import { readablePost } from '@src/lib/postAccess';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
 
 export type LikeBody = {
-  userId: bigint,
   postId: bigint,
-  authorId: bigint,
   like: boolean,
 };
 
@@ -20,63 +18,30 @@ const handler = createHandler();
 handler
   .use(requireAuthMiddleware)
   .get(async (req, res) => {
-    const {
-      query: { postId, userId },
-    } = req;
-
-    const like = await prisma.postLike.findUnique({
-      where: {
-        userLike: {
-          userId: BigInt(userId as string),
-          postId: BigInt(postId as string),
-        },
-      },
+    const like = await prisma.postLike.findFirst({
+      where: { user: { authId: req.authId }, postId: BigInt(req.query.postId as string) },
     });
     res.json(like);
   })
   .put(async (req, res) => {
-    const { 
-      authId,
-      body,
-    } = req;
-    const typedBody : LikeBody = body;
-    if (typedBody.like) {
-      const newLike : Prisma.PostLikeCreateInput = {
-        post: {
-          connect: {
-            id: BigInt(typedBody.postId),
-          },
-        },
-        postOwner: {
-          connect: {
-            id: BigInt(typedBody.authorId),
-          },
-        },
-        user: {
-          connect: {
-            authId: authId,
-          },
-        },
-      };
-      const like = await prisma.postLike.create({
-        data: newLike,
-      });
-      return res.json(like);
-    } else { //Yes, I did put a delete in a put... but I can't put a body on a delete
-      // Only ever remove the caller's own like: resolve the user from the
-      // session, never from the client-sent body.userId.
-      const me = await prisma.user.findUnique({ where: { authId }, select: { id: true } });
-      if (!me) return res.status(401).end();
-      await prisma.postLike.deleteMany({
-        where: {
-          userId: me.id,
-          postId: BigInt(typedBody.postId),
-        },
-      });
+    const { authId } = req;
+    const body: LikeBody = req.body;
+    const postId = BigInt(body.postId);
+    const me = await prisma.user.findUnique({ where: { authId }, select: { id: true } });
+    if (!me) return res.status(401).end();
+    if (!body.like) {
+      await prisma.postLike.deleteMany({ where: { userId: me.id, postId } });
       return res.end('deleted');
     }
-
-
+    const post = await prisma.post.findFirst({
+      where: { id: postId, AND: readablePost(authId) },
+      select: { authorId: true },
+    });
+    if (!post) return res.status(404).end();
+    const like = await prisma.postLike.create({
+      data: { postId, userId: me.id, postOwnerId: post.authorId },
+    });
+    return res.json(like);
   });
 
 export default handler;

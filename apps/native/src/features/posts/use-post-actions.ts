@@ -33,12 +33,12 @@ export function usePostActions(post: Post) {
     updatePostInCaches(queryClient, post.id, (current) => withToggle(current, kind, next));
     try {
       if (kind === 'likes') {
-        await setPostLike(apiClient, { postId: post.id, authorId: post.authorId ?? post.author.id, userId: viewer?.id ?? '', like: next });
+        await setPostLike(apiClient, { postId: post.id, like: next });
       } else {
         const call = kind === 'reposts' ? (next ? repostPost : unrepostPost) : (next ? bookmarkPost : unbookmarkPost);
         const result = await call(apiClient, post.id);
         updatePostInCaches(queryClient, post.id, (current) => withToggle(current, kind, result.mine, result.count));
-        if (kind === 'bookmarks') queryClient.invalidateQueries({ queryKey: queryKeys.bookmarks, refetchType: 'none' });
+        if (kind === 'bookmarks') queryClient.invalidateQueries({ queryKey: queryKeys.bookmarks });
       }
     } catch {
       updatePostInCaches(queryClient, post.id, (current) => withToggle(current, kind, was));
@@ -66,6 +66,8 @@ export function usePostActions(post: Post) {
           try {
             await deletePost(apiClient, post.id);
             updatePostInCaches(queryClient, post.id, () => null);
+            // Refill shortened pages so a local deletion cannot signal end of feed.
+            void queryClient.invalidateQueries({ queryKey: queryKeys.feeds });
             onDeleted?.();
           } catch (error) {
             Alert.alert('Could not delete post', error instanceof Error ? error.message : 'Try again.');

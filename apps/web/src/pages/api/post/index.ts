@@ -6,14 +6,16 @@
 
 import prisma from '@src/api2/prisma';
 import { Mention, MentionSource, NotificationType, Prisma } from '@prisma/client';
+import { hasPermission } from '@src/lib/role';
 import { findMentions } from '@src/lib/mention';
 import { findTokenSymbols } from '@src/lib/tokenMention';
 import { ensureGatePostReference } from '@src/lib/markets/gatePostReference';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
 import { PostFormState } from '@src/types/post';
-import { Post } from '@src/types/prisma';
+import { postInclude, publicPost, readablePost } from '@src/lib/postAccess';
 
 export type PostBody = PostFormState & {
+  title?: string,
   id?: bigint, //needed for updates
   mediaId?: bigint
 };
@@ -27,20 +29,16 @@ handler
       query: { id, uuid },
       authId,
     } = req;
-    //TODO add 'allowed to access' check
-    const post = await prisma.post.findUnique({
+    if (!id && !uuid) return res.status(400).end();
+    const post = await prisma.post.findFirst({
       where: {
+        AND: readablePost(authId),
         id: id ? BigInt(id as string) : undefined,
         uuid: uuid ? uuid as string : undefined,
       },
-      include: {
-        ...Post.include,
-        likes:     { where: { user: { authId } } },
-        reposts:   { where: { user: { authId } } },
-        bookmarks: { where: { user: { authId } } },
-      },
+      include: postInclude(authId),
     });
-    res.json(post);
+    res.json(post && publicPost(post));
   })
   .post(async (req, res) => {
     await ensureGatePostReference();
@@ -49,6 +47,22 @@ handler
       body,
     } = req;
     const typedBody : PostBody = body;
+
+    if (!typedBody.profile) {
+      const channel = await prisma.channel.findFirst({
+        where: {
+          id: BigInt(typedBody.channel.value.id),
+          communityId: BigInt(typedBody.community.value.id),
+        },
+        select: {
+          readPermission: true, writePermission: true,
+          community: { select: { members: { where: { user: { authId } }, select: { role: true } } } },
+        },
+      });
+      const role = channel?.community.members[0]?.role;
+      if (!channel || !role || role === 'BLOCKED' || !hasPermission(role, channel.readPermission)
+        || !hasPermission(role, channel.writePermission)) return res.status(403).end();
+    }
 
     // Auto-attach a Token from $SYMBOL mentions in the body when the
     // composer didn't explicitly pick one via TokenPicker. Resolves
@@ -192,14 +206,9 @@ handler
       // Return the full Post payload (author/avatar/message/community/
       // channel/media) so the client can drop the row into the feed
       // without a follow-up GET.
-      include: {
-        ...Post.include,
-        likes:     { where: { user: { authId } } },
-        reposts:   { where: { user: { authId } } },
-        bookmarks: { where: { user: { authId } } },
-      },
+      include: postInclude(authId),
     });
-    res.json(post);
+    res.json(post && publicPost(post));
   })
   .put(async (req, res) => {
     await ensureGatePostReference();
@@ -210,8 +219,11 @@ handler
     const typedBody : PostBody = body;
     // Only the author may edit a post (the update below would otherwise
     // also reassign the post to the caller).
-    const existing = await prisma.post.findUnique({
-      where: { id: BigInt(typedBody.id) },
+    const existing = await prisma.post.findFirst({
+      where: {
+        AND: readablePost(authId),
+        id: BigInt(typedBody.id),
+      },
       select: { author: { select: { authId: true } } },
     });
     if (!existing) return res.status(404).end('Not found');
@@ -231,14 +243,9 @@ handler
         id: BigInt(typedBody.id),
       },
       data: update,
-      include: {
-        ...Post.include,
-        likes:     { where: { user: { authId } } },
-        reposts:   { where: { user: { authId } } },
-        bookmarks: { where: { user: { authId } } },
-      },
+      include: postInclude(authId),
     });
-    res.json(post);
+    res.json(post && publicPost(post));
   })
   .delete(async (req, res) => {
     const {

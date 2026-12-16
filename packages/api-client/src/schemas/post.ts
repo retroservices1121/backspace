@@ -3,8 +3,8 @@ import { idSchema } from './user';
 
 /**
  * Social schemas for posts, comments and their engagement endpoints. Server payloads are raw Prisma
- * includes (apps/web/src/types/prisma.ts `Post.include`, `Comment.include`) and change often, so every
- * object is `.loose()` and most fields are optional. BigInt ids arrive as strings (or numbers from older
+ * includes (apps/web/src/types/prisma.ts `Post.include`, `Comment.include`) and change often, so most
+ * objects are permissive and most fields are optional. BigInt ids arrive as strings (or numbers from older
  * routes); `idSchema` normalises both to a string.
  */
 
@@ -63,8 +63,7 @@ export const userLiteSchema = z
     verified: z.boolean().nullable().optional(),
     accountType: z.string().nullable().optional(),
     avatar: mediaSchema.nullable().optional(),
-  })
-  .loose();
+  });
 
 export type UserLite = z.infer<typeof userLiteSchema>;
 
@@ -73,10 +72,11 @@ const namedRowSchema = z.object({ id: idSchema, uuid: z.string().optional(), nam
 /** A community post's channel message (with its community and channel rows). */
 export const postMessageSchema = z
   .object({
+    author: userLiteSchema.nullish(),
     communityId: idSchema.nullable().optional(),
     channelId: idSchema.nullable().optional(),
     community: namedRowSchema.nullable().optional(),
-    channel: namedRowSchema.nullable().optional(),
+    channel: namedRowSchema.extend({ readPermission: z.string().optional() }).nullable().optional(),
   })
   .loose();
 
@@ -101,6 +101,8 @@ export const postSchema = z
     author: userLiteSchema,
     media: lenientArray(mediaSchema),
     gateMarketId: z.string().nullable().optional(),
+    canRead: z.boolean().optional(),
+    profile: userLiteSchema.nullish(),
     profileId: idSchema.nullable().optional(),
     message: postMessageSchema.nullable().optional(),
     _count: postCountsSchema.nullable().optional().transform((value) => value ?? { likes: 0, comments: 0, reposts: 0, bookmarks: 0 }),

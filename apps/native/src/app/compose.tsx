@@ -9,6 +9,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Avatar } from '@/components/avatar';
 import { CloseIcon, ImageIcon } from '@/components/icons';
 import { LoadingState } from '@/components/screen-state';
+import { canReadPost } from '@/features/posts/feed-core';
 import { colors } from '@/constants/theme';
 import { findCachedPost, updatePostInCaches } from '@/features/posts/post-cache';
 import { canSubmitPost, type ChannelTarget, POST_COUNTER_THRESHOLD, POST_MAX_LENGTH, postableTargets } from '@/features/posts/post-targets-core';
@@ -41,7 +42,7 @@ export default function ComposeScreen() {
     placeholderData: () => (editUuid ? findCachedPost(queryClient, editUuid) : undefined),
   });
 
-  if (editUuid && !existing.data) {
+  if (editUuid && (!existing.data || !canReadPost(existing.data))) {
     return <Frame title="Edit post">{existing.isPending ? <LoadingState label="Loading post" /> : <Text style={styles.notice}>This post can’t be edited.</Text>}</Frame>;
   }
   return <ComposerForm key={existing.data?.id ?? 'new'} editing={existing.data ?? null} />;
@@ -104,7 +105,7 @@ function ComposerForm({ editing }: { editing: Post | null }) {
   }
 
   const remaining = POST_MAX_LENGTH - text.length;
-  const canSubmit = canSubmitPost(text, Boolean(asset)) && !submit.isPending && (Boolean(editing) || Boolean(viewer));
+  const canSubmit = canSubmitPost(text, Boolean(asset || editing?.media.length)) && !submit.isPending && (Boolean(editing) || Boolean(viewer));
   const audienceLabel = audience.kind === 'profile' ? 'Timeline' : `${audience.communityName} · ${audience.channelName}`;
   const title = editing ? 'Edit post' : 'New post';
 

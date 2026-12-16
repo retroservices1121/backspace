@@ -15,7 +15,7 @@ export interface MembershipLike {
     id: string;
     name: string;
     archived?: boolean | null;
-    channels: { id: string; name: string; writePermission?: string }[];
+    channels: { id: string; name: string; readPermission?: string; writePermission?: string }[];
   };
 }
 
@@ -39,6 +39,7 @@ export function postableTargets(memberships: readonly MembershipLike[]): Channel
     const role = rank(membership.role, 'MEMBER');
     if (role <= rank('BLOCKED', 'BLOCKED')) continue;
     for (const channel of community.channels) {
+      if (rank(channel.readPermission, 'EVERYONE') > role) continue;
       if (rank(channel.writePermission, 'MEMBER') > role) continue;
       out.push({ communityId: community.id, communityName: community.name, channelId: channel.id, channelName: channel.name });
     }
