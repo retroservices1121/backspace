@@ -80,8 +80,18 @@ export function supabaseSignedUrl(storageBase: string, body: unknown): string | 
   return value.startsWith('/') ? `${storageBase}${value}` : null;
 }
 
-/** True for media web renders as video (by file extension). Native shows images only. */
+/** True for media web renders as video (by file extension). */
 export function isVideoMedia(media: { fileExtension?: string | null; path: string }): boolean {
   const extension = (media.fileExtension || media.path.split('.').pop() || '').toLowerCase();
   return ['mp4', 'm4v', 'mov', 'webm', 'avi', 'mkv'].includes(extension);
+}
+
+export type PostMediaKind = 'image' | 'video';
+
+/**
+ * A post's attachments in order, tagged image / video, keeping only rows `canShow` accepts (rows with no
+ * resolvable URL are dropped). Videos are kept so a video-only post is never rendered empty.
+ */
+export function postMediaItems<T extends { fileExtension?: string | null; path: string }>(media: readonly T[] | null | undefined, canShow: (item: T) => boolean): { media: T; kind: PostMediaKind }[] {
+  return (media ?? []).filter(canShow).map((item) => ({ media: item, kind: isVideoMedia(item) ? 'video' : 'image' }));
 }

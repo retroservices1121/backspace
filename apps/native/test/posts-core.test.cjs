@@ -224,3 +224,15 @@ test('resetCacheSession clears the cache and invalidates work started before sig
   assert.equal(isCacheSession(before), false);
   assert.equal(isCacheSession(cacheSession()), true);
 });
+
+const { wantsReplyFocus } = require('../dist/test-build/features/posts/feed-core.js');
+
+test('wantsReplyFocus reads the thread reply param', () => {
+  assert.equal(wantsReplyFocus('1'), true);
+  assert.equal(wantsReplyFocus('true'), true);
+  assert.equal(wantsReplyFocus(['1']), true);
+  assert.equal(wantsReplyFocus(undefined), false);
+  assert.equal(wantsReplyFocus('0'), false);
+  assert.equal(wantsReplyFocus(''), false);
+  assert.equal(wantsReplyFocus([]), false);
+});

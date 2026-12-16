@@ -5,7 +5,7 @@ import { POST_MAX_LENGTH } from './post-targets-core';
 import { useCreateComment } from './use-comments';
 
 /** Docked reply box under a thread (web `Comment/ReplyComposer.tsx`). */
-export const ReplyComposer = forwardRef<TextInput, { postId: string; replyTo: string; bottomInset: number }>(function ReplyComposer({ postId, replyTo, bottomInset }, ref) {
+export const ReplyComposer = forwardRef<TextInput, { postId: string; replyTo: string; bottomInset: number; autoFocus?: boolean }>(function ReplyComposer({ postId, replyTo, bottomInset, autoFocus }, ref) {
   const [text, setText] = useState('');
   const create = useCreateComment(postId);
   const canSend = text.trim().length > 0 && text.length <= POST_MAX_LENGTH && !create.isPending;
@@ -20,6 +20,7 @@ export const ReplyComposer = forwardRef<TextInput, { postId: string; replyTo: st
     <View style={styles.row}>
       <TextInput
         ref={ref}
+        autoFocus={autoFocus}
         accessibilityLabel={`Reply to @${replyTo}`}
         value={text}
         onChangeText={setText}
