@@ -6,6 +6,8 @@
 // single-responsibility comments list. Comment likes live at
 // /api/comment/[id]/like.
 
+import { sendJson } from '@src/lib/sendJson';
+import { readablePost } from '@src/lib/postAccess';
 import prisma from '@src/api2/prisma';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
 import { publicCommentInclude } from '@src/api2/publicSelects';
@@ -23,7 +25,7 @@ handler
       return res.status(404).end('post not found');
     }
     const comments = await prisma.comment.findMany({
-      where: { postId },
+      where: { postId, post: readablePost(req.authId) },
       include: {
         ...publicCommentInclude,
         // Viewer-scoped likes — zero/one-element array meaning "is mine."
@@ -31,7 +33,7 @@ handler
       },
       orderBy: { createdAt: 'asc' },
     });
-    res.json(comments);
+    sendJson(res, comments);
   });
 
 export default handler;

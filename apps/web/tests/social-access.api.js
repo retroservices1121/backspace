@@ -1,10 +1,14 @@
 // Run from apps/web with npx jest --runInBand --config tests/jest-api.config.cjs
 jest.mock('../src/api2/prisma', () => ({
   user: { findUnique: jest.fn() },
-  community: { findUnique: jest.fn(), findMany: jest.fn() },
+  community: { findUnique: jest.fn(), findMany: jest.fn(), count: jest.fn() },
   member: { findUnique: jest.fn(), findMany: jest.fn(), updateMany: jest.fn() },
   channel: { findUnique: jest.fn(), findMany: jest.fn() },
-  post: { count: jest.fn(), findUnique: jest.fn(), findMany: jest.fn() },
+  post: {
+    count: jest.fn(), findUnique: jest.fn(), findFirst: jest.fn(), findMany: jest.fn(), update: jest.fn(),
+  },
+  repost: { create: jest.fn(), deleteMany: jest.fn(), count: jest.fn(), findUnique: jest.fn() },
+  bookmark: { create: jest.fn(), deleteMany: jest.fn(), count: jest.fn(), findUnique: jest.fn() },
 }));
 
 // Exercise the registered handlers with a verified identity and no live database.
@@ -31,7 +35,10 @@ const feed = require('../src/pages/api/posts/feed').default;
 const { getChannelAccess, getReadableChannelUuidsForUser } = require('../src/api2/access');
 
 async function request(handler, body = {}, query = { id: '3' }) {
-  const res = { status: jest.fn().mockReturnThis(), end: jest.fn(), json: jest.fn() };
+  const res = {
+    status: jest.fn().mockReturnThis(), end: jest.fn(), json: jest.fn(),
+    setHeader: jest.fn(), send: jest.fn(),
+  };
   await handler({ authId: 'caller', body, query }, res);
   return res.status.mock.calls[0]?.[0] ?? 200;
 }
@@ -78,6 +85,7 @@ test.each([
   expect(await getReadableChannelUuidsForUser(1n)).toEqual(canRead ? ['chat'] : []);
   if (!canWrite) {
     db.post.findUnique.mockResolvedValue({ authorId: 1n, message: { channelId: 2n } });
+    db.post.findFirst.mockResolvedValue({ authorId: 1n, message: { channelId: 2n } });
     expect(await request(post.PUT, { id: '4' })).toBe(403);
   }
 });
@@ -86,6 +94,7 @@ test('invisible posts cannot expose their author through likes', async () => {
   db.post.count.mockResolvedValue(0);
   expect(await request(like.PUT, { postId: '4', like: true })).toBe(404);
   expect(db.post.findUnique).not.toHaveBeenCalled();
+  expect(db.post.findFirst).not.toHaveBeenCalled();
 });
 
 test('following paginates by post id while filtering by author', async () => {
@@ -120,4 +129,33 @@ test('channel detail checks read permission before loading messages with public 
   expect(await request(channel.GET)).toBe(200);
   expect(db.channel.findUnique.mock.calls[3][0].include.messages.include.author)
     .toEqual({ select: publicUserSelect });
+});
+
+test.each(['repost', 'bookmark'])('%s requires a visible post and never leaks counts', async (route) => {
+  const handler = require(`../src/pages/api/post/[id]/${route}`).default;
+  db.post.findFirst.mockResolvedValue(null);
+  expect(await request(handler.POST, {}, { id: '4' })).toBe(404);
+  expect(db[route].create).not.toHaveBeenCalled();
+  // Removing your own row still works, but counts stay hidden.
+  expect(await request(handler.DELETE, {}, { id: '4' })).toBe(404);
+  expect(db[route].deleteMany).toHaveBeenCalledWith({ where: { postId: 4n, userId: 1n } });
+  expect(db[route].count).not.toHaveBeenCalled();
+  expect(await request(handler.POST, {}, { id: 'nope' })).toBe(400);
+  db.post.findFirst.mockResolvedValue({ id: 4n });
+  db[route].count.mockResolvedValue(1);
+  expect(await request(handler.POST, {}, { id: '4' })).toBe(200);
+  expect(db[route].create).toHaveBeenCalledWith({ data: { postId: 4n, userId: 1n } });
+});
+
+test('views only count on visible posts and skip the author', async () => {
+  const view = require('../src/pages/api/post/[id]/view').default;
+  db.post.findFirst.mockResolvedValue(null);
+  expect(await request(view.POST, {}, { id: '4' })).toBe(404);
+  db.post.findFirst.mockResolvedValue({ authorId: 1n, viewCount: 5 });
+  expect(await request(view.POST, {}, { id: '4' })).toBe(200);
+  expect(db.post.update).not.toHaveBeenCalled();
+  db.post.findFirst.mockResolvedValue({ authorId: 2n, viewCount: 5 });
+  db.post.update.mockResolvedValue({ viewCount: 6 });
+  expect(await request(view.POST, {}, { id: '4' })).toBe(200);
+  expect(db.post.update).toHaveBeenCalledTimes(1);
 });
