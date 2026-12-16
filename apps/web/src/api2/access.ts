@@ -32,14 +32,14 @@ export async function isConversationMember(conversationId: bigint, userId: bigin
   return count > 0;
 }
 
-const channelAccessSelect = {
+const channelAccessSelect = Prisma.validator<Prisma.ChannelSelect>()({
   id: true,
   uuid: true,
   communityId: true,
   readPermission: true,
   writePermission: true,
   community: { select: { ownerId: true } },
-} satisfies Prisma.ChannelSelect;
+});
 
 export type ChannelAccess = {
   channel: { id: bigint; uuid: string; communityId: bigint };
