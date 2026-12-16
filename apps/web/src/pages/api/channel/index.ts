@@ -3,60 +3,35 @@
 // Proprietary and confidential
 // Author(s): See Git History
 
+import { Prisma } from '@prisma/client';
+
 import prisma from '@src/api2/prisma';
-import { Permissions, Prisma } from '@prisma/client';
+import { CREATE_ROOM_ROLES, callerCommunityRole, parseBigIntParam, parseRoomInput } from '@src/api2/roomAdmin';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
+import { sendJson } from '@src/lib/sendJson';
 import HttpStatus from 'http-status-codes';
 const handler = createHandler();
 
+/** Shape web sends; the server only reads communityId plus whitelisted room fields (see parseRoomInput). */
 export type ChannelCreateRequest = {
-  communityId: bigint,
+  communityId: bigint | string | number,
   channel: Prisma.ChannelCreateInput
 };
 
 handler
   .use(requireAuthMiddleware) // must be signed in
   .post(async (req, res) => {
-    const {
-      body,
-      authId,
-    } = req;
-    const bodyTyped = body as ChannelCreateRequest;
-    console.log(bodyTyped);
-    console.log(authId);
-    //Check that user has permission
-    const myUser = await prisma.user.findUnique({
-      where: {
-        authId: authId,
-      },
-      include: {
-        memberships: true,
-        communities: true,
-      },
+    const body = (req.body ?? {}) as Partial<ChannelCreateRequest>;
+    const communityId = parseBigIntParam(body.communityId);
+    const input = parseRoomInput(body.channel);
+    if (communityId === null || !input) return res.status(HttpStatus.BAD_REQUEST).end();
+    // Role comes from the database (owner via ownerId, else membership), never from the client.
+    const role = await callerCommunityRole(req.authId as string, communityId);
+    if (!role || !CREATE_ROOM_ROLES.has(role)) return res.status(HttpStatus.FORBIDDEN).end();
+    const channel = await prisma.channel.create({
+      data: { ...input, community: { connect: { id: communityId } } },
     });
- 
-    const communityRole = myUser.memberships.find((mem) => mem.communityId == bodyTyped.communityId)?.role;
-    const ownedCommunity = myUser.communities.find((com) => com.id == bodyTyped.communityId);
-    console.log(communityRole);
-    console.log(Permissions[bodyTyped.channel.readPermission]);
-    if (ownedCommunity != undefined || communityRole >= Permissions.ADMIN) {
-      const channel = await prisma.channel.create({
-        data: {
-          ...bodyTyped.channel,
-          writePermission: Permissions[bodyTyped.channel.writePermission],
-          readPermission: Permissions[bodyTyped.channel.readPermission],
-          community:
-          {
-            connect: {
-              id: BigInt(bodyTyped.communityId),
-            },
-          },
-        },
-      });
-      res.json(channel);
-    } else {
-      res.status(HttpStatus.FORBIDDEN);
-    }
+    return sendJson(res, channel);
   });
 
 export default handler;
