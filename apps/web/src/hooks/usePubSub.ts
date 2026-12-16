@@ -42,23 +42,37 @@ export const usePubSub = () => {
     const attach = () => (event
       ? channel.subscribe(event, standardCallback) //Filter on client-side
       : channel.subscribe(standardCallback)); //Subscribe to all
-    attach().catch(async (err: Types.ErrorInfo) => {
-      // Token capabilities are scoped per user at mint time
-      // (/api/realtime/token). A topic joined after that (new DM or
-      // community) fails with 40160 until we re-authorize once.
-      if (err?.code !== CAPABILITY_DENIED) {
-        console.error(`Ably subscribe failed on ${id}`, err);
-        return;
-      }
+    // Token capabilities are scoped per user at mint time
+    // (/api/realtime/token). A topic joined after that (new DM or
+    // community) is denied with 40160 and the channel goes to `failed`.
+    // In ably 1.2 subscribe() on a failed channel rejects without trying,
+    // so re-authorize once, explicitly re-attach, then subscribe again.
+    const reauthorizeAndAttach = async () => {
+      if (event) channel.unsubscribe(event, standardCallback);
+      else channel.unsubscribe(standardCallback);
+      await ably.auth.authorize();
+      await channel.attach(); // attach() is allowed from `failed`
+      await attach();
+    };
+    const recover = async () => {
       try {
-        if (event) channel.unsubscribe(event, standardCallback);
-        else channel.unsubscribe(standardCallback);
-        await ably.auth.authorize();
-        await attach();
+        await reauthorizeAndAttach();
       } catch (retryErr) {
         console.error(`Ably subscribe not permitted on ${id}`, retryErr);
       }
-    });
+    };
+    if (channel.state === 'failed') {
+      // Left over from an earlier denied attempt on this topic.
+      recover();
+    } else {
+      attach().catch((err: Types.ErrorInfo) => {
+        if (err?.code !== CAPABILITY_DENIED && channel.state !== 'failed') {
+          console.error(`Ably subscribe failed on ${id}`, err);
+          return;
+        }
+        recover();
+      });
+    }
     //Save in map
     const newSub : SubPubChannel = {
       id,

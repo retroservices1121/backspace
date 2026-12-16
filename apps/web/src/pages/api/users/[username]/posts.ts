@@ -6,7 +6,7 @@
 import prisma from '@src/api2/prisma';
 import { Prisma } from '@prisma/client';
 import createHandler from '@src/lib/nextconnect';
-import { publicPostInclude } from '@src/api2/publicSelects';
+import { publicPostInclude, redactPostsAccuracy } from '@src/api2/publicSelects';
 import { getCallerId, visiblePostWhere } from '@src/api2/access';
 
 const handler = createHandler();
@@ -36,7 +36,7 @@ handler.get(async (req, res) => {
     orderBy: { createdAt: Prisma.SortOrder.desc },
     take: 50,
   });
-  res.json(posts);
+  res.json(redactPostsAccuracy(posts));
 });
 
 export default handler;

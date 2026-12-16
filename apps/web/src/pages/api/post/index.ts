@@ -12,7 +12,7 @@ import { findTokenSymbols } from '@src/lib/tokenMention';
 import { ensureGatePostReference } from '@src/lib/markets/gatePostReference';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
 import { PostFormState } from '@src/types/post';
-import { publicPostInclude } from '@src/api2/publicSelects';
+import { publicPostInclude, redactPostAccuracy } from '@src/api2/publicSelects';
 
 export type PostBody = PostFormState & {
   id?: bigint, //needed for updates
@@ -47,7 +47,7 @@ handler
     if (post && !(await canViewPost(post.id, await getCallerId(authId)))) {
       return res.json(null);
     }
-    res.json(post);
+    res.json(redactPostAccuracy(post));
   })
   .post(async (req, res) => {
     await ensureGatePostReference();
@@ -221,7 +221,7 @@ handler
         bookmarks: { where: { user: { authId } } },
       },
     });
-    res.json(post);
+    res.json(redactPostAccuracy(post));
   })
   .put(async (req, res) => {
     await ensureGatePostReference();
@@ -256,7 +256,7 @@ handler
         bookmarks: { where: { user: { authId } } },
       },
     });
-    res.json(post);
+    res.json(redactPostAccuracy(post));
   })
   .delete(async (req, res) => {
     const {

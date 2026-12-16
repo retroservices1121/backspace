@@ -8,7 +8,8 @@
 import prisma from '@src/api2/prisma';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
 import HttpStatus from 'http-status-codes';
-import { publicPostInclude } from '@src/api2/publicSelects';
+import { publicPostInclude, redactPostsAccuracy } from '@src/api2/publicSelects';
+import { visiblePostWhere } from '@src/api2/access';
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
@@ -30,7 +31,9 @@ handler.get(async (req, res) => {
   );
 
   const bookmarks = await prisma.bookmark.findMany({
-    where: { userId: me.id },
+    // Same visibility rule as the feeds: bookmarking a post id never
+    // grants access to a gated channel post the caller can't read.
+    where: { userId: me.id, post: await visiblePostWhere(me.id) },
     orderBy: { createdAt: 'desc' },
     take: limit,
     include: {
@@ -45,7 +48,7 @@ handler.get(async (req, res) => {
     .map((b) => b.post)
     .filter((p): p is NonNullable<typeof p> => !!p);
 
-  return res.status(HttpStatus.OK).json(posts);
+  return res.status(HttpStatus.OK).json(redactPostsAccuracy(posts));
 });
 
 export default handler;

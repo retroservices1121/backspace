@@ -27,7 +27,7 @@
 import { Prisma } from '@prisma/client';
 import { getReadableChannelsForUser, publicPostWhere, visiblePostWhere } from '@src/api2/access';
 import prisma from '@src/api2/prisma';
-import { publicPostInclude } from '@src/api2/publicSelects';
+import { publicPostInclude, redactPostsAccuracy } from '@src/api2/publicSelects';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
 import { FilterOptions } from '@src/store/feedSlice';
 import HttpStatus from 'http-status-codes';
@@ -167,7 +167,7 @@ handler
         return;
     }
 
-    res.json(posts);
+    res.json(redactPostsAccuracy(posts));
   });
 
 export default handler;

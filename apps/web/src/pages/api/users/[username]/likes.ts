@@ -5,7 +5,7 @@
 import prisma from '@src/api2/prisma';
 import { Prisma } from '@prisma/client';
 import createHandler from '@src/lib/nextconnect';
-import { publicPostInclude } from '@src/api2/publicSelects';
+import { publicPostInclude, redactPostsAccuracy } from '@src/api2/publicSelects';
 import { getCallerId, visiblePostWhere } from '@src/api2/access';
 
 const handler = createHandler();
@@ -38,7 +38,7 @@ handler.get(async (req, res) => {
       },
     },
   });
-  res.json(likes.map((l) => l.post).filter(Boolean));
+  res.json(redactPostsAccuracy(likes.map((l) => l.post).filter(Boolean)));
 });
 
 export default handler;

@@ -67,6 +67,28 @@ export const publicPostInclude = {
   bookmarks: false,
 } satisfies Prisma.PostInclude;
 
+type AccuracyAuthor = { publicAccuracy: boolean; accuracy?: unknown };
+
+/**
+ * publicPostInclude always loads author.accuracy (Prisma can't select it
+ * conditionally). Call this on every post before it leaves the API so the
+ * stats are only serialized for authors who opted in (publicAccuracy).
+ * Mutates and returns the same post(s); shape is unchanged (accuracy: null).
+ */
+export function redactPostAccuracy<T extends { author?: AccuracyAuthor | null }>(post: T): T;
+export function redactPostAccuracy<T extends { author?: AccuracyAuthor | null }>(post: T | null): T | null;
+export function redactPostAccuracy<T extends { author?: AccuracyAuthor | null }>(post: T | null): T | null {
+  if (post?.author && !post.author.publicAccuracy && 'accuracy' in post.author) {
+    post.author.accuracy = null;
+  }
+  return post;
+}
+
+export function redactPostsAccuracy<T extends { author?: AccuracyAuthor | null }>(posts: T[]): T[] {
+  posts.forEach((p) => redactPostAccuracy(p));
+  return posts;
+}
+
 /** Same as Comment.include with a public author. */
 export const publicCommentInclude = {
   author: { select: publicUserSelect },
