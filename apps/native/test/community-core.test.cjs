@@ -115,9 +115,14 @@ test('upsertMessages inserts new messages into the newest page, replaces edits a
   assert.deepEqual(core.upsertMessages([], [msg(1, 1)]).map((p) => p.length), [1]);
 });
 
-test('removeMessage drops a message from every page', () => {
-  const pages = [[msg(2, 2)], [msg(1, 1)]];
-  assert.deepEqual(core.removeMessage(pages, 'm1'), [[msg(2, 2)], []]);
+test('local deletions preserve older history and move a deleted cursor to a surviving row', () => {
+  const messages = Array.from({ length: 20 }, (_, i) => msg(20 - i, 20 - i));
+  const [shortened] = core.removeMessage([{ messages, hasMore: true }], 'm10');
+  assert.equal(shortened.messages.length, 19);
+  assert.equal(core.nextMessageCursor(shortened), '1');
+  const [withoutCursor] = core.removeMessage([shortened], 'm1');
+  assert.equal(core.nextMessageCursor(withoutCursor), '2');
+  assert.equal(core.nextMessageCursor({ messages, hasMore: false }), undefined);
 });
 
 test('isContinuation groups messages from one author within five minutes', () => {

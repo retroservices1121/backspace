@@ -1,15 +1,14 @@
-import { CHANNEL_MESSAGES_PAGE_SIZE, type ChannelMessage, channelMessageSchema, deleteChannelMessage, editChannelMessage, getChannelMessages, sendChannelMessage } from '@backspace/api-client';
+import { CHANNEL_MESSAGES_PAGE_SIZE, type ChannelMessage, deleteChannelMessage, editChannelMessage, getChannelMessages, sendChannelMessage } from '@backspace/api-client';
 import { type InfiniteData, useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useMemo } from 'react';
-import { AppState } from 'react-native';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiClient } from '@/lib/api/client';
 import { communityKeys } from '@/lib/api/query-keys';
-import { useAblyConnected, useAblyTopic } from '@/lib/realtime/ably';
-import { CHANNEL_MESSAGE_EVENT, channelTopic, flattenMessages, nextLastId, removeMessage, toRichText, upsertMessages } from './community-core';
+import { useAblyTopic } from '@/lib/realtime/ably';
+import { CHANNEL_MESSAGE_EVENT, channelTopic, flattenMessages, type MessagePage, nextMessageCursor, removeMessage, toRichText, upsertMessages } from './community-core';
 
-type Pages = InfiniteData<ChannelMessage[], string | undefined>;
+type Pages = InfiniteData<MessagePage<ChannelMessage>, string | undefined>;
 
-/** How often the newest page is re-fetched while the realtime connection is down. */
+/** How often the room is refreshed while its subscription is unavailable. */
 export const POLL_INTERVAL_MS = 5_000;
 
 interface ChatTarget {
@@ -24,50 +23,50 @@ interface ChatTarget {
 
 /**
  * Messages of one community channel, newest first, for an inverted list. Older pages load with `lastId`.
- * New messages arrive over Ably (`channel[{uuid}]`, event `message`, as web `useChannelChat`); while the
- * realtime connection is down the newest page is polled instead. Edits and deletes are not published by
- * the server, so they update the cache only after the caller's own action.
+ * Ably publishers are untrusted. Coalesce signals during a fetch and refresh from the API once it settles.
  */
 export function useChannelChat({ channelId, channelUuid, communityUuid, enabled }: ChatTarget) {
   const queryClient = useQueryClient();
   const key = useMemo(() => communityKeys.messages(channelId), [channelId]);
+  const [signal, setSignal] = useState(0);
+  const pending = useRef(false);
+  const connected = useAblyTopic(enabled ? channelTopic(channelUuid) : null, CHANNEL_MESSAGE_EVENT, () => {
+    setSignal((value) => value + 1);
+  });
 
   const query = useInfiniteQuery({
     queryKey: key,
-    queryFn: ({ pageParam }) => getChannelMessages(apiClient, channelId, pageParam),
+    queryFn: async ({ pageParam }) => {
+      const messages = await getChannelMessages(apiClient, channelId, pageParam);
+      return { messages, hasMore: messages.length >= CHANNEL_MESSAGES_PAGE_SIZE };
+    },
     initialPageParam: undefined as string | undefined,
-    getNextPageParam: (lastPage) => nextLastId(lastPage, CHANNEL_MESSAGES_PAGE_SIZE),
+    getNextPageParam: (page) => nextMessageCursor(page),
     enabled,
-    // Realtime and polling keep the cache current; refetching every loaded page on focus is wasteful.
-    staleTime: Infinity,
+    staleTime: 0,
+    refetchInterval: connected ? false : POLL_INTERVAL_MS,
   });
 
+  // Catch messages sent between the initial request and attachment, including after a reconnect.
+  useEffect(() => {
+    pending.current = connected || signal > 0;
+  }, [connected, signal]);
+
+  useEffect(() => {
+    if (!enabled || !pending.current || query.isFetching) return;
+    pending.current = false;
+    void queryClient.invalidateQueries({ queryKey: key });
+  }, [enabled, connected, signal, query.isFetching, queryClient, key]);
+
   const upsert = useCallback((incoming: ChannelMessage[]) => {
-    queryClient.setQueryData<Pages>(key, (data) => data ? { ...data, pages: upsertMessages(data.pages, incoming) } : data);
+    queryClient.setQueryData<Pages>(key, (data) => {
+      if (!data) return data;
+      const updated = upsertMessages(data.pages.map((page) => page.messages), incoming);
+      return { ...data, pages: data.pages.map((page, i) => ({ ...page, messages: updated[i] })) };
+    });
   }, [queryClient, key]);
 
-  const onRealtime = useCallback((data: unknown) => {
-    const parsed = channelMessageSchema.safeParse(data);
-    if (parsed.success) upsert([parsed.data]);
-    else queryClient.invalidateQueries({ queryKey: key, refetchType: 'active' }).catch(() => undefined);
-  }, [upsert, queryClient, key]);
-
-  useAblyTopic(enabled ? channelTopic(channelUuid) : null, CHANNEL_MESSAGE_EVENT, onRealtime);
-  const connected = useAblyConnected();
-
-  // Polling fallback: only the newest page, merged into the cache, while realtime is unavailable.
-  useEffect(() => {
-    if (!enabled || connected) return;
-    let cancelled = false;
-    const tick = () => {
-      if (AppState.currentState !== 'active') return;
-      getChannelMessages(apiClient, channelId).then((latest) => { if (!cancelled) upsert(latest); }).catch(() => undefined);
-    };
-    const timer = setInterval(tick, POLL_INTERVAL_MS);
-    return () => { cancelled = true; clearInterval(timer); };
-  }, [enabled, connected, channelId, upsert]);
-
-  const messages = useMemo(() => flattenMessages(query.data?.pages), [query.data]);
+  const messages = useMemo(() => flattenMessages(query.data?.pages.map((page) => page.messages)), [query.data]);
 
   const send = useMutation({
     mutationFn: (text: string) => sendChannelMessage(apiClient, channelUuid, { communityUuid, text: toRichText(text) }),

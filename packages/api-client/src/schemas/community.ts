@@ -4,8 +4,8 @@ import { idSchema } from './user';
 /**
  * Community, channel and channel-message shapes returned by the web API routes under
  * apps/web/src/pages/api/{communities,community,member,messages,channels,realtime}. Payloads are raw
- * Prisma includes (`Community.include`, `Message.include` in apps/web/src/types/prisma.ts), so every
- * object is `.loose()` and only the fields the app reads are declared.
+ * Prisma includes (`Community.include`, `Message.include` in apps/web/src/types/prisma.ts), so we accept
+ * additional fields but strip undeclared user and avatar fields before caching.
  */
 
 /** A Media row (`Media{type, host, path, fileExtension}`); `host` is a StorageLocation enum, not a URL. */
@@ -16,8 +16,7 @@ export const mediaRowSchema = z
     host: z.string(),
     path: z.string(),
     fileExtension: z.string().optional(),
-  })
-  .loose();
+  });
 
 export type MediaRow = z.infer<typeof mediaRowSchema>;
 
@@ -32,8 +31,7 @@ export const communityUserSchema = z
     username: z.string().catch(''),
     name: z.string().catch(''),
     avatar: optionalMedia,
-  })
-  .loose();
+  });
 
 export type CommunityUser = z.infer<typeof communityUserSchema>;
 

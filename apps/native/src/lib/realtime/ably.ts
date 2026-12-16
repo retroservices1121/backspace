@@ -1,6 +1,6 @@
 import { getRealtimeToken } from '@backspace/api-client';
 import * as Ably from 'ably';
-import { useEffect, useRef, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { apiClient } from '@/lib/api/client';
 
 /**
@@ -64,21 +64,35 @@ function useGeneration(): number {
 
 /**
  * Subscribes to `event` on an Ably channel (topic) while mounted. Pass `null` to skip. The handler gets the
- * message `data`; it may change between renders without re-subscribing.
+ * message `data`; it may change between renders without re-subscribing. Returns true only while
+ * this subscription is attached and the shared connection is live.
  */
-export function useAblyTopic(topic: string | null, event: string, handler: (data: unknown) => void): void {
+export function useAblyTopic(topic: string | null, event: string, handler: (data: unknown) => void): boolean {
   const handlerRef = useRef(handler);
   useEffect(() => { handlerRef.current = handler; }, [handler]);
   const gen = useGeneration();
+  const connected = useAblyConnected();
+  const subscription = useMemo(() => ({ topic, event, gen }), [topic, event, gen]);
+  const [attached, setAttached] = useState<typeof subscription | null>(null);
 
   useEffect(() => {
+    const { topic, event } = subscription;
     if (!topic) return;
     const realtime = getAblyClient();
     const channel = realtime.channels.get(topic);
     const listener = (message: Ably.InboundMessage) => handlerRef.current(message.data);
     topicRefs.set(topic, (topicRefs.get(topic) ?? 0) + 1);
-    channel.subscribe(event, listener).catch(() => { /* attach failed: the screen falls back to polling */ });
+    let active = true;
+    const syncAttachment = () => {
+      if (active) setAttached(channel.state === 'attached' ? subscription : null);
+    };
+    channel.on(syncAttachment);
+    channel.subscribe(event, listener).then(syncAttachment, () => {
+      if (active) setAttached(null);
+    });
     return () => {
+      active = false;
+      channel.off(syncAttachment);
       if (client !== realtime) return; // disposed: the connection and its channels are already closed
       try {
         channel.unsubscribe(event, listener);
@@ -90,5 +104,7 @@ export function useAblyTopic(topic: string | null, event: string, handler: (data
       } catch { /* channel already released */ }
     };
     // `gen` re-subscribes on the new client after a dispose/recreate.
-  }, [topic, event, gen]);
+  }, [subscription]);
+
+  return connected && attached === subscription;
 }

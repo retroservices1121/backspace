@@ -175,8 +175,18 @@ export function upsertMessages<T extends MessageLike>(pages: readonly T[][], inc
   return changed ? next : (pages as T[][]);
 }
 
-export function removeMessage<T extends MessageLike>(pages: readonly T[][], uuid: string): T[][] {
-  return pages.map((page) => page.filter((message) => message.uuid !== uuid));
+export interface MessagePage<T> {
+  messages: T[];
+  hasMore: boolean;
+}
+
+/** Prisma needs a surviving cursor row. Local changes affect the cursor, never the server's page boundary. */
+export function nextMessageCursor<T extends MessageLike>(page: MessagePage<T>): string | undefined {
+  return page.hasMore ? nextLastId(page.messages, 1) : undefined;
+}
+
+export function removeMessage<T extends MessageLike>(pages: readonly MessagePage<T>[], uuid: string): MessagePage<T>[] {
+  return pages.map((page) => ({ ...page, messages: page.messages.filter((message) => message.uuid !== uuid) }));
 }
 
 /** True when `message` continues `older` (same author within 5 minutes), so the header can be hidden. */

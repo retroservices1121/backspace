@@ -64,7 +64,7 @@ function ChannelChat({ community, channel, access, me }: { community: Community;
     data={messages}
     keyExtractor={(message) => message.uuid}
     renderItem={({ item, index }) => <MessageRow message={item} continued={isContinuation(item, messages[index + 1])} mine={isMine(item)} onLongPress={onLongPress} />}
-    onEndReached={() => { if (query.hasNextPage && !query.isFetchingNextPage) query.fetchNextPage().catch(() => undefined); }}
+    onEndReached={() => { if (query.hasNextPage && !query.isFetching) query.fetchNextPage().catch(() => undefined); }}
     onEndReachedThreshold={0.4}
     ListFooterComponent={query.isFetchingNextPage ? <ActivityIndicator color={colors.brand2} style={styles.older} /> : null}
     contentContainerStyle={styles.listContent}
