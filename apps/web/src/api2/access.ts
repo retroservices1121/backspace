@@ -69,7 +69,8 @@ export async function getChannelAccess(
     select: { role: true },
   });
   const isOwner = channel.community.ownerId === userId;
-  const isMember = isOwner || !!membership;
+  // Only Community.ownerId proves ownership, even for legacy OWNER rows.
+  const isMember = isOwner || (!!membership && membership.role !== Permissions.OWNER);
   const role: Permissions = isOwner ? Permissions.OWNER : membership?.role ?? Permissions.EVERYONE;
   const blocked = role === Permissions.BLOCKED;
 
@@ -101,7 +102,9 @@ export async function getReadableChannelsForUser(
     prisma.community.findMany({ where: { ownerId: userId }, select: { id: true } }),
   ]);
   const roleByCommunity = new Map<bigint, Permissions>();
-  for (const m of memberships) roleByCommunity.set(m.communityId, m.role);
+  for (const m of memberships) {
+    if (m.role !== Permissions.OWNER) roleByCommunity.set(m.communityId, m.role);
+  }
   for (const c of owned) roleByCommunity.set(c.id, Permissions.OWNER);
   if (roleByCommunity.size === 0) return [];
 

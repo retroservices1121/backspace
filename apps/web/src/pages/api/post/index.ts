@@ -235,9 +235,18 @@ handler
     const postId = parseBigIntId(typedBody.id);
     if (postId === null) return res.status(400).end('invalid id');
     const meId = await getCallerId(authId);
-    const existing = await prisma.post.findUnique({ where: { id: postId }, select: { authorId: true } });
+    const existing = await prisma.post.findUnique({
+      where: { id: postId },
+      select: { authorId: true, message: { select: { channelId: true } } },
+    });
     if (!existing) return res.status(404).end('post not found');
     if (meId === null || existing.authorId !== meId) return res.status(403).end('forbidden');
+
+    // Check the stored channel, since permissions can change after publication.
+    if (existing.message) {
+      const access = await getChannelAccess({ id: existing.message.channelId }, meId);
+      if (!access?.canWrite) return res.status(403).end('forbidden');
+    }
 
     const update : Prisma.PostUpdateInput & { gateMarketId?: string | null } = {
       text: typedBody.text,

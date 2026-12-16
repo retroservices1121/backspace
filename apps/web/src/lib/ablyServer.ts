@@ -44,8 +44,8 @@ export type AblyCapability = { [resource: string]: Ably.Types.capabilityOp[] };
 // Server-issued TokenRequest. Bakes the authenticated user's
 // public User.uuid in as `clientId` so the client can't spoof identity. The
 // capability is computed per caller by /api/realtime/token (only the
-// topics they may read; see buildUserCapability there). TTL defaults to
-// Ably's own 60 minutes; the browser auto-refreshes via authCallback.
+// topics they may read; see buildUserCapability there). Limit stale access to
+// five minutes; the browser auto-refreshes via authCallback.
 export async function createTokenRequest(clientId: string, capability: AblyCapability) {
-  return rest().auth.createTokenRequest({ clientId, capability });
+  return rest().auth.createTokenRequest({ clientId, capability, ttl: 5 * 60 * 1000 });
 }
