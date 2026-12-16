@@ -4,6 +4,8 @@ import type { Href } from 'expo-router';
 export const SETTINGS_ROUTES = {
   index: '/settings' as Href,
   editProfile: '/settings/profile' as Href,
+  account: '/settings/account' as Href,
+  notifications: '/settings/notifications' as Href,
   appearance: '/settings/appearance' as Href,
   security: '/settings/security' as Href,
   wallet: '/settings/wallet' as Href,

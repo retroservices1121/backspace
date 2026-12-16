@@ -5,7 +5,7 @@ import { Text } from 'react-native';
 import { useSession } from '@/auth/session';
 import { appearanceMode } from '@/constants/theme';
 import { useMe } from '@/hooks/use-me';
-import { DocumentIcon, LogoutIcon, MoonIcon, PencilIcon, ShieldIcon, SunIcon, WalletIcon } from './icons';
+import { BellIcon, DocumentIcon, IdCardIcon, LogoutIcon, MoonIcon, PencilIcon, ShieldIcon, SunIcon, WalletIcon } from './icons';
 import { openWebPage } from './links';
 import { SETTINGS_ROUTES } from './routes';
 import { PRIVACY_URL, TERMS_URL, versionLabel } from './settings-core';
@@ -15,9 +15,9 @@ import { useSignOut } from './use-sign-out';
 const APP_VERSION = versionLabel(Application.nativeApplicationVersion ?? Constants.expoConfig?.version, Application.nativeBuildVersion);
 
 /**
- * Settings list (web `pages/settings/index.tsx` mobile list): Account (with Edit profile), Appearance,
- * Security, Wallet. Notifications are omitted because web has no notification settings yet (placeholder
- * page only). Billing and Creator (Stripe) are not offered in the app.
+ * Settings list (web `pages/settings/index.tsx` mobile list): Account (Edit profile, Account details),
+ * Appearance, Notifications (web's "coming soon" page), Security, Wallet. Billing and Creator (Stripe) are
+ * not offered in the app.
  */
 export function SettingsScreen() {
   const session = useSession();
@@ -31,11 +31,13 @@ export function SettingsScreen() {
       <SettingsRow label="Username" value={user ? `@${user.username}` : '—'} />
       <SettingsRow label="Email" value={session.user?.email ?? 'Not linked'} />
       <SettingsRow label="Edit profile" detail="Photo, banner, name and bio" chevron icon={(c) => <PencilIcon color={c} />} onPress={() => router.push(SETTINGS_ROUTES.editProfile)} />
+      <SettingsRow label="Account details" detail="Username, first and last name, date of birth" chevron icon={(c) => <IdCardIcon color={c} />} onPress={() => router.push(SETTINGS_ROUTES.account)} />
     </SettingsSection>
     {me.isError && user ? <Text accessibilityRole="alert" style={settingsStyles.inlineError}>Could not refresh your account. Pull down to try again.</Text> : null}
 
     <SettingsSection title="Preferences">
       <SettingsRow first label="Appearance" value={appearanceMode === 'light' ? 'Light' : 'Dark'} chevron icon={(c) => (appearanceMode === 'light' ? <SunIcon color={c} /> : <MoonIcon color={c} />)} onPress={() => router.push(SETTINGS_ROUTES.appearance)} />
+      <SettingsRow label="Notifications" detail="Coming soon" chevron icon={(c) => <BellIcon color={c} />} onPress={() => router.push(SETTINGS_ROUTES.notifications)} />
     </SettingsSection>
 
     <SettingsSection title="Security and wallet">

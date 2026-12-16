@@ -205,3 +205,66 @@ function firstTag(tags: unknown): string { if (!Array.isArray(tags)) return ''; 
 export function money(value: number): string { return value >= 1_000_000 ? `$${(value / 1_000_000).toFixed(1)}M` : value >= 1_000 ? `$${(value / 1_000).toFixed(0)}K` : `$${Math.round(value)}`; }
 export function cents(value: number | null): string { return value === null ? '—' : `${Math.round(value * 100)}¢`; }
 export function leadingOutcome(market: Market): Outcome { return [...market.outcomes].sort((a, b) => (b.price ?? -1) - (a.price ?? -1))[0]; }
+
+/** Catalog sorts, same keys and copy as web `pages/markets.tsx` SORTS (`/api/markets?sort=`). */
+export type MarketSort = 'trending' | 'volume' | 'volume_asc' | 'closing';
+export const MARKET_SORTS: { key: MarketSort; label: string; sub: string }[] = [
+  { key: 'trending', label: 'Trending', sub: 'Highest 24h volume' },
+  { key: 'volume', label: 'High volume', sub: 'Most traded all-time' },
+  { key: 'volume_asc', label: 'Low volume', sub: 'Find under-the-radar markets' },
+  { key: 'closing', label: 'Soonest closing', sub: 'Resolving first' },
+];
+
+function closeTime(value: Date | null): number { return value ? value.getTime() : Number.POSITIVE_INFINITY; }
+
+function compareBy(sort: MarketSort, a: { closesAt: Date | null; volume: number; volume24h: number }, b: { closesAt: Date | null; volume: number; volume24h: number }): number {
+  if (sort === 'closing') return closeTime(a.closesAt) - closeTime(b.closesAt);
+  const delta = sort === 'trending' ? a.volume24h - b.volume24h : a.volume - b.volume;
+  return sort === 'volume_asc' ? delta : -delta;
+}
+
+/** Markets in web's `/api/markets` order for `sort` (markets without a close date sort last for `closing`). Stable. */
+export function sortMarkets(markets: readonly Market[], sort: MarketSort): Market[] {
+  return markets.map((market, index) => ({ market, index }))
+    .sort((a, b) => compareBy(sort, a.market, b.market) || a.index - b.index)
+    .map(({ market }) => market);
+}
+
+/** Event groups ordered by `sort`: earliest close, summed 24h volume or summed all-time volume. Stable. */
+export function sortGroups(groups: readonly EventGroup[], sort: MarketSort): EventGroup[] {
+  const keyed = groups.map((group, index) => ({
+    group,
+    index,
+    key: {
+      closesAt: group.markets.reduce<Date | null>((min, market) => (market.closesAt && (!min || market.closesAt < min) ? market.closesAt : min), null),
+      volume: group.markets.reduce((sum, market) => sum + market.volume, 0),
+      volume24h: group.volume24h,
+    },
+  }));
+  return keyed.sort((a, b) => compareBy(sort, a.key, b.key) || a.index - b.index).map(({ group }) => group);
+}
+
+/** The market to open for an event card: its highest 24h-volume market (first on ties). */
+export function leadMarket(group: EventGroup): Market {
+  return group.markets.reduce((best, market) => (market.volume24h > best.volume24h ? market : best), group.markets[0]);
+}
+
+/**
+ * Typeahead over the loaded catalog, like web's MarketPicker (`/api/markets?q=&limit=8`): case-insensitive
+ * question / event title match, at least two characters, at most `limit` rows.
+ */
+export function searchCatalog(markets: readonly Market[], query: string, limit = 8): Market[] {
+  const needle = query.trim().toLowerCase();
+  if (needle.length < 2) return [];
+  return markets.filter((market) => `${market.question} ${market.eventTitle ?? ''}`.toLowerCase().includes(needle)).slice(0, limit);
+}
+
+/** "3d" / "5h" / "closed" until `closesAt`, like web MarketPicker `closingIn`; null when there is no close date. */
+export function closingIn(closesAt: Date | null, now: Date = new Date()): string | null {
+  if (!closesAt) return null;
+  const ms = closesAt.getTime() - now.getTime();
+  if (ms <= 0) return 'closed';
+  const days = Math.floor(ms / 86_400_000);
+  if (days >= 1) return `${days}d`;
+  return `${Math.floor(ms / 3_600_000)}h`;
+}

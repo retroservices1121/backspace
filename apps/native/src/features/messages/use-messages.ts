@@ -443,7 +443,11 @@ export function useStartConversation() {
     mutationFn: async (users: readonly DmUser[]): Promise<string> => {
       const session = cacheSession();
       if (users.length === 1) {
-        const cached = findDirectConversation(queryClient.getQueryData<Conversation[]>(conversationKeys.list), meId, users[0].id);
+        // Opened from a profile the list may not be loaded yet: fetch it so an existing 1:1 is reused.
+        const list = queryClient.getQueryData<Conversation[]>(conversationKeys.list)
+          ?? await queryClient.fetchQuery({ queryKey: conversationKeys.list, queryFn: () => getConversations(apiClient) }).catch(() => undefined);
+        assertSession(session);
+        const cached = findDirectConversation(list, meId, users[0].id);
         // The cache may be stale (someone else may have been added since): only reuse the thread if the
         // server still says it is exactly the caller and this person.
         if (cached) {
