@@ -11,7 +11,7 @@ import { CloseIcon, ImageIcon } from '@/components/icons';
 import { LoadingState } from '@/components/screen-state';
 import { canReadPost } from '@/features/posts/feed-core';
 import { colors } from '@/constants/theme';
-import { findCachedPost, updatePostInCaches } from '@/features/posts/post-cache';
+import { updatePostInCaches } from '@/features/posts/post-cache';
 import { canSubmitPost, type ChannelTarget, POST_COUNTER_THRESHOLD, POST_MAX_LENGTH, postableTargets } from '@/features/posts/post-targets-core';
 import { richTextToPlain } from '@/features/posts/rich-text-core';
 import { useViewer } from '@/hooks/use-viewer';
@@ -34,12 +34,13 @@ function close() {
 export default function ComposeScreen() {
   const { edit } = useLocalSearchParams<{ edit?: string }>();
   const editUuid = typeof edit === 'string' && edit ? edit : null;
-  const queryClient = useQueryClient();
   const existing = useQuery({
-    queryKey: queryKeys.post(editUuid ?? ''),
+    queryKey: queryKeys.editPost(editUuid ?? ''),
     queryFn: () => getPost(apiClient, { uuid: editUuid ?? '' }),
     enabled: Boolean(editUuid),
-    placeholderData: () => (editUuid ? findCachedPost(queryClient, editUuid) : undefined),
+    // Fetch a fresh draft on entry and keep it isolated from engagement cache updates.
+    gcTime: 0,
+    staleTime: Infinity,
   });
 
   if (editUuid && (!existing.data || !canReadPost(existing.data))) {

@@ -185,6 +185,7 @@ export const membershipSchema = z
         uuid: z.string().optional(),
         name: z.string(),
         archived: z.boolean().nullable().optional(),
+        archivedAt: z.string().nullish(),
         channels: lenientArray(
           z
             .object({

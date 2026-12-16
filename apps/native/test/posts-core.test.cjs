@@ -125,6 +125,12 @@ test('parseRichText reads plain text by line and Slate JSON documents', () => {
   assert.deepEqual(parseRichText(''), []);
 });
 
+test('plain JSON arrays survive rendering and editing', () => {
+  for (const text of ['[]', '[1, 2, 3]', '[{"children":[1]}]', '[{"text":"hello"},42]']) {
+    assert.equal(richTextToPlain(text), text);
+  }
+});
+
 test('isSafeLink only allows http(s)', () => {
   assert.equal(isSafeLink('https://backspace.to'), true);
   assert.equal(isSafeLink('javascript:alert(1)'), false);
@@ -141,6 +147,7 @@ test('postableTargets keeps channels the role may write to', () => {
   ];
   assert.deepEqual(postableTargets([membership('MEMBER', channels)]).map((t) => t.channelId), ['a', 'b', 'd']);
   assert.deepEqual(postableTargets([membership('OWNER', channels)]).map((t) => t.channelId), ['a', 'b', 'c', 'd']);
+  assert.deepEqual(postableTargets([membership('OWNER', channels, { archivedAt: '2026-01-01T00:00:00Z' })]), []);
   assert.deepEqual(postableTargets([membership('BLOCKED', channels)]), []);
   assert.deepEqual(postableTargets([membership('OWNER', channels, { archived: true })]), []);
   assert.deepEqual(postableTargets([membership('MEMBER', [channels[0]])])[0], { communityId: 'c1', communityName: 'Alpha', channelId: 'a', channelName: 'general' });

@@ -15,6 +15,7 @@ export interface MembershipLike {
     id: string;
     name: string;
     archived?: boolean | null;
+    archivedAt?: string | null;
     channels: { id: string; name: string; readPermission?: string; writePermission?: string }[];
   };
 }
@@ -35,7 +36,7 @@ export function postableTargets(memberships: readonly MembershipLike[]): Channel
   const out: ChannelTarget[] = [];
   for (const membership of memberships) {
     const { community } = membership;
-    if (community.archived) continue;
+    if (community.archivedAt != null || community.archived) continue;
     const role = rank(membership.role, 'MEMBER');
     if (role <= rank('BLOCKED', 'BLOCKED')) continue;
     for (const channel of community.channels) {

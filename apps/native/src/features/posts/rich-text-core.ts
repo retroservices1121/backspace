@@ -119,8 +119,13 @@ function trimBlocks(blocks: RichBlock[]): RichBlock[] {
   return blocks.slice(start, end);
 }
 
+function isSlateNode(node: unknown): boolean {
+  return isRecord(node) && (typeof node.text === 'string'
+    || (Array.isArray(node.children) && node.children.length > 0 && node.children.every(isSlateNode)));
+}
+
 /**
- * Parses stored post/comment text into blocks of segments. A JSON array is read as a Slate document;
+ * Parses stored post/comment text into blocks of segments. An array of Slate nodes is read as a Slate document;
  * anything else is plain text, one block per line.
  */
 export function parseRichText(value: string | null | undefined): RichBlock[] {
@@ -129,7 +134,7 @@ export function parseRichText(value: string | null | undefined): RichBlock[] {
   if (trimmed.startsWith('[')) {
     try {
       const parsed: unknown = JSON.parse(trimmed);
-      if (Array.isArray(parsed)) {
+      if (Array.isArray(parsed) && parsed.length > 0 && parsed.every(isSlateNode)) {
         const blocks: RichBlock[] = [];
         blocksFromNodes(parsed, blocks);
         return trimBlocks(blocks);

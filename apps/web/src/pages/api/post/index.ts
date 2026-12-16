@@ -53,6 +53,7 @@ handler
         where: {
           id: BigInt(typedBody.channel.value.id),
           communityId: BigInt(typedBody.community.value.id),
+          community: { archivedAt: null },
         },
         select: {
           readPermission: true, writePermission: true,

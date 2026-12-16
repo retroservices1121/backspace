@@ -30,10 +30,14 @@ export function usePostActions(post: Post) {
     pending.current.add(kind);
     const was = isMine(post, kind);
     const next = !was;
+    await queryClient.cancelQueries({ queryKey: queryKeys.posts, type: 'active', predicate: (query) => query.state.data != null });
     updatePostInCaches(queryClient, post.id, (current) => withToggle(current, kind, next));
     try {
       if (kind === 'likes') {
         await setPostLike(apiClient, { postId: post.id, like: next });
+        // Likes return no count. Reapply against any refetched rows before reconciling.
+        updatePostInCaches(queryClient, post.id, (current) => withToggle(current, kind, next));
+        void queryClient.invalidateQueries({ queryKey: queryKeys.posts });
       } else {
         const call = kind === 'reposts' ? (next ? repostPost : unrepostPost) : (next ? bookmarkPost : unbookmarkPost);
         const result = await call(apiClient, post.id);
