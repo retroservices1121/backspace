@@ -46,14 +46,14 @@ function ChannelChat({ community, channel, access, me }: { community: Community;
   const onLongPress = useCallback((message: ChannelMessage) => {
     if (!isMine(message)) return;
     Alert.alert('Your message', undefined, [
-      { text: 'Edit', onPress: () => setEditing(message) },
+      ...(access.canWrite ? [{ text: 'Edit', onPress: () => setEditing(message) }] : []),
       { text: 'Delete', style: 'destructive', onPress: () => Alert.alert('Delete message?', 'This cannot be undone.', [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Delete', style: 'destructive', onPress: () => chat.remove.mutate(message.uuid, { onError: (error) => Alert.alert('Could not delete', error instanceof Error ? error.message : 'Try again.') }) },
       ]) },
       { text: 'Cancel', style: 'cancel' },
     ]);
-  }, [isMine, chat.remove]);
+  }, [access.canWrite, isMine, chat.remove]);
 
   let list;
   if (query.isLoading) list = <LoadingState label="Loading messages" />;
@@ -63,7 +63,7 @@ function ChannelChat({ community, channel, access, me }: { community: Community;
     inverted
     data={messages}
     keyExtractor={(message) => message.uuid}
-    renderItem={({ item, index }) => <MessageRow message={item} continued={isContinuation(item, messages[index + 1])} mine={isMine(item)} onLongPress={onLongPress} />}
+    renderItem={({ item, index }) => <MessageRow message={item} continued={isContinuation(item, messages[index + 1])} mine={isMine(item)} canWrite={access.canWrite} onLongPress={onLongPress} />}
     onEndReached={() => { if (query.hasNextPage && !query.isFetching) query.fetchNextPage().catch(() => undefined); }}
     onEndReachedThreshold={0.4}
     ListFooterComponent={query.isFetchingNextPage ? <ActivityIndicator color={colors.brand2} style={styles.older} /> : null}
@@ -80,13 +80,13 @@ function ChannelChat({ community, channel, access, me }: { community: Community;
   </>;
 }
 
-const MessageRow = memo(function MessageRow({ message, continued, mine, onLongPress }: { message: ChannelMessage; continued: boolean; mine: boolean; onLongPress: (message: ChannelMessage) => void }) {
+const MessageRow = memo(function MessageRow({ message, continued, mine, canWrite, onLongPress }: { message: ChannelMessage; continued: boolean; mine: boolean; canWrite: boolean; onLongPress: (message: ChannelMessage) => void }) {
   const author = message.author;
   const name = author?.name || author?.username || 'Backspace member';
   const time = formatMessageTime(message.createdAt);
   const text = plainText(message.text);
   return <Pressable onLongPress={mine ? () => onLongPress(message) : undefined} delayLongPress={350} style={({ pressed }) => [styles.message, continued && styles.continued, pressed && mine && styles.pressed]}
-    accessibilityLabel={`${name}, ${time}: ${text}`} accessibilityHint={mine ? 'Long press to edit or delete' : undefined}>
+    accessibilityLabel={`${name}, ${time}: ${text}`} accessibilityHint={mine ? (canWrite ? 'Long press to edit or delete' : 'Long press to delete') : undefined}>
     <View style={styles.avatarColumn}>{continued ? null : <UserAvatar user={author} size={36} />}</View>
     <View style={styles.messageBody}>
       {continued ? null : <View style={styles.messageHeader}>

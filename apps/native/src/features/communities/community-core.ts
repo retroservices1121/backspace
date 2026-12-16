@@ -292,3 +292,13 @@ export function mediaUrl(media: { host: string; path: string } | null | undefine
   if (media.host === 'R2' && r2Origin) return `${r2Origin.replace(/\/+$/, '')}/${media.path.replace(/^\/+/, '')}`;
   return null;
 }
+
+/** Undo only the failed membership change, preserving other mutations and refreshed rows. */
+export function rollbackMembership<T extends { uuid: string; optimistic?: boolean }>(
+  current: T[] | undefined, uuid: string, previous: T | undefined, index: number,
+): T[] | undefined {
+  if (!current) return current;
+  if (!previous) return current.filter((item) => item.uuid !== uuid || !item.optimistic);
+  if (current.some((item) => item.uuid === uuid)) return current;
+  return [...current.slice(0, index), previous, ...current.slice(index)];
+}

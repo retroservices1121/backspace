@@ -191,3 +191,14 @@ test('mediaUrl resolves R2 and https URL hosts only', () => {
   assert.equal(core.mediaUrl({ host: 'FIREBASE', path: 'a.png' }, 'https://m'), null);
   assert.equal(core.mediaUrl(null, 'https://m'), null);
 });
+
+test('membership rollback preserves concurrent joins, leaves and refreshed rows', () => {
+  const a = { uuid: 'a', optimistic: true };
+  const b = { uuid: 'b' };
+  const c = { uuid: 'c' };
+  assert.deepEqual(core.rollbackMembership([a, b], 'a', undefined, -1), [b]);
+  assert.deepEqual(core.rollbackMembership([a], 'c', c, 0), [c, a]);
+  assert.deepEqual(core.rollbackMembership([b], 'b', undefined, -1), [b]);
+  assert.deepEqual(core.rollbackMembership([b], 'b', b, 0), [b]);
+  assert.equal(core.rollbackMembership(undefined, 'c', c, 0), undefined);
+});

@@ -4,7 +4,7 @@ import { Alert } from 'react-native';
 import { useMe } from '@/hooks/use-me';
 import { apiClient } from '@/lib/api/client';
 import { communityKeys, queryKeys } from '@/lib/api/query-keys';
-import { type Identity, isMemberOf, mediaUrl, roleFor } from './community-core';
+import { type Identity, isMemberOf, mediaUrl, roleFor, rollbackMembership } from './community-core';
 
 /** How many trending communities the Discover section asks for (server max is 20). */
 export const TRENDING_LIMIT = 10;
@@ -45,57 +45,69 @@ function optimisticCommunity(row: TrendingCommunity, me: Identity | null): Commu
   };
 }
 
-function useRefreshCommunities() {
+const membershipKey = [...communityKeys.all, 'membership'] as const;
+
+function useMembershipUpdates() {
   const queryClient = useQueryClient();
-  return () => Promise.all([
+  const onMutate = async (uuid: string, joining?: Community) => {
+    const query = queryClient.getQueryCache().find({ queryKey: communityKeys.mine });
+    await queryClient.cancelQueries({ queryKey: communityKeys.mine });
+    if (!query || query !== queryClient.getQueryCache().find({ queryKey: communityKeys.mine })) return;
+    const current = queryClient.getQueryData<Community[]>(communityKeys.mine);
+    if (!current) return;
+    const index = current.findIndex((item) => item.uuid === uuid);
+    if (joining ? index >= 0 : index < 0) return;
+    queryClient.setQueryData(communityKeys.mine, joining ? [...current, joining] : current.filter((item) => item.uuid !== uuid));
+    return { query, uuid, previous: current[index], index };
+  };
+
+  const rollback = (change: Awaited<ReturnType<typeof onMutate>>) => {
+    // A cleared cache belongs to a different session, even if the key is the same.
+    if (!change || change.query !== queryClient.getQueryCache().find({ queryKey: communityKeys.mine })) return;
+    queryClient.setQueryData<Community[]>(communityKeys.mine, (current) =>
+      rollbackMembership(current, change.uuid, change.previous, change.index));
+  };
+
+  const refresh = () => Promise.all([
     queryClient.invalidateQueries({ queryKey: communityKeys.mine }),
     queryClient.invalidateQueries({ queryKey: communityKeys.trending }),
     // Memberships also live in GET /user/self (composer targets on web).
     queryClient.invalidateQueries({ queryKey: queryKeys.me }),
   ]);
+  // The settling mutation is still counted. Wait for other joins and leaves to finish.
+  const onSettled = () => queryClient.isMutating({ mutationKey: membershipKey }) === 1 ? refresh() : undefined;
+  return { onMutate, rollback, onSettled };
 }
 
 /** POST /member/{id}. Optimistically moves the community into "My communities", then refetches. */
 export function useJoinCommunity() {
-  const queryClient = useQueryClient();
   const me = useMyIdentity();
-  const refresh = useRefreshCommunities();
+  const { onMutate, rollback, onSettled } = useMembershipUpdates();
   return useMutation({
+    mutationKey: membershipKey,
     mutationFn: (row: TrendingCommunity) => joinCommunity(apiClient, row.id),
-    onMutate: async (row) => {
-      await queryClient.cancelQueries({ queryKey: communityKeys.mine });
-      const previous = queryClient.getQueryData<Community[]>(communityKeys.mine);
-      if (previous && !previous.some((community) => community.uuid === row.uuid)) {
-        queryClient.setQueryData<Community[]>(communityKeys.mine, [...previous, optimisticCommunity(row, me)]);
-      }
-      return { previous };
-    },
+    onMutate: (row: TrendingCommunity) => onMutate(row.uuid, optimisticCommunity(row, me)),
     // Alerts live here (not in `mutate` callbacks): the optimistic move unmounts the row that started it.
     onError: (error, row, context) => {
-      if (context?.previous) queryClient.setQueryData(communityKeys.mine, context.previous);
+      rollback(context);
       Alert.alert(`Could not join ${row.name}`, error instanceof Error ? error.message : 'Try again.');
     },
-    onSettled: () => refresh(),
+    onSettled,
   });
 }
 
 /** DELETE /member/{id}. Optimistically removes the community from "My communities", then refetches. */
 export function useLeaveCommunity() {
-  const queryClient = useQueryClient();
-  const refresh = useRefreshCommunities();
+  const { onMutate, rollback, onSettled } = useMembershipUpdates();
   return useMutation({
+    mutationKey: membershipKey,
     mutationFn: (community: Pick<Community, 'id' | 'uuid'>) => leaveCommunity(apiClient, community.id),
-    onMutate: async (community) => {
-      await queryClient.cancelQueries({ queryKey: communityKeys.mine });
-      const previous = queryClient.getQueryData<Community[]>(communityKeys.mine);
-      if (previous) queryClient.setQueryData<Community[]>(communityKeys.mine, previous.filter((item) => item.uuid !== community.uuid));
-      return { previous };
-    },
+    onMutate: (community: Pick<Community, 'id' | 'uuid'>) => onMutate(community.uuid),
     onError: (error, _community, context) => {
-      if (context?.previous) queryClient.setQueryData(communityKeys.mine, context.previous);
+      rollback(context);
       Alert.alert('Could not leave the community', error instanceof Error ? error.message : 'Try again.');
     },
-    onSettled: () => refresh(),
+    onSettled,
   });
 }
 

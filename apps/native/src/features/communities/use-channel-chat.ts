@@ -11,6 +11,9 @@ type Pages = InfiniteData<MessagePage<ChannelMessage>, string | undefined>;
 /** How often the room is refreshed while its subscription is unavailable. */
 export const POLL_INTERVAL_MS = 5_000;
 
+// Only new messages trigger Ably events. Reconcile loaded pages for remote edits and deletes.
+const RECONCILE_INTERVAL_MS = 30_000;
+
 interface ChatTarget {
   /** Numeric channel id (GET /messages/{id}). */
   channelId: string;
@@ -44,7 +47,7 @@ export function useChannelChat({ channelId, channelUuid, communityUuid, enabled 
     getNextPageParam: (page) => nextMessageCursor(page),
     enabled,
     staleTime: 0,
-    refetchInterval: connected ? false : POLL_INTERVAL_MS,
+    refetchInterval: connected ? RECONCILE_INTERVAL_MS : POLL_INTERVAL_MS,
   });
 
   // Catch messages sent between the initial request and attachment, including after a reconnect.
