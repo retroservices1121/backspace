@@ -4,9 +4,10 @@
 // Author(s): See Git History
 
 
+import { sendJson } from '@src/lib/sendJson';
 import { canViewPost, getCallerId, parseBigIntId } from '@src/api2/access';
 import prisma from '@src/api2/prisma';
-import { Prisma } from '@prisma/client';
+import { readablePost } from '@src/lib/postAccess';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
 
 export type LikeBody = {
@@ -23,71 +24,40 @@ const handler = createHandler();
 handler
   .use(requireAuthMiddleware)
   .get(async (req, res) => {
-    const {
-      query: { postId, userId },
-    } = req;
-
-    const id = parseBigIntId(postId);
+    const id = parseBigIntId(req.query.postId);
     if (id === null) return res.status(400).end();
-    if (!(await canViewPost(id, await getCallerId(req.authId)))) return res.status(404).end();
+    const meId = await getCallerId(req.authId);
+    if (!(await canViewPost(id, meId))) return res.status(404).end();
+    if (meId === null) return sendJson(res, null);
+    // Always the caller's own like; a client-sent userId is ignored.
     const like = await prisma.postLike.findUnique({
-      where: {
-        userLike: {
-          userId: BigInt(userId as string),
-          postId: id,
-        },
-      },
+      where: { userLike: { userId: meId, postId: id } },
     });
-    res.json(like);
+    sendJson(res, like);
   })
   .put(async (req, res) => {
-    const { 
-      authId,
-      body,
-    } = req;
-    const typedBody : LikeBody = body;
-    const postId = parseBigIntId(typedBody.postId);
+    const { authId } = req;
+    const body: LikeBody = req.body ?? {};
+    const postId = parseBigIntId(body.postId?.toString());
     if (postId === null) return res.status(400).end();
     const meId = await getCallerId(authId);
     if (meId === null) return res.status(404).end('user not found');
-    if (typedBody.like) {
-      if (!(await canViewPost(postId, meId))) return res.status(404).end('post not found');
-      // postOwner comes from the post itself, not the client-sent authorId.
-      const post = await prisma.post.findUnique({
-        where: { id: postId },
-        select: { authorId: true },
-      });
-      if (!post) return res.status(404).end('post not found');
-      const newLike : Prisma.PostLikeCreateInput = {
-        post: {
-          connect: {
-            id: postId,
-          },
-        },
-        postOwner: {
-          connect: {
-            id: post.authorId,
-          },
-        },
-        user: {
-          connect: {
-            authId: authId,
-          },
-        },
-      };
-      const like = await prisma.postLike.create({
-        data: newLike,
-      });
-      return res.json(like);
-    } else { //Yes, I did put a delete in a put... but I can't put a body on a delete
+    if (!body.like) {
       // Unlike always acts on the caller's own like; body.userId is ignored.
-      await prisma.postLike.deleteMany({
-        where: { userId: meId, postId },
-      });
+      await prisma.postLike.deleteMany({ where: { userId: meId, postId } });
       return res.end('deleted');
     }
-
-
+    if (!(await canViewPost(postId, meId))) return res.status(404).end('post not found');
+    // postOwner comes from the post itself, not the client-sent authorId.
+    const post = await prisma.post.findFirst({
+      where: { id: postId, AND: readablePost(authId) },
+      select: { authorId: true },
+    });
+    if (!post) return res.status(404).end('post not found');
+    const like = await prisma.postLike.create({
+      data: { postId, userId: meId, postOwnerId: post.authorId },
+    });
+    return sendJson(res, like);
   });
 
 export default handler;

@@ -11,7 +11,7 @@ import {
   getConversations,
   isApiError,
   leaveConversation,
-  searchUsers,
+  searchDmUsers,
   sendDirectMessage,
 } from '@backspace/api-client';
 import { type InfiniteData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -259,7 +259,7 @@ export function useUserSearch(text: string, delayMs = 300) {
   }, [query, delayMs]);
   const result = useQuery({
     queryKey: conversationKeys.userSearch(debounced),
-    queryFn: () => searchUsers(apiClient, debounced),
+    queryFn: () => searchDmUsers(apiClient, debounced),
     enabled: debounced.length > 0,
     staleTime: 60_000,
   });

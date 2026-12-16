@@ -89,6 +89,9 @@ handler
         return;
       }
 
+      if (body.type === MediaUse.POST && body.id !== user.uuid) {
+        return res.status(HttpStatus.FORBIDDEN).end();
+      }
       if (body.type === MediaUse.AVATAR || body.type === MediaUse.BANNER) {
         // Older settings clients use the numeric ID in their storage paths.
         const expectedId = /^\d+$/.test(body.id) ? user.id.toString() : user.uuid;

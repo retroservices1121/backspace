@@ -11,6 +11,21 @@ const handler = createHandler();
 
 handler
   .use(requireAuthMiddleware) // must be signed in
+  // Public preview for deep links. Rooms and member records stay in /communities.
+  .get(async (req, res) => {
+    const uuid = req.query.id;
+    if (typeof uuid !== 'string') return res.status(HttpStatus.BAD_REQUEST).end();
+    const community = await prisma.community.findFirst({
+      where: { uuid, allowJoin: true, archivedAt: null },
+      select: {
+        id: true, uuid: true, name: true, description: true, avatar: true, banner: true,
+        _count: { select: { members: true } },
+      },
+    });
+    if (!community) return res.status(HttpStatus.NOT_FOUND).end();
+    const { _count, ...preview } = community;
+    return res.json({ ...preview, id: preview.id.toString(), memberCount: _count.members });
+  })
   .put(async (req, res) => {
     const { 
       query: { id },

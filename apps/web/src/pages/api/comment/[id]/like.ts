@@ -3,6 +3,8 @@
 //   DELETE /api/comment/[id]/like
 // Symmetric to post repost/bookmark toggles. Response: {count, mine}.
 
+import { sendJson } from '@src/lib/sendJson';
+import { readablePost } from '@src/lib/postAccess';
 import prisma from '@src/api2/prisma';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
 
@@ -14,8 +16,8 @@ const resolveContext = async (authId: string, commentId: bigint) => {
     select: { id: true },
   });
   if (!user) return null;
-  const comment = await prisma.comment.findUnique({
-    where: { id: commentId },
+  const comment = await prisma.comment.findFirst({
+    where: { id: commentId, post: readablePost(authId) },
     select: { authorId: true },
   });
   if (!comment) return null;
@@ -30,7 +32,7 @@ const respond = async (commentId: bigint, userId: bigint, res) => {
       select: { id: true },
     }),
   ]);
-  res.json({ count, mine: !!mine });
+  sendJson(res, { count, mine: !!mine });
 };
 
 handler

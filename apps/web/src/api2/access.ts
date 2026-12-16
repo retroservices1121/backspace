@@ -2,9 +2,10 @@
 // message and realtime-token routes. Identity always comes from the
 // verified req.authId; never from ids the client puts in the body.
 
-import { Permissions, Prisma } from '@prisma/client';
+import { ChannelType, Permissions, Prisma } from '@prisma/client';
 
 import { hasPermission } from 'lib/role';
+import { readablePost } from 'lib/postAccess';
 
 import prisma from './prisma';
 
@@ -36,13 +37,14 @@ const channelAccessSelect = Prisma.validator<Prisma.ChannelSelect>()({
   id: true,
   uuid: true,
   communityId: true,
+  type: true,
   readPermission: true,
   writePermission: true,
   community: { select: { ownerId: true } },
 });
 
 export type ChannelAccess = {
-  channel: { id: bigint; uuid: string; communityId: bigint };
+  channel: { id: bigint; uuid: string; communityId: bigint; type: ChannelType };
   /** Caller's effective role. Non-members are EVERYONE (same as the web UI's selectRole). */
   role: Permissions;
   isMember: boolean;
@@ -78,7 +80,7 @@ export async function getChannelAccess(
 
   const canRead = !blocked && isMember && hasPermission(role, channel.readPermission);
   return {
-    channel: { id: channel.id, uuid: channel.uuid, communityId: channel.communityId },
+    channel: { id: channel.id, uuid: channel.uuid, communityId: channel.communityId, type: channel.type },
     role,
     isMember,
     canRead,
@@ -161,6 +163,24 @@ export async function visiblePostWhere(userId: bigint | null): Promise<Prisma.Po
     if (channelIds.length > 0) visible.push({ message: { channelId: { in: channelIds } } });
   }
   return { OR: visible };
+}
+
+/**
+ * Engagement routes (repost, bookmark, view): the post if the caller can see
+ * it under both the feed rule (visiblePostWhere) and the post-detail rule
+ * (readablePost: archived communities, blocked members), else null.
+ */
+export async function findEngageablePost<S extends Prisma.PostSelect>(
+  postId: bigint,
+  userId: bigint | null,
+  authId: string,
+  select: S,
+): Promise<Prisma.PostGetPayload<{ select: S }> | null> {
+  const post = await prisma.post.findFirst({
+    where: { AND: [{ id: postId }, await visiblePostWhere(userId), readablePost(authId)] },
+    select,
+  });
+  return post as Prisma.PostGetPayload<{ select: S }> | null;
 }
 
 /** Whether the caller may see (and so comment on) the given post. */

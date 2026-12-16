@@ -23,9 +23,18 @@ export const publicUserSelect = Prisma.validator<Prisma.UserSelect>()({
 
 export type PublicUser = Prisma.UserGetPayload<{ select: typeof publicUserSelect }>;
 
-/** Same as Message.include with a public author. */
+/** Minimal author fields for member lists and community owners. */
+export const displayUser = {
+  select: { id: true, uuid: true, name: true, username: true, verified: true, avatar: true },
+} as const;
+
+/**
+ * Same as Message.include with a public author. `post` marks messages that back a community post
+ * (clients must not offer chat edit/delete on those; the messages route rejects it).
+ */
 export const publicMessageInclude = Prisma.validator<Prisma.MessageInclude>()({
   author: { select: publicUserSelect },
+  post: { select: { id: true, uuid: true } },
 });
 
 /** Same as Post.include with public author / message author. */

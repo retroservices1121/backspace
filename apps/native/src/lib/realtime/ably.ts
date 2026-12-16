@@ -18,11 +18,7 @@ const listeners = new Set<() => void>();
 const topicRefs = new Map<string, number>();
 
 /** Ably error code: operation not permitted with the token's capability. */
-const CAPABILITY_DENIED = 40160;
-
-function isCapabilityDenied(error: unknown): boolean {
-  return !!error && typeof error === 'object' && (error as { code?: unknown }).code === CAPABILITY_DENIED;
-}
+export const CAPABILITY_DENIED = 40160;
 
 function notify() { for (const listener of listeners) listener(); }
 
@@ -94,26 +90,26 @@ export function useAblyTopic(topic: string | null, event: string, handler: (data
       if (active) setAttached(channel.state === 'attached' ? subscription : null);
     };
     channel.on(syncAttachment);
-    const fail = () => { if (active) setAttached(null); };
-    // Token capabilities are scoped per user at mint time (POST /realtime/token), so a topic joined after
-    // that (a new DM or community) is denied with 40160 and the channel goes to `failed`. Like web
-    // `usePubSub`, re-authorize once (fresh token, fresh capabilities), re-attach, then subscribe again.
+    const failed = () => { if (active) setAttached(null); };
+    // Token capabilities are scoped at mint time (POST /realtime/token lists the caller's readable
+    // channels). A room joined after that is denied with 40160 and the channel goes to `failed`, so
+    // (like web usePubSub) re-authorize once for a fresh token, re-attach, then subscribe again.
     const recover = async () => {
       channel.unsubscribe(event, listener);
       await realtime.auth.authorize();
       if (!active || client !== realtime) return;
-      await channel.attach(); // attach() is allowed from `failed`
-      if (!active) return;
-      await channel.subscribe(event, listener);
+      await channel.attach(); // allowed from `failed`
+      if (active) await channel.subscribe(event, listener);
       syncAttachment();
     };
-    const subscribe = channel.state === 'failed'
+    const denied = (error: unknown) => (error as { code?: unknown } | null)?.code === CAPABILITY_DENIED || channel.state === 'failed';
+    const start = channel.state === 'failed'
       ? recover() // left over from an earlier denied attempt on this topic
       : channel.subscribe(event, listener).then(syncAttachment, (error: unknown) => {
-        if (!active || (!isCapabilityDenied(error) && channel.state !== 'failed')) throw error;
+        if (!active || client !== realtime || !denied(error)) return failed();
         return recover();
       });
-    subscribe.catch(fail);
+    start.catch(failed);
     return () => {
       active = false;
       channel.off(syncAttachment);
