@@ -1,29 +1,21 @@
 import { MediaUse, Permissions } from '@prisma/client';
-import { hasPermission } from '@src/lib/role';
 
-import prisma from './prisma';
+import { parseBigIntId } from './access';
+import { callerCommunityRole } from './roomAdmin';
 
 export function communityMediaRelation(type: MediaUse) {
   if (type === MediaUse.COMMUNITY_AVATAR) return 'avatarCommunity';
   if (type === MediaUse.COMMUNITY_BANNER) return 'bannerCommunity';
 }
 
+/**
+ * The community id when the caller may edit the community (its details and media): the authoritative
+ * owner (Community.ownerId) or an exact ADMIN membership. A legacy OWNER membership row grants nothing.
+ */
 export async function authorizedCommunityMediaId(authId: string, id: unknown) {
-  if (typeof id !== 'string' || !/^[1-9]\d{0,18}$/.test(id)) return null;
-
-  const communityId = BigInt(id);
-  if (communityId > BigInt('9223372036854775807')) return null;
-
-  const community = await prisma.community.findUnique({
-    where: { id: communityId },
-    select: {
-      owner: { select: { authId: true } },
-      members: { where: { user: { authId } }, select: { role: true } },
-    },
-  });
-  if (community && (community.owner.authId === authId ||
-    hasPermission(community.members[0]?.role, Permissions.ADMIN))) {
-    return communityId;
-  }
-  return null;
+  if (typeof id !== 'string') return null;
+  const communityId = parseBigIntId(id);
+  if (communityId === null || communityId < BigInt(1)) return null;
+  const role = await callerCommunityRole(authId, communityId);
+  return role === Permissions.OWNER || role === Permissions.ADMIN ? communityId : null;
 }

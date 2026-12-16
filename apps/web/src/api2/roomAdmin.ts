@@ -1,5 +1,5 @@
 import { ChannelType, Permissions } from '@prisma/client';
-
+import { parseBigIntId } from '@src/api2/access';
 import prisma from '@src/api2/prisma';
 import { hasPermission } from '@src/lib/role';
 
@@ -21,12 +21,11 @@ export type RoomInput = {
 
 export type ExistingRoom = { readPermission: Permissions; writePermission: Permissions; hidden: boolean | null };
 
+/** Route/body id as a BigInt within PostgreSQL's signed bigint range; null when malformed or oversized. */
 export function parseBigIntParam(value: unknown): bigint | null {
   const raw = Array.isArray(value) ? value[0] : value;
-  if (typeof raw === 'bigint') return raw;
-  if (typeof raw === 'number' && Number.isSafeInteger(raw)) return BigInt(raw);
-  if (typeof raw !== 'string' || !/^\d{1,19}$/.test(raw)) return null;
-  return BigInt(raw);
+  if (typeof raw === 'bigint') return parseBigIntId(raw.toString());
+  return parseBigIntId(raw);
 }
 
 /**

@@ -1,7 +1,7 @@
 // Run from apps/web with npx jest --runInBand --config tests/jest-api.config.cjs
 jest.mock('../src/api2/prisma', () => ({
   user: { findUnique: jest.fn() },
-  community: { findFirst: jest.fn() },
+  community: { findFirst: jest.fn(), update: jest.fn() },
   channel: { findUnique: jest.fn(), create: jest.fn(), update: jest.fn() },
 }));
 jest.mock('../src/lib/nextconnect', () => {
@@ -18,6 +18,8 @@ jest.mock('../src/lib/nextconnect', () => {
 const db = require('../src/api2/prisma');
 const createRoom = require('../src/pages/api/channel/index').default;
 const editRoom = require('../src/pages/api/channel/[id]').default;
+const editCommunity = require('../src/pages/api/community/[id]').default;
+const { parseBigIntParam } = require('../src/api2/roomAdmin');
 
 const room = { name: 'General', description: 'd', type: 'CHAT', readPermission: 'EVERYONE', writePermission: 'MEMBER' };
 
@@ -114,4 +116,24 @@ test('edit: type may be omitted (room keeps its type) but must be valid when sen
   expect(await request(editRoom.PUT, { channel: { ...noType, type: 'NOPE' } }, { id: '5' })).toBe(400);
   role(null, 1n);
   expect(await request(createRoom.POST, { communityId: '3', channel: noType })).toBe(400);
+});
+
+test('community update: owner (ownerId) and exact ADMIN only; legacy OWNER row, moderator, member rejected', async () => {
+  db.community.update.mockResolvedValue({ id: 3n, name: 'N' });
+  const body = { name: 'N', allowJoin: false };
+  role(null, 1n); expect(await request(editCommunity.PUT, body, { id: '3' })).toBe(200);
+  role('ADMIN'); expect(await request(editCommunity.PUT, body, { id: '3' })).toBe(200);
+  for (const r of ['OWNER', 'MODERATOR', 'MEMBER', 'BLOCKED', null]) {
+    role(r); expect(await request(editCommunity.PUT, body, { id: '3' })).toBe(403);
+  }
+  expect(db.community.update).toHaveBeenCalledTimes(2);
+  expect(await request(editCommunity.PUT, body, { id: '9223372036854775808' })).toBe(403);
+});
+
+test('parseBigIntParam rejects ids outside the signed bigint range', () => {
+  expect(parseBigIntParam('9223372036854775807')).toBe(9223372036854775807n);
+  expect(parseBigIntParam('9223372036854775808')).toBeNull();
+  expect(parseBigIntParam('9999999999999999999')).toBeNull();
+  expect(parseBigIntParam(['12'])).toBe(12n);
+  expect(parseBigIntParam('-1')).toBeNull();
 });

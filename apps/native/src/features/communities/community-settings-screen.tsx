@@ -23,12 +23,20 @@ export function CommunitySettingsScreen({ uuid, room }: { uuid: string; room?: s
   const allowed = community && (channel
     ? canEditRoom(state.role, channel)
     : room ? room === 'new' && role === 'OWNER' : Boolean(role));
+  // A failed background access refresh keeps the cached community, so keep the form (and its unsaved
+  // draft) mounted but lock writes until access is verified again. A confirmed loss of access unmounts it.
+  const unverified = state.isError;
   return <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={[styles.screen, { paddingTop: insets.top }]}>
     <StackHeader title={room ? channel ? 'Edit room' : 'Add room' : 'Community settings'} />
-    {state.isLoading ? <LoadingState label="Loading settings" /> : state.isError || !allowed ?
+    {state.isLoading ? <LoadingState label="Loading settings" /> : !community || !allowed ?
       <EmptyState title="Settings unavailable" message="Could not verify access to these settings." onRetry={() => void state.refetch()} /> :
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 30 }]}>
-        {room ? <RoomForm key={room} community={community} channel={channel} role={state.role} /> : <InfoForm community={community} role={state.role} />}
+        {unverified && <View accessibilityRole="alert" style={styles.notice}>
+          <Text style={styles.error}>Could not verify your access. Saving is paused until it is confirmed.</Text>
+          <Action label={state.isRefetching ? 'Checking…' : 'Retry'} disabled={state.isRefetching} onPress={() => void state.refetch()} />
+        </View>}
+        {room ? <RoomForm key={room} community={community} channel={channel} role={state.role} locked={unverified} /> :
+          <InfoForm community={community} role={state.role} locked={unverified} />}
       </ScrollView>}
   </KeyboardAvoidingView>;
 }
@@ -52,7 +60,7 @@ function Fields({ name, description, setName, setDescription, room = false }: {
   </>;
 }
 
-function InfoForm({ community, role }: { community: Community; role: string }) {
+function InfoForm({ community, role, locked }: { community: Community; role: string; locked: boolean }) {
   // Compare against the form's starting values so a background refresh cannot
   // turn another admin's edits into local changes.
   const [initial] = useState(community);
@@ -108,11 +116,11 @@ function InfoForm({ community, role }: { community: Community; role: string }) {
       <Switch accessibilityLabel="Allow people to join" value={allowJoin} onValueChange={setAllowJoin} trackColor={{ true: colors.brand }} />
     </View>}
     {write.isError && <Text accessibilityRole="alert" style={styles.error}>Some changes may have been saved. Check your connection and try again.</Text>}
-    <Action label={write.isPending ? 'Saving…' : 'Save changes'} disabled={!dirty || !name.trim() || write.isPending} onPress={save} />
+    <Action label={write.isPending ? 'Saving…' : 'Save changes'} disabled={locked || !dirty || !name.trim() || write.isPending} onPress={save} />
     <Action label="Members and roles" disabled={write.isPending} onPress={() => router.push({ pathname: '/community/[uuid]/members', params: { uuid: community.uuid } })} />
     <Text style={styles.label}>Rooms</Text>
     {role === 'OWNER' && <Action label="Add room" disabled={write.isPending} onPress={() => editRoom('new')} />}
-    {sortChannels(community.channels, community.channelOrder, role).map(item =>
+    {sortChannels(community.channels, community.channelOrder, role).filter(item => canEditRoom(role, item)).map(item =>
       <Action key={item.uuid} label={`Edit #${item.name}`} disabled={write.isPending} onPress={() => editRoom(item.uuid)} />)}
   </>;
 }
@@ -128,7 +136,7 @@ function Choices({ title, options, value, select }: { title: string; options: re
   </>;
 }
 
-function RoomForm({ community, channel, role }: { community: Community; channel?: Channel; role: string }) {
+function RoomForm({ community, channel, role, locked }: { community: Community; channel?: Channel; role: string; locked: boolean }) {
   const [name, setName] = useState(channel?.name ?? '');
   const [description, setDescription] = useState(channel?.description ?? '');
   const [type, setType] = useState(channel?.type ?? 'CHAT');
@@ -149,7 +157,7 @@ function RoomForm({ community, channel, role }: { community: Community; channel?
     <Choices title="Minimum role to view" options={permissions} value={readPermission} select={setRead} />
     <Choices title="Minimum role to post" options={permissions} value={writePermission} select={setWrite} />
     {write.isError && <Text accessibilityRole="alert" style={styles.error}>Could not save the room. Try again.</Text>}
-    <Action label={write.isPending ? 'Saving…' : channel ? 'Save changes' : 'Create room'} disabled={!name.trim() || write.isPending} onPress={save} />
+    <Action label={write.isPending ? 'Saving…' : channel ? 'Save changes' : 'Create room'} disabled={locked || !name.trim() || write.isPending} onPress={save} />
   </>;
 }
 
@@ -168,4 +176,5 @@ const styles = StyleSheet.create({
   choice: { padding: 12, borderRadius: 22, borderWidth: 1, borderColor: colors.lineStrong },
   selected: { backgroundColor: colors.brandSoft, borderColor: colors.brand },
   error: { color: colors.pink2 },
+  notice: { gap: 10, padding: 12, borderRadius: 14, borderWidth: 1, borderColor: colors.pink2 },
 });
