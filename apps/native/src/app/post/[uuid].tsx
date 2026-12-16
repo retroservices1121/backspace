@@ -6,7 +6,7 @@ import { ActivityIndicator, FlatList, KeyboardAvoidingView, Platform, RefreshCon
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BackHeader } from '@/components/back-header';
 import { EmptyState, LoadingState } from '@/components/screen-state';
-import { canReadPost } from '@/features/posts/feed-core';
+import { canReadPost, wantsReplyFocus } from '@/features/posts/feed-core';
 import { colors } from '@/constants/theme';
 import { CommentRow } from '@/features/posts/comment-row';
 import { findCachedPost } from '@/features/posts/post-cache';
@@ -20,8 +20,10 @@ import { queryKeys } from '@/lib/api/query-keys';
 
 /** Post thread (web `/post/[uuid]`): the post, its replies (with likes) and a docked reply box. */
 export default function PostThreadScreen() {
-  const { uuid: rawUuid } = useLocalSearchParams<{ uuid: string }>();
+  const { uuid: rawUuid, reply } = useLocalSearchParams<{ uuid: string; reply?: string }>();
   const uuid = typeof rawUuid === 'string' ? rawUuid : '';
+  // Opened from a Reply button (`?reply=1`): focus the reply box once it mounts.
+  const focusReply = wantsReplyFocus(reply);
   const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
   const viewer = useViewer();
@@ -87,7 +89,7 @@ export default function PostThreadScreen() {
       keyboardDismissMode="interactive"
       contentContainerStyle={{ paddingBottom: repliesOff ? insets.bottom + 24 : 24 }}
     />
-    {repliesOff ? null : <ReplyComposer ref={replyRef} postId={data.id} replyTo={data.author.username} bottomInset={insets.bottom} />}
+    {repliesOff ? null : <ReplyComposer ref={replyRef} autoFocus={focusReply} postId={data.id} replyTo={data.author.username} bottomInset={insets.bottom} />}
   </KeyboardAvoidingView>;
 }
 

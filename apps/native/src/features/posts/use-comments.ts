@@ -1,11 +1,21 @@
 import { type Comment, createComment, deleteComment, getComments, likeComment, unlikeComment } from '@backspace/api-client';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRef } from 'react';
+import { profileKeys } from '@/features/profiles/query-keys';
 import { cacheSession, isCacheSession } from '@/lib/api/cache-session';
 import { apiClient } from '@/lib/api/client';
 import { queryKeys } from '@/lib/api/query-keys';
 import { type Identified, mapPostInData, withCommentDelta, withCommentLike } from './feed-core';
 import { updatePostInCaches } from './post-cache';
+
+/**
+ * After a reply is created or deleted: profile Replies tabs (and the profile thread's reply list) hold
+ * Comment rows outside `['comments']`, so refetch them too or they go stale.
+ */
+function invalidateReplyLists(queryClient: QueryClient, postId: string) {
+  void queryClient.invalidateQueries({ queryKey: profileKeys.replyTabs });
+  void queryClient.invalidateQueries({ queryKey: profileKeys.threadReplies(postId), exact: true });
+}
 
 /** A post's replies (GET /comments?postId=), oldest first. */
 export function useComments(postId: string | undefined) {
@@ -41,6 +51,7 @@ export function useCreateComment(postId: string) {
       queryClient.setQueryData<Comment[]>(key, (old) => [...(old ?? []).filter((c) => c.id !== comment.id), comment]);
       updatePostInCaches(queryClient, postId, (post) => withCommentDelta(post, 1));
       void queryClient.invalidateQueries({ queryKey: key, exact: true });
+      invalidateReplyLists(queryClient, postId);
     },
   });
 }
@@ -67,6 +78,8 @@ export function useCommentActions(postId: string) {
       const result = await (was ? unlikeComment : likeComment)(apiClient, comment.id);
       if (!isCacheSession(session)) return;
       queryClient.setQueryData<Comment[]>(key, (old) => updateComment(old, comment.id, (c) => withCommentLike(c, result.mine, result.count)));
+      // Profile Replies tabs show reply like counts too.
+      void queryClient.invalidateQueries({ queryKey: profileKeys.replyTabs });
     } catch {
       if (isCacheSession(session)) queryClient.setQueryData<Comment[]>(key, (old) => updateComment(old, comment.id, (c) => withCommentLike(c, was)));
     } finally {
@@ -81,6 +94,7 @@ export function useCommentActions(postId: string) {
     if (!isCacheSession(session)) return;
     queryClient.setQueryData<Comment[]>(key, (old) => updateComment(old, comment.id, () => null));
     updatePostInCaches(queryClient, postId, (post) => withCommentDelta(post, -1));
+    invalidateReplyLists(queryClient, postId);
   }
 
   return { toggleLike, remove };
