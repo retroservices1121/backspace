@@ -56,7 +56,8 @@ function EditProfileForm({ initial }: { initial: ProfileDraft }) {
     save.mutate(changes);
   }
 
-  const disabled = !valid || !hasChanges || save.isPending;
+  // Invalid input keeps Save pressable so submit() can reveal the validation messages.
+  const disabled = !hasChanges || save.isPending;
   return <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
     <ScrollView style={styles.flex} keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.body, { paddingBottom: insets.bottom + 32 }]}>
       <Field

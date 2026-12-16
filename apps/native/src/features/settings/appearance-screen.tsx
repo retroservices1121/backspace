@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Alert, Text } from 'react-native';
 import { appearanceMode } from '@/constants/theme';
 import type { AppearanceMode } from '@/lib/appearance-core';
-import { restartApp, saveAppearance } from '@/lib/appearance';
+import { restartApp, saveAppearance, savedAppearance } from '@/lib/appearance';
 import { CheckIcon, MoonIcon, SunIcon } from './icons';
 import { SettingsNote, SettingsRow, SettingsScreenFrame, SettingsSection, settingsStyles } from './settings-ui';
 
@@ -16,7 +16,7 @@ const OPTIONS: { mode: AppearanceMode; label: string; detail: string }[] = [
  * applied when the app restarts, because screen styles are built from the theme at launch.
  */
 export function AppearanceSettingsScreen() {
-  const [selected, setSelected] = useState<AppearanceMode>(appearanceMode);
+  const [selected, setSelected] = useState<AppearanceMode>(savedAppearance);
   const [error, setError] = useState<string | null>(null);
 
   async function choose(mode: AppearanceMode) {
@@ -29,6 +29,7 @@ export function AppearanceSettingsScreen() {
       setError('Could not save your theme. Try again.');
       return;
     }
+    // Choosing the running theme cancels a pending switch; nothing to restart.
     if (mode === appearanceMode) return;
     Alert.alert('Restart to apply', `Backspace will use the ${mode} theme after it restarts.`, [
       { text: 'Later', style: 'cancel' },

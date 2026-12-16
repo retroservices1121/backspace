@@ -27,9 +27,10 @@ export function useSettingsWallets() {
   return {
     rows,
     isLoading: wallets.isPending || trading.isPending,
-    // Only an error when nothing at all can be shown.
-    isError: wallets.isError && !wallets.data && rows.length === 0,
-    error: wallets.error,
+    // An error only when nothing can be shown and a lookup that could have supplied an address failed,
+    // so a failed trading-account lookup is not reported as "No wallets yet".
+    isError: rows.length === 0 && (wallets.isError || trading.isError),
+    error: wallets.error ?? trading.error,
     isRefetching: wallets.isRefetching || trading.isRefetching || primary.isRefetching,
     refetch: () => Promise.all([wallets.refetch(), trading.refetch(), primary.refetch()]),
   };

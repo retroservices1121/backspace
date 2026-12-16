@@ -17,7 +17,7 @@ It does not wrap the existing website. Screens are built with React Native compo
 - Profile reads the Backspace user from `GET /api/user/self`
 - Shared brand tokens (`@backspace/shared`) and typed API client (`@backspace/api-client`)
 - Gate markets and portfolio, behind a feature flag (off by default)
-- Settings: account summary, notifications (placeholder, as on web), security (sign out, account removal by email), read-only wallet addresses with copy, legal links and app version
+- Settings: account summary and edit profile, appearance (dark or light), security (sign out, account removal by email), read-only wallet addresses with copy, legal links and app version
 
 ## Tabs and routes
 

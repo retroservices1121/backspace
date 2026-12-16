@@ -17,6 +17,11 @@ function readStoredAppearance(): AppearanceMode {
 
 export const appearanceMode: AppearanceMode = readStoredAppearance();
 
+/** The saved choice, which can differ from the running `appearanceMode` until the app restarts. */
+export function savedAppearance(): AppearanceMode {
+  return readStoredAppearance();
+}
+
 // Alerts, keyboards and other system UI follow the chosen theme.
 try {
   Appearance.setColorScheme(appearanceMode);
