@@ -4,15 +4,16 @@
 // Model:
 //   - One global presence channel: `presence:global`. The client's
 //     Ably token (issued by /api/realtime/token) carries the user's
-//     auth subject (User.authId) as clientId, so presence claims are server-authoritative
-//     — the browser cannot pick its own clientId.
+//     public User.uuid as clientId (never the private authId), so
+//     presence claims are server-authoritative — the browser cannot pick
+//     its own clientId.
 //   - Online status (Online / Idle / Away) is published as the presence
 //     `data` payload. `idle-js` drives the transitions on the
 //     window the user has focus on; presence updates re-publish to the
 //     channel.
 //   - Subscribers receive the full member list on first subscribe and
 //     deltas after; we project that into the existing redux
-//     `users.onlineStatus` map keyed by clientId (DID).
+//     `users.onlineStatus` map keyed by clientId (User.uuid).
 
 import { Types } from 'ably';
 
@@ -44,7 +45,15 @@ export async function announcePresence(_did: string): Promise<() => void> {
   const client = ablyClient();
   const channel = client.channels.get(PRESENCE_CHANNEL);
 
-  await channel.presence.enter({ status: OnlinePresence.Online });
+  try {
+    await channel.presence.enter({ status: OnlinePresence.Online });
+  } catch (err) {
+    // e.g. signed in but not onboarded yet (no realtime token until the
+    // User row exists). Not fatal; a later call retries.
+    // eslint-disable-next-line no-console
+    console.warn('Presence unavailable', err);
+    return () => disconnectPresence();
+  }
   entered = true;
 
   // idle-js drives Online ⇄ Idle ⇄ Away from window/document events.
@@ -89,7 +98,7 @@ export type PresenceMap = Map<string, OnlinePresence>;
 
 /**
  * Subscribe to the global presence channel and project every membership
- * change into a callback that receives the full {clientId → status}
+ * change into a callback that receives the full {User.uuid → status}
  * map. Returns an unsubscribe function.
  */
 export async function subscribePresence(

@@ -7,6 +7,7 @@ import prisma from '@src/api2/prisma';
 import { Prisma } from '@prisma/client';
 import createHandler from '@src/lib/nextconnect';
 import { publicCommentInclude } from '@src/api2/publicSelects';
+import { getCallerId, visiblePostWhere } from '@src/api2/access';
 
 const handler = createHandler();
 
@@ -20,8 +21,11 @@ handler.get(async (req, res) => {
   });
   if (!author) return res.status(404).end();
 
+  // Only replies on posts the *viewer* may see, so gated parent-post
+  // text never leaks through the profile.
+  const visible = await visiblePostWhere(await getCallerId(req.authId));
   const comments = await prisma.comment.findMany({
-    where: { authorId: author.id },
+    where: { authorId: author.id, post: visible },
     include: {
       ...publicCommentInclude,
       // Viewer-scoped like overlay for the comment row.

@@ -4,7 +4,7 @@
 // Author(s): See Git History
 
 
-import { getCallerId, getChannelAccess, parseBigIntId } from '@src/api2/access';
+import { canViewPost, getCallerId, getChannelAccess, parseBigIntId } from '@src/api2/access';
 import prisma from '@src/api2/prisma';
 import { Mention, MentionSource, NotificationType, Prisma } from '@prisma/client';
 import { findMentions } from '@src/lib/mention';
@@ -41,13 +41,11 @@ handler
         bookmarks: { where: { user: { authId } } },
       },
     });
-    // Posts made into a community channel are only visible to callers who
-    // can read that channel. Hidden posts look like missing ones (null).
-    const channelId = (post as { message?: { channelId?: bigint } | null } | null)?.message?.channelId;
-    if (post && channelId !== undefined) {
-      const meId = await getCallerId(authId);
-      const access = meId === null ? null : await getChannelAccess({ id: channelId }, meId);
-      if (!access?.canRead) return res.json(null);
+    // Same visibility rule as the feeds (api2/access.ts visiblePostWhere),
+    // so anything that appears in a feed can be opened. Hidden posts look
+    // like missing ones (null).
+    if (post && !(await canViewPost(post.id, await getCallerId(authId)))) {
+      return res.json(null);
     }
     res.json(post);
   })

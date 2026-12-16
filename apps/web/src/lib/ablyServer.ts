@@ -41,8 +41,8 @@ export function ablyLite() {
 
 export type AblyCapability = { [resource: string]: Ably.Types.capabilityOp[] };
 
-// Server-issued TokenRequest. Bakes the authenticated user's auth
-// subject in as `clientId` so the client can't spoof identity. The
+// Server-issued TokenRequest. Bakes the authenticated user's
+// public User.uuid in as `clientId` so the client can't spoof identity. The
 // capability is computed per caller by /api/realtime/token (only the
 // topics they may read; see buildUserCapability there). TTL defaults to
 // Ably's own 60 minutes; the browser auto-refreshes via authCallback.

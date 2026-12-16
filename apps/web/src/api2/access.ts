@@ -121,3 +121,47 @@ export async function getReadableChannelsForUser(
 export async function getReadableChannelUuidsForUser(userId: bigint): Promise<string[]> {
   return (await getReadableChannelsForUser(userId)).map((ch) => ch.uuid);
 }
+
+/**
+ * Single post-visibility rule shared by the feed, post detail, profile
+ * tabs and comment routes, so a post that shows up anywhere can also be
+ * opened (and vice versa). A post is visible to the caller when it is:
+ *   - a profile post (profileId set), or
+ *   - in a channel with readPermission EVERYONE, unless the caller is
+ *     BLOCKED in that community (public community posts are discoverable
+ *     without joining, as the Discover feed always intended), or
+ *   - in a channel the caller can read (getReadableChannelsForUser).
+ * userId null (no User row yet / unauthenticated) gets public posts only.
+ * publicPostWhere is the first two branches (the Discover subset).
+ */
+export function publicPostWhere(userId: bigint | null): Prisma.PostWhereInput[] {
+  return [
+    { profileId: { not: null } },
+    {
+      message: {
+        channel: { readPermission: Permissions.EVERYONE },
+        ...(userId !== null
+          ? { community: { members: { none: { userId, role: Permissions.BLOCKED } } } }
+          : {}),
+      },
+    },
+  ];
+}
+
+/** Full visibility filter (public posts + channels the caller can read). */
+export async function visiblePostWhere(userId: bigint | null): Promise<Prisma.PostWhereInput> {
+  const visible = publicPostWhere(userId);
+  if (userId !== null) {
+    const channelIds = (await getReadableChannelsForUser(userId)).map((ch) => ch.id);
+    if (channelIds.length > 0) visible.push({ message: { channelId: { in: channelIds } } });
+  }
+  return { OR: visible };
+}
+
+/** Whether the caller may see (and so comment on) the given post. */
+export async function canViewPost(postId: bigint, userId: bigint | null): Promise<boolean> {
+  const count = await prisma.post.count({
+    where: { AND: [{ id: postId }, await visiblePostWhere(userId)] },
+  });
+  return count > 0;
+}

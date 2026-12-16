@@ -18,13 +18,14 @@
 // call (first 20 posts). A page shorter than `limit` means there is
 // nothing more to load.
 //
-// Visibility: a post is visible when it is a profile post, lives in an
-// EVERYONE-readable channel, or lives in a channel the caller can read
-// (member of the community with role >= readPermission; see
-// api2/access.ts). Gated posts never leak through any filter.
+// Visibility: the same rule as post detail / profile tabs / comments
+// (visiblePostWhere in api2/access.ts): profile posts, EVERYONE-readable
+// channel posts (unless the caller is blocked in that community), and
+// channels the caller can read. Gated posts never leak through any
+// filter, and every post in a feed can be opened.
 
-import { Permissions, Prisma } from '@prisma/client';
-import { getReadableChannelsForUser } from '@src/api2/access';
+import { Prisma } from '@prisma/client';
+import { getReadableChannelsForUser, publicPostWhere, visiblePostWhere } from '@src/api2/access';
 import prisma from '@src/api2/prisma';
 import { publicPostInclude } from '@src/api2/publicSelects';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
@@ -48,12 +49,6 @@ function feedInclude(authId: string) {
 }
 
 type FeedPost = Prisma.PostGetPayload<{ include: ReturnType<typeof feedInclude> }>;
-
-/** Public posts: profile posts and posts in EVERYONE-readable channels. */
-const publicVisibility: Prisma.PostWhereInput[] = [
-  { message: { channel: { readPermission: Permissions.EVERYONE } } },
-  { profileId: { gte: 0 } },
-];
 
 const handler = createHandler();
 
@@ -92,10 +87,8 @@ handler
       ],
     } satisfies Prisma.PostFindManyArgs;
 
-    // Channels the caller may read (membership + readPermission). Only
-    // needed by filters that go beyond public posts.
-    const readableChannelIds = async (): Promise<bigint[]> =>
-      user ? (await getReadableChannelsForUser(user.id)).map((ch) => ch.id) : [];
+    const userId = user?.id ?? null;
+    const publicVisibility = publicPostWhere(userId);
 
     let posts: FeedPost[] = [];
 
@@ -108,12 +101,9 @@ handler
         break;
       case FilterOptions.RECENT: {
         // Everything the caller is allowed to see, newest first.
-        const channelIds = await readableChannelIds();
         posts = await prisma.post.findMany({
           ...base,
-          where: {
-            OR: [...publicVisibility, { message: { channelId: { in: channelIds } } }],
-          },
+          where: await visiblePostWhere(userId),
         });
         break;
       }
@@ -122,12 +112,13 @@ handler
         // Posts *authored by* followed accounts (this used to compare
         // post.id to user ids by mistake), limited to what the caller may
         // read so following someone never exposes gated channel posts.
-        const channelIds = await readableChannelIds();
         posts = await prisma.post.findMany({
           ...base,
           where: {
-            authorId: { in: user.following.map((follow) => follow.accountId) },
-            OR: [...publicVisibility, { message: { channelId: { in: channelIds } } }],
+            AND: [
+              { authorId: { in: user.following.map((follow) => follow.accountId) } },
+              await visiblePostWhere(user.id),
+            ],
           },
         });
         break;
@@ -135,7 +126,7 @@ handler
       case FilterOptions.COMMUNITY: {
         if (!user) break;
         // Posts from the caller's communities, only in channels they can read.
-        const channelIds = await readableChannelIds();
+        const channelIds = (await getReadableChannelsForUser(user.id)).map((ch) => ch.id);
         posts = await prisma.post.findMany({
           ...base,
           where: { message: { channelId: { in: channelIds } } },

@@ -41,6 +41,7 @@ export const initStatusListeners = createAsyncThunk(
 );
 
 type UsersState = {
+  // Keyed by User.uuid (the Ably presence clientId).
   onlineStatus: Map<string, OnlinePresence>,
   users: Record<string, User>
 };

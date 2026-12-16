@@ -7,6 +7,7 @@ import prisma from '@src/api2/prisma';
 import { Prisma } from '@prisma/client';
 import createHandler from '@src/lib/nextconnect';
 import { publicPostInclude } from '@src/api2/publicSelects';
+import { getCallerId, visiblePostWhere } from '@src/api2/access';
 
 const handler = createHandler();
 
@@ -20,8 +21,10 @@ handler.get(async (req, res) => {
   });
   if (!author) return res.status(404).end();
 
+  // Only posts the *viewer* may see (gated channel posts stay hidden).
+  const visible = await visiblePostWhere(await getCallerId(req.authId));
   const posts = await prisma.post.findMany({
-    where: { authorId: author.id },
+    where: { AND: [{ authorId: author.id }, visible] },
     include: {
       ...publicPostInclude,
       // Viewer-scoped overlays only matter when authed; otherwise

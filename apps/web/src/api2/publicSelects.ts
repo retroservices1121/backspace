@@ -51,7 +51,8 @@ export const publicPostInclude = {
       author: { select: publicUserSelect },
     },
   },
-  profile: true,
+  // `profile: true` would return the full User row (authId, wallets, ...).
+  profile: { select: publicUserSelect },
   comments: false,
   _count: {
     select: {

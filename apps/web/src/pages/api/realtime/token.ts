@@ -2,7 +2,12 @@
 //
 // Mints a short-lived Ably TokenRequest for the authenticated
 // client. The verified session decides clientId — the client cannot
-// claim a clientId of its choosing.
+// claim a clientId of its choosing. clientId is the caller's public
+// User.uuid (never the raw authId, which every presence subscriber would
+// see). Callers without a User row (mid-onboarding) get 403: they have
+// no conversations or communities yet, and minting them an anonymous
+// token would force an Ably clientId change after onboarding. The
+// Ably client simply retries the token request once onboarding is done.
 //
 // Capability is scoped to what the caller may read:
 //   - conversation[<id>]  for every DM conversation they are a member of
@@ -22,8 +27,8 @@
 
 import HttpStatus from 'http-status-codes';
 
+import prisma from '@src/api2/prisma';
 import {
-  getCallerId,
   getConversationIdsForUser,
   getReadableChannelUuidsForUser,
 } from '@src/api2/access';
@@ -33,13 +38,10 @@ import { AblyCapability, createTokenRequest } from '@src/lib/ablyServer';
 
 const handler = createHandler();
 
-async function buildUserCapability(userId: bigint | null): Promise<AblyCapability> {
+async function buildUserCapability(userId: bigint): Promise<AblyCapability> {
   const capability: AblyCapability = {
     [PRESENCE_CHANNEL]: ['presence', 'subscribe'],
   };
-  // No User row yet (mid-onboarding): presence only.
-  if (userId === null) return capability;
-
   const [conversationIds, channelUuids] = await Promise.all([
     getConversationIdsForUser(userId),
     getReadableChannelUuidsForUser(userId),
@@ -56,14 +58,18 @@ handler
       res.status(HttpStatus.UNAUTHORIZED).end('Not authorized');
       return;
     }
-    // clientId is the auth subject (User.authId === req.authId once the
-    // User row exists; before onboarding it is still the verified subject).
-    const clientId = req.authId;
-
     try {
-      const userId = await getCallerId(req.authId);
-      const capability = await buildUserCapability(userId);
-      const tokenRequest = await createTokenRequest(clientId, capability);
+      const me = await prisma.user.findUnique({
+        where: { authId: req.authId },
+        select: { id: true, uuid: true },
+      });
+      if (!me) {
+        res.status(HttpStatus.FORBIDDEN).end('Complete onboarding first');
+        return;
+      }
+      const capability = await buildUserCapability(me.id);
+      // Public opaque id: presence maps are keyed by User.uuid.
+      const tokenRequest = await createTokenRequest(me.uuid, capability);
       res.json(tokenRequest);
     } catch (err) {
       // eslint-disable-next-line no-console

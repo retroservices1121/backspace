@@ -9,15 +9,21 @@
 import prisma from '@src/api2/prisma';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
 import { publicCommentInclude } from '@src/api2/publicSelects';
+import { canViewPost, getCallerId, parseBigIntId } from '@src/api2/access';
 
 const handler = createHandler();
 
 handler
   .use(requireAuthMiddleware)
   .get(async (req, res) => {
-    const { postId } = req.query;
+    const postId = parseBigIntId(req.query.postId);
+    if (postId === null) return res.status(400).end('invalid postId');
+    // Comments on a post the caller can't see are hidden like the post.
+    if (!(await canViewPost(postId, await getCallerId(req.authId)))) {
+      return res.status(404).end('post not found');
+    }
     const comments = await prisma.comment.findMany({
-      where: { postId: BigInt(postId as string) },
+      where: { postId },
       include: {
         ...publicCommentInclude,
         // Viewer-scoped likes — zero/one-element array meaning "is mine."
