@@ -368,6 +368,10 @@ export function adminRole(community: CommunityLike, me: Identity | null) {
   return roleFor(community.members, me) === 'ADMIN' ? 'ADMIN' : null;
 }
 
+export function canEditRoom(role: string, hidden?: boolean | null): boolean {
+  return hasPermission(role, hidden ? 'ADMIN' : 'MODERATOR');
+}
+
 export function roleOptions(community: CommunityLike, me: Identity | null, target: MemberLike): Permission[] {
   const actor = adminRole(community, me);
   if (!actor || !target.userId || isMe(target, me) || target.userId === community.ownerId || target.role === 'OWNER') return [];

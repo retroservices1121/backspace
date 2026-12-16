@@ -9,7 +9,7 @@ import { EmptyState, LoadingState } from '@/components/screen-state';
 import { colors } from '@/constants/theme';
 import { apiClient } from '@/lib/api/client';
 import { isAssetTooLarge, toAvatarUpload } from '@/lib/media/avatar-upload';
-import { adminRole, PERMISSIONS, permissionLabel, sortChannels } from './community-core';
+import { adminRole, canEditRoom, PERMISSIONS, permissionLabel, sortChannels } from './community-core';
 import { StackHeader } from './stack-header';
 import { useAdminWrite } from './use-admin-write';
 import { resolveMedia, useCommunity } from './use-communities';
@@ -20,13 +20,15 @@ export function CommunitySettingsScreen({ uuid, room }: { uuid: string; room?: s
   const { community, me } = state;
   const role = community && adminRole(community, me);
   const channel = community?.channels?.find(item => item.uuid === room);
-  const allowed = community && role && (!room || channel || (room === 'new' && role === 'OWNER'));
+  const allowed = community && (channel
+    ? canEditRoom(state.role, channel.hidden)
+    : room ? room === 'new' && role === 'OWNER' : Boolean(role));
   return <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={[styles.screen, { paddingTop: insets.top }]}>
     <StackHeader title={room ? channel ? 'Edit room' : 'Add room' : 'Community settings'} />
     {state.isLoading ? <LoadingState label="Loading settings" /> : state.isError || !allowed ?
       <EmptyState title="Settings unavailable" message="Could not verify access to these settings." onRetry={() => void state.refetch()} /> :
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 30 }]}>
-        {room ? <RoomForm key={room} community={community} channel={channel} /> : <InfoForm community={community} role={role} />}
+        {room ? <RoomForm key={room} community={community} channel={channel} /> : <InfoForm community={community} role={state.role} />}
       </ScrollView>}
   </KeyboardAvoidingView>;
 }

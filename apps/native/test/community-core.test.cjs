@@ -297,3 +297,16 @@ test('role changes protect self, owner and peers, allow bans and restoring membe
     assert.deepEqual(core.roleOptions(other, me, member('MEMBER', 'other', '8')), []);
   }
 });
+
+test('moderators may edit visible rooms without community or role administration', () => {
+  const me = { id: '2' };
+  const community = { ownerId: '1', members: [{ userId: '2', role: 'MODERATOR' }] };
+  assert.equal(core.canEditRoom(core.communityRole(community, me)), true);
+  assert.equal(core.canEditRoom('MODERATOR', true), false);
+  assert.equal(core.adminRole(community, me), null);
+  assert.deepEqual(core.roleOptions(community, me, { userId: '3', role: 'MEMBER' }), []);
+  for (const role of ['OWNER', 'ADMIN']) assert.equal(core.canEditRoom(role, true), true);
+  for (const role of ['SUBSCRIBER', 'MEMBER', 'EVERYONE', 'BLOCKED', 'unknown']) {
+    assert.equal(core.canEditRoom(role), false);
+  }
+});
