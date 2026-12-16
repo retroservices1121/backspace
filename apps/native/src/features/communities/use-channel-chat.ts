@@ -1,4 +1,4 @@
-import { CHANNEL_MESSAGES_PAGE_SIZE, type ChannelMessage, deleteChannelMessage, editChannelMessage, getChannelMessages, sendChannelMessage } from '@backspace/api-client';
+import { CHANNEL_MESSAGES_PAGE_SIZE, type ChannelMessage, deleteChannelMessage, editChannelMessage, getChannelMessages, isApiError, sendChannelMessage } from '@backspace/api-client';
 import { type InfiniteData, useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiClient } from '@/lib/api/client';
@@ -37,6 +37,12 @@ export function useChannelChat({ channelId, channelUuid, communityUuid, enabled 
     setSignal((value) => value + 1);
   });
 
+  const refreshDeniedAccess = useCallback((error: unknown) => {
+    if (isApiError(error) && error.status === 403) {
+      void queryClient.invalidateQueries({ queryKey: communityKeys.mine }, { cancelRefetch: false });
+    }
+  }, [queryClient]);
+
   const query = useInfiniteQuery({
     queryKey: key,
     queryFn: async ({ pageParam }) => {
@@ -50,16 +56,14 @@ export function useChannelChat({ channelId, channelUuid, communityUuid, enabled 
     refetchInterval: connected ? RECONCILE_INTERVAL_MS : POLL_INTERVAL_MS,
   });
 
+  useEffect(() => {
+    refreshDeniedAccess(query.error);
+  }, [query.error, refreshDeniedAccess]);
+
   // Catch messages sent between the initial request and attachment, including after a reconnect.
   useEffect(() => {
     pending.current = connected || signal > 0;
   }, [connected, signal]);
-
-  useEffect(() => {
-    if (!enabled || !pending.current || query.isFetching) return;
-    pending.current = false;
-    void queryClient.invalidateQueries({ queryKey: key });
-  }, [enabled, connected, signal, query.isFetching, queryClient, key]);
 
   const upsert = useCallback((incoming: ChannelMessage[]) => {
     queryClient.setQueryData<Pages>(key, (data) => {
@@ -69,19 +73,34 @@ export function useChannelChat({ channelId, channelUuid, communityUuid, enabled 
     });
   }, [queryClient, key]);
 
+  // Merge the newest page without moving the history cursor or replaying every page.
+  const [refreshing, setRefreshing] = useState(false);
+  useEffect(() => {
+    if (!enabled || refreshing || !pending.current || query.isFetching || !query.data) return;
+    pending.current = false;
+    setRefreshing(true);
+    const original = queryClient.getQueryCache().find({ queryKey: key });
+    void getChannelMessages(apiClient, channelId).then((latest) => {
+      if (original && original === queryClient.getQueryCache().find({ queryKey: key })) upsert(latest);
+    }).catch(refreshDeniedAccess).finally(() => setRefreshing(false));
+  }, [enabled, refreshing, connected, signal, query.isFetching, query.data, queryClient, key, channelId, upsert, refreshDeniedAccess]);
+
   const messages = useMemo(() => flattenMessages(query.data?.pages.map((page) => page.messages)), [query.data]);
 
   const send = useMutation({
+    onError: (error) => refreshDeniedAccess(error),
     mutationFn: (text: string) => sendChannelMessage(apiClient, channelUuid, { communityUuid, text: toRichText(text) }),
     onSuccess: (message) => upsert([message]),
   });
 
   const edit = useMutation({
+    onError: (error) => refreshDeniedAccess(error),
     mutationFn: ({ uuid, text }: { uuid: string; text: string }) => editChannelMessage(apiClient, uuid, toRichText(text)),
     onSuccess: (message) => upsert([message]),
   });
 
   const remove = useMutation({
+    onError: (error) => refreshDeniedAccess(error),
     mutationFn: (uuid: string) => deleteChannelMessage(apiClient, uuid).then(() => uuid),
     onSuccess: (uuid) => {
       queryClient.setQueryData<Pages>(key, (data) => data ? { ...data, pages: removeMessage(data.pages, uuid) } : data);

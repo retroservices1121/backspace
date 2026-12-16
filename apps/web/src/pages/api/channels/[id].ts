@@ -3,6 +3,7 @@
 // Proprietary and confidential
 // Author(s): See Git History
 
+import { accessibleChannel, messageInclude } from 'api2/channelAccess';
 import prisma from '@src/api2/prisma';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
 import { paginate } from '@src/lib/pagination';
@@ -15,11 +16,14 @@ handler.use(requireAuthMiddleware);
 handler.get(async (req: Rest, res) => {
   const { id } = req.query;
 
+  if (!/^\d+$/.test(id)) return res.status(400).end();
+  if (!await accessibleChannel(req.authId, { id: BigInt(id) })) return res.status(403).end();
+
   const channel = await prisma.channel.findUnique({
     where: { id: BigInt(id) },
     include: {
       messages: {
-        include: { author: true },
+        include: messageInclude,
         ...paginate(),
       },
     },

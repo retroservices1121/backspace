@@ -45,7 +45,7 @@ export function roleFor(members: readonly MemberLike[] | undefined, me: Identity
   return members?.find((member) => isMe(member, me))?.role ?? 'EVERYONE';
 }
 
-export interface CommunityLike { uuid: string; ownerId?: string; members?: readonly MemberLike[] }
+export interface CommunityLike { uuid: string; ownerId?: string; archivedAt?: string | null; members?: readonly MemberLike[] }
 
 export function isMemberOf(community: CommunityLike, me: Identity | null | undefined): boolean {
   return Boolean(community.members?.some((member) => isMe(member, me)));
@@ -58,7 +58,7 @@ export function ownsCommunity(community: CommunityLike, me: Identity | null | un
 
 /** The community the caller owns (one per account), used to recover from POST /community 409. */
 export function findOwnedCommunity<T extends CommunityLike>(communities: readonly T[] | undefined, me: Identity | null | undefined): T | undefined {
-  return communities?.find((community) => ownsCommunity(community, me));
+  return communities?.find((community) => community.archivedAt == null && ownsCommunity(community, me));
 }
 
 export interface ChannelLike { uuid: string; name: string; hidden?: boolean; type?: string; readPermission: string; writePermission?: string }
@@ -91,7 +91,7 @@ export type ChannelAccess =
  * the notice never offers a purchase or an external payment link (App Store guideline 3.1.1).
  */
 export function channelAccess(channel: ChannelLike, role: string): ChannelAccess {
-  if (!hasPermission(role, channel.readPermission)) {
+  if (role === 'BLOCKED' || !hasPermission(role, channel.readPermission)) {
     if (channel.readPermission === 'SUBSCRIBER') {
       return { canRead: false, canWrite: false, locked: 'subscriber', title: 'Not available in the app', message: 'This room is only open to community subscribers. Subscriptions are not available in the app.' };
     }

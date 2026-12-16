@@ -14,14 +14,15 @@ import { useCommunity } from './use-communities';
 
 export function ChannelScreen({ uuid, channelUuid }: { uuid: string; channelUuid: string }) {
   const insets = useSafeAreaInsets();
-  const state = useCommunity(uuid);
+  const state = useCommunity(uuid, true);
   const { community } = state;
   const channel = community?.channels?.find((item) => item.uuid === channelUuid);
   const access = channel ? channelAccess(channel, state.role) : null;
 
   let body;
   if (!community && state.isLoading) body = <LoadingState label="Loading room" />;
-  else if (!community || !channel || !access) body = <EmptyState title="Room unavailable" message={community ? 'This room no longer exists.' : 'Join this community to open its rooms.'} onRetry={() => { state.refetch().catch(() => undefined); }} />;
+  else if (state.isError) body = <EmptyState title="Could not verify room access" message="Check your connection and try again." onRetry={() => { void state.refetch(); }} />;
+  else if (!state.isMember || !community || !channel || !access) body = <EmptyState title="Room unavailable" message={community ? 'This room no longer exists.' : 'Join this community to open its rooms.'} onRetry={() => { state.refetch().catch(() => undefined); }} />;
   else if (!access.canRead) body = <LockedNotice title={access.title} message={access.message} />;
   else body = <ChannelChat community={community} channel={channel} access={access} me={state.me} />;
 

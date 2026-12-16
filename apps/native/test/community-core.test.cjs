@@ -38,6 +38,9 @@ test('findOwnedCommunity uses ownerId or the OWNER role', () => {
   assert.equal(core.findOwnedCommunity([a, b], me).uuid, 'b');
   assert.equal(core.findOwnedCommunity([a, c], me).uuid, 'c');
   assert.equal(core.findOwnedCommunity([a], me), undefined);
+  const archived = { ...b, archivedAt: '2025-01-01T00:00:00Z' };
+  assert.equal(core.findOwnedCommunity([archived], me), undefined);
+  assert.equal(core.findOwnedCommunity([archived, c], me), c);
 });
 
 test('sortChannels follows channelOrder, appends the rest by name and hides hidden rooms from members', () => {
@@ -49,6 +52,7 @@ test('sortChannels follows channelOrder, appends the rest by name and hides hidd
 });
 
 test('channelAccess locks subscriber rooms with a neutral notice and explains read-only rooms', () => {
+  assert.equal(core.channelAccess({ uuid: 'x', name: 'room', readPermission: 'BLOCKED' }, 'BLOCKED').canRead, false);
   const sub = core.channelAccess({ uuid: 'x', name: 'vip', type: 'CHAT', readPermission: 'SUBSCRIBER', writePermission: 'SUBSCRIBER' }, 'MEMBER');
   assert.equal(sub.canRead, false);
   assert.equal(sub.locked, 'subscriber');

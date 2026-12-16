@@ -77,6 +77,7 @@ export const communitySchema = z
     name: z.string().catch(''),
     description: z.string().nullable().optional(),
     allowJoin: z.boolean().optional(),
+    archivedAt: z.string().nullish(),
     ownerId: idSchema.optional(),
     channelOrder: z.array(z.string()).nullable().optional(),
     avatar: optionalMedia,

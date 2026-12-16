@@ -1,6 +1,7 @@
 import { type Community, getMyCommunities, getTrendingCommunities, joinCommunity, leaveCommunity, type MediaRow, type TrendingCommunity } from '@backspace/api-client';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Alert } from 'react-native';
+import { useEffect } from 'react';
+import { Alert, AppState } from 'react-native';
 import { useMe } from '@/hooks/use-me';
 import { apiClient } from '@/lib/api/client';
 import { communityKeys, queryKeys } from '@/lib/api/query-keys';
@@ -22,8 +23,22 @@ export function useMyIdentity(): Identity | null {
   return me ? { id: me.id ?? null, uuid: me.uuid } : null;
 }
 
-export function useMyCommunities() {
-  return useQuery({ queryKey: communityKeys.mine, queryFn: () => getMyCommunities(apiClient) });
+export function useMyCommunities(watchAccess = false) {
+  const query = useQuery({
+    queryKey: communityKeys.mine,
+    queryFn: () => getMyCommunities(apiClient),
+    refetchInterval: watchAccess ? 30_000 : false,
+    refetchOnMount: watchAccess ? 'always' : true,
+  });
+  const { refetch } = query;
+  useEffect(() => {
+    if (!watchAccess) return;
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void refetch({ cancelRefetch: false });
+    });
+    return () => subscription.remove();
+  }, [watchAccess, refetch]);
+  return query;
 }
 
 export function useTrendingCommunities() {
@@ -115,8 +130,8 @@ export function useLeaveCommunity() {
  * One community by uuid. There is no "get one community" route, so it comes from GET /communities (the
  * caller's memberships) and, for communities the caller has not joined, from the trending list as a preview.
  */
-export function useCommunity(uuid: string | undefined) {
-  const mine = useMyCommunities();
+export function useCommunity(uuid: string | undefined, watchAccess = false) {
+  const mine = useMyCommunities(watchAccess);
   const trending = useTrendingCommunities();
   const me = useMyIdentity();
   const community = uuid ? mine.data?.find((item) => item.uuid === uuid) : undefined;
@@ -129,7 +144,7 @@ export function useCommunity(uuid: string | undefined) {
     isMember,
     role: community ? roleFor(community.members, me) : 'EVERYONE',
     isLoading: mine.isLoading || (!community && trending.isLoading),
-    isError: mine.isError && !community,
+    isError: mine.isError && (watchAccess || !community),
     error: mine.error,
     isRefetching: mine.isRefetching,
     refetch: () => Promise.all([mine.refetch(), trending.refetch()]),
