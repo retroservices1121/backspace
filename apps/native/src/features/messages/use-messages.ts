@@ -26,6 +26,8 @@ import {
   DM_MESSAGE_EVENT,
   findDirectConversation,
   flattenPages,
+  isMembershipLoss,
+  isRefreshCurrent,
   loadedIds,
   maxId,
   mediaUrl,
@@ -122,6 +124,30 @@ export function useConversationThread(conversationId: string) {
   }, [conversationId]);
   const connected = useAblyTopic(conversationTopic(conversationId), DM_MESSAGE_EVENT, () => setSignal((value) => value + 1));
 
+  // Set when a background refresh learns the caller can no longer see this conversation (left or was
+  // removed on another device, or it was deleted): the cached private messages are purged and the
+  // screen shows the unavailable state instead of a stale thread with a working composer.
+  const [lostId, setLostId] = useState<string | null>(null);
+  const lost = lostId === conversationId;
+  const lostRef = useRef(lost);
+  useEffect(() => {
+    lostRef.current = lost;
+  }, [lost]);
+  const onBackgroundError = useCallback((error: Error) => {
+    if (!isMembershipLoss(error)) return;
+    setLostId(conversationId);
+    queryClient.removeQueries({ queryKey: key });
+    queryClient.setQueryData<Conversation[]>(conversationKeys.list, (list) => list?.filter((item) => item.id !== conversationId));
+    void queryClient.invalidateQueries({ queryKey: conversationKeys.list });
+  }, [queryClient, key, conversationId]);
+
+  // Bumped by every completed local send/edit/delete. A background response that started before the
+  // bump may predate the mutation on the server, so it is dropped (and a new refresh requested).
+  const localVersion = useRef(0);
+  const bumpLocalVersion = useCallback(() => {
+    localVersion.current += 1;
+  }, []);
+
   const query = useInfiniteQuery({
     queryKey: key,
     queryFn: async ({ pageParam }) => {
@@ -131,6 +157,7 @@ export function useConversationThread(conversationId: string) {
     },
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (page) => nextCursor(page),
+    enabled: !lost,
     staleTime: 0,
     refetchOnWindowFocus: false,
     retry: (count, error) => !(isApiError(error) && error.status >= 400 && error.status < 500) && count < 2,
@@ -155,13 +182,19 @@ export function useConversationThread(conversationId: string) {
   // cache snapshot taken before fetching, so messages sent meanwhile are kept.
   const [refreshing, setRefreshing] = useState(false);
   useEffect(() => {
-    if (refreshing || !pending.current || query.isFetching || !query.data) return;
+    if (lost || refreshing || !pending.current || query.isFetching || !query.data) return;
     pending.current = false;
     setRefreshing(true);
     const original = queryClient.getQueryCache().find({ queryKey: key });
     const snapshot = loadedIds(query.data.pages);
+    const version = localVersion.current;
     fetchRefreshWindow(conversationId, synced.current.get(conversationId)).then((result) => {
       if (!original || original !== queryClient.getQueryCache().find({ queryKey: key })) return;
+      if (!isRefreshCurrent(version, localVersion.current)) {
+        pending.current = true;
+        setSignal((value) => value + 1);
+        return;
+      }
       const conversation = result.pages[0].conversation;
       markSynced(result.pages[0]);
       queryClient.setQueryData<Pages>(key, (data) => {
@@ -176,8 +209,8 @@ export function useConversationThread(conversationId: string) {
         if (pages[0]) pages[0] = { ...pages[0], conversation };
         return { ...data, pages };
       });
-    }).catch(() => undefined).finally(() => setRefreshing(false));
-  }, [refreshing, connected, signal, query.isFetching, query.data, queryClient, key, conversationId, markSynced]);
+    }).catch(onBackgroundError).finally(() => setRefreshing(false));
+  }, [lost, refreshing, connected, signal, query.isFetching, query.data, queryClient, key, conversationId, markSynced, onBackgroundError]);
 
   // Re-fetch one older loaded page per tick (rotating) and reconcile its range: edits replace the cached
   // copies, messages missing from the server response were deleted remotely.
@@ -189,50 +222,63 @@ export function useConversationThread(conversationId: string) {
   useEffect(() => {
     const timer = setInterval(() => {
       const data = queryClient.getQueryData<Pages>(key);
-      if (!data || data.pages.length < 2 || refreshingRef.current || queryClient.isFetching({ queryKey: key })) return;
+      if (lostRef.current || !data || data.pages.length < 2 || refreshingRef.current || queryClient.isFetching({ queryKey: key })) return;
       const index = 1 + (olderTurn.current++ % (data.pages.length - 1));
       const boundary = data.pageParams[index];
       if (boundary === undefined) return;
       const original = queryClient.getQueryCache().find({ queryKey: key });
       const snapshot = loadedIds(data.pages);
       const cursor = reconcileCursor(snapshot, boundary);
+      const version = localVersion.current;
       fetchPage(conversationId, cursor).then((page) => {
         if (!original || original !== queryClient.getQueryCache().find({ queryKey: key })) return;
+        // A local edit/delete landed meanwhile: skip this turn; the rotation re-checks the page later.
+        if (!isRefreshCurrent(version, localVersion.current)) return;
         queryClient.setQueryData<Pages>(key, (current) => {
           // Skip if history was restarted meanwhile (the page's range may no longer be loaded).
           if (!current || current.pageParams[index] !== boundary) return current;
           return { ...current, pages: mergeRefreshWindow(current.pages, page.messages, !page.hasMore, snapshot, cursor) };
         });
-      }).catch(() => undefined);
+      }).catch(onBackgroundError);
     }, OLDER_PAGE_RECONCILE_MS);
     return () => clearInterval(timer);
-  }, [queryClient, key, conversationId]);
+  }, [queryClient, key, conversationId, onBackgroundError]);
 
-  const messages = useMemo(() => flattenPages(query.data?.pages), [query.data]);
-  const conversation = query.data?.pages[0]?.conversation;
+  // Foreground fetches (first page, load older) can also learn the caller lost access.
+  const unavailable = lost || (query.isError && isMembershipLoss(query.error));
+  const messages = useMemo(() => (unavailable ? [] : flattenPages(query.data?.pages)), [query.data, unavailable]);
+  const conversation = unavailable ? undefined : query.data?.pages[0]?.conversation;
 
   const send = useMutation({
     mutationFn: (text: string) => sendDirectMessage(apiClient, conversationId, toRichText(text)),
     onSuccess: (message) => {
+      bumpLocalVersion();
       upsert([message]);
       void queryClient.invalidateQueries({ queryKey: conversationKeys.list });
     },
+    // POST /conversation/{id} answers 404/403 once the caller is no longer a member. (Edit/delete 404s
+    // only mean the message is gone, so they do not mark the thread unavailable.)
+    onError: onBackgroundError,
   });
 
   const edit = useMutation({
     mutationFn: ({ id, text }: { id: string; text: string }) => editDirectMessage(apiClient, conversationId, id, toRichText(text)),
-    onSuccess: (message) => upsert([message]),
+    onSuccess: (message) => {
+      bumpLocalVersion();
+      upsert([message]);
+    },
   });
 
   const remove = useMutation({
     mutationFn: (id: string) => deleteDirectMessage(apiClient, conversationId, id).then(() => id),
     onSuccess: (id) => {
+      bumpLocalVersion();
       queryClient.setQueryData<Pages>(key, (data) => (data ? { ...data, pages: removeFromPages(data.pages, id) } : data));
       void queryClient.invalidateQueries({ queryKey: conversationKeys.list });
     },
   });
 
-  return { query, conversation, messages, connected, send, edit, remove };
+  return { query, conversation, messages, unavailable, connected, send, edit, remove };
 }
 
 /** Leaves a conversation (deleted server-side when the caller was its last member). */
@@ -271,7 +317,7 @@ async function addMembers(conversationId: string, users: readonly DmUser[]): Pro
   const failed: string[] = [];
   for (const user of users) {
     try {
-      await addConversationMember(apiClient, conversationId, user.username);
+      await addConversationMember(apiClient, conversationId, user);
     } catch {
       failed.push(user.username);
     }

@@ -52,10 +52,10 @@ export function ThreadScreen({ conversationId }: { conversationId: string }) {
     ]);
   }, [thread.remove]);
 
-  const missing = query.isError && isApiError(query.error) && (query.error.status === 404 || query.error.status === 400);
+  const missing = thread.unavailable || (query.isError && isApiError(query.error) && query.error.status === 400);
   let list;
-  if (query.isLoading) list = <LoadingState label="Loading conversation" />;
-  else if (missing) list = <EmptyState title="Conversation unavailable" message="It may have been deleted, or you are no longer a member." />;
+  if (missing) list = <EmptyState title="Conversation unavailable" message="It may have been deleted, or you are no longer a member." />;
+  else if (query.isLoading) list = <LoadingState label="Loading conversation" />;
   else if (query.isError && !messages.length) list = <EmptyState title="Messages unavailable" message={query.error instanceof Error ? query.error.message : 'Something went wrong.'} onRetry={() => { query.refetch().catch(() => undefined); }} />;
   else if (!messages.length) list = <EmptyState title="No messages yet" message={others.length ? `Say hi to ${others.map(displayName).join(', ')}.` : 'Add people to start chatting.'} />;
   else list = <FlatList

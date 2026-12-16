@@ -269,3 +269,18 @@ test('older reconciliation resumes above deleted boundaries without skipping his
   assert.equal(core.reconcileCursor(ids, '96'), '99');
   assert.equal(core.reconcileCursor(ids, '102'), undefined);
 });
+
+test('isMembershipLoss treats 403/404 as definitive and everything else as transient', () => {
+  assert.equal(core.isMembershipLoss({ status: 404 }), true);
+  assert.equal(core.isMembershipLoss({ status: 403 }), true);
+  assert.equal(core.isMembershipLoss({ status: 500 }), false);
+  assert.equal(core.isMembershipLoss({ status: 401 }), false);
+  assert.equal(core.isMembershipLoss(new Error('offline')), false);
+  assert.equal(core.isMembershipLoss(null), false);
+  assert.equal(core.isMembershipLoss(undefined), false);
+});
+
+test('isRefreshCurrent drops refreshes that raced a local mutation', () => {
+  assert.equal(core.isRefreshCurrent(3, 3), true);
+  assert.equal(core.isRefreshCurrent(3, 4), false);
+});

@@ -54,9 +54,17 @@ export function createConversation(client: ApiClient): Promise<ConversationRow> 
   return client.request('/conversation', { method: 'POST', body: {}, schema: conversationRowSchema });
 }
 
-/** PUT /conversation/{id}/member: adds a user by username. Only members may add people. */
-export function addConversationMember(client: ApiClient, conversationId: string, username: string): Promise<ConversationRow> {
-  return client.request(`${path(conversationId)}/member`, { method: 'PUT', body: { username }, schema: conversationRowSchema });
+/**
+ * PUT /conversation/{id}/member: adds the picked account. Only members may add people. The server
+ * connects by `userId` and rejects (409) if that account no longer has `username`, so a reassigned
+ * username can never let a different account into the conversation.
+ */
+export function addConversationMember(client: ApiClient, conversationId: string, user: { id: string; username: string }): Promise<ConversationRow> {
+  return client.request(`${path(conversationId)}/member`, {
+    method: 'PUT',
+    body: { username: user.username, userId: user.id },
+    schema: conversationRowSchema,
+  });
 }
 
 /** POST /conversation/{id}: sends a DM as the caller. `text` is what web sends (Slate JSON or plain). */

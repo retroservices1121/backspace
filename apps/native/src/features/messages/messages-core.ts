@@ -401,3 +401,22 @@ export function messageSummary(message: { text: string; media?: readonly { path:
   if (kinds.every((kind) => kind === 'video')) return media.length === 1 ? 'Video' : `${media.length} videos`;
   return media.length === 1 ? 'Attachment' : `${media.length} attachments`;
 }
+
+/**
+ * True when a thread request failed because the caller can no longer see the conversation (it was
+ * deleted, or they left / were removed): the server answers 404 (or 403). Other failures are transient.
+ */
+export function isMembershipLoss(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null || !('status' in error)) return false;
+  const { status } = error as { status: unknown };
+  return status === 403 || status === 404;
+}
+
+/**
+ * Whether a background refresh that started at local-mutation version `startedAt` may still be applied.
+ * A send/edit/delete that completed meanwhile bumps the version; the response may predate it (and would
+ * resurrect a deleted message or undo an edit), so it is dropped and a fresh refresh requested instead.
+ */
+export function isRefreshCurrent(startedAt: number, current: number): boolean {
+  return startedAt === current;
+}
