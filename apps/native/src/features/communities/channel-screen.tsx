@@ -41,6 +41,10 @@ function ChannelChat({ community, channel, access, me }: { community: Community;
   const chat = useChannelChat({ channelId: channel.id, channelUuid: channel.uuid, communityUuid: community.uuid, enabled: true });
   const { query, messages } = chat;
   const [editing, setEditing] = useState<ChannelMessage | null>(null);
+  // A rejected write disables only the composer; the conversation stays readable.
+  const canWrite = access.canWrite && !chat.writeDenied;
+  const readOnlyTitle = access.canWrite ? 'Posting unavailable' : access.title;
+  const readOnlyMessage = access.canWrite ? 'You can no longer post in this room.' : access.message;
 
   const isMine = useCallback((message: ChannelMessage) => Boolean(me && ((me.id && message.authorId === me.id) || (me.uuid && message.author?.uuid === me.uuid))), [me]);
 
@@ -50,14 +54,14 @@ function ChannelChat({ community, channel, access, me }: { community: Community;
   const onLongPress = useCallback((message: ChannelMessage) => {
     if (!canManage(message)) return;
     Alert.alert('Your message', undefined, [
-      ...(access.canWrite ? [{ text: 'Edit', onPress: () => setEditing(message) }] : []),
+      ...(canWrite ? [{ text: 'Edit', onPress: () => setEditing(message) }] : []),
       { text: 'Delete', style: 'destructive', onPress: () => Alert.alert('Delete message?', 'This cannot be undone.', [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Delete', style: 'destructive', onPress: () => chat.remove.mutate(message.uuid, { onError: (error) => Alert.alert('Could not delete', error instanceof Error ? error.message : 'Try again.') }) },
       ]) },
       { text: 'Cancel', style: 'cancel' },
     ]);
-  }, [access.canWrite, canManage, chat.remove]);
+  }, [canWrite, canManage, chat.remove]);
 
   if (chat.denied) {
     return <View style={[styles.list, { paddingBottom: insets.bottom }]}>
@@ -68,12 +72,12 @@ function ChannelChat({ community, channel, access, me }: { community: Community;
   let list;
   if (query.isLoading) list = <LoadingState label="Loading messages" />;
   else if (query.isError && !messages.length) list = <EmptyState title="Messages unavailable" message={query.error instanceof Error ? query.error.message : 'Something went wrong.'} onRetry={() => { query.refetch().catch(() => undefined); }} />;
-  else if (!messages.length) list = <EmptyState title={`Welcome to #${channel.name}`} message={access.canWrite ? 'No messages yet. Say hi.' : 'No messages yet.'} />;
+  else if (!messages.length) list = <EmptyState title={`Welcome to #${channel.name}`} message={canWrite ? 'No messages yet. Say hi.' : 'No messages yet.'} />;
   else list = <FlatList
     inverted
     data={messages}
     keyExtractor={(message) => message.uuid}
-    renderItem={({ item, index }) => <MessageRow message={item} continued={isContinuation(item, messages[index + 1])} mine={canManage(item)} canWrite={access.canWrite} onLongPress={onLongPress} />}
+    renderItem={({ item, index }) => <MessageRow message={item} continued={isContinuation(item, messages[index + 1])} mine={canManage(item)} canWrite={canWrite} onLongPress={onLongPress} />}
     onEndReached={() => { if (query.hasNextPage && !query.isFetching) query.fetchNextPage().catch(() => undefined); }}
     onEndReachedThreshold={0.4}
     ListFooterComponent={query.isFetchingNextPage ? <ActivityIndicator color={colors.brand2} style={styles.older} /> : null}
@@ -84,9 +88,9 @@ function ChannelChat({ community, channel, access, me }: { community: Community;
 
   return <>
     <View style={styles.list}>{list}</View>
-    {access.canWrite
+    {canWrite
       ? <Composer channelName={channel.name} editing={editing} onCancelEdit={() => setEditing(null)} chat={chat} bottomInset={insets.bottom} />
-      : <View style={[styles.readOnly, { paddingBottom: insets.bottom + 12 }]} accessibilityRole="text"><Text style={styles.readOnlyTitle}>{access.title}</Text><Text style={styles.readOnlyText}>{access.message}</Text></View>}
+      : <View style={[styles.readOnly, { paddingBottom: insets.bottom + 12 }]} accessibilityRole="text"><Text style={styles.readOnlyTitle}>{readOnlyTitle}</Text><Text style={styles.readOnlyText}>{readOnlyMessage}</Text></View>}
   </>;
 }
 

@@ -133,10 +133,15 @@ test('my communities include owned ones and hide directories from banned members
     row(3n, 1n, []),
     row(4n, 9n, [{ userId: 1n, role: 'BLOCKED' }, { userId: 5n, role: 'MEMBER' }]),
     row(5n, 9n, [{ userId: 1n, role: 'MEMBER' }, { userId: 5n, role: 'MEMBER' }]),
+    // Legacy OWNER row for a non-owner: not a member, must not leak anything.
+    row(6n, 9n, [{ userId: 1n, role: 'OWNER' }, { userId: 5n, role: 'MEMBER' }]),
   ]);
   await communities.GET({ authId: 'caller', query: {} }, res);
-  expect(db.community.findMany.mock.calls[0][0].where)
-    .toEqual({ OR: [{ ownerId: 1n }, { members: { some: { userId: 1n } } }] });
+  expect(db.community.findMany.mock.calls[0][0].where).toEqual({
+    archivedAt: null,
+    OR: [{ ownerId: 1n }, { members: { some: { userId: 1n, role: { not: 'OWNER' } } } }],
+  });
+  expect(json.mock.calls[0][0]).toHaveLength(3);
   const [owned, banned, joined] = json.mock.calls[0][0];
   expect(owned).toMatchObject({ id: 3n, memberCount: 0, channels: [{ uuid: 'c' }] });
   expect(banned).toMatchObject({ memberCount: 2, channels: [], channelOrder: [], members: [{ userId: 1n, role: 'BLOCKED' }] });

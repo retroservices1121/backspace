@@ -14,7 +14,8 @@ const BADGE_MIN = permissionPower('SUBSCRIBER');
 
 export function MembersScreen({ uuid }: { uuid: string }) {
   const insets = useSafeAreaInsets();
-  const state = useCommunity(uuid);
+  // Watch access like the channel screen: a new ban must hide the cached directory promptly.
+  const state = useCommunity(uuid, true);
   const { community } = state;
 
   const members = useMemo(() => [...(community?.members ?? [])].sort((a, b) =>

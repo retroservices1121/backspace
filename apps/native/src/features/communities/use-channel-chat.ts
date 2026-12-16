@@ -37,7 +37,7 @@ export function useChannelChat({ channelId, channelUuid, communityUuid, enabled 
   const key = useMemo(() => communityKeys.messages(channelId), [channelId]);
   const [signal, setSignal] = useState(0);
   const pending = useRef(false);
-  // A 403 means access was revoked: drop the cached history at once (not after the membership refetch)
+  // A 403 on a read means access was revoked: drop the cached history at once (not after the membership refetch)
   // and stop fetching this room until the screen is reopened.
   const [deniedChannel, setDeniedChannel] = useState<string | null>(null);
   const denied = deniedChannel === channelId;
@@ -56,6 +56,17 @@ export function useChannelChat({ channelId, channelUuid, communityUuid, enabled 
     forgetHistory();
   }, [channelId, forgetHistory]);
   const active = enabled && !denied;
+
+  // A 403 on a write only proves write access was lost: keep the history visible, disable the composer,
+  // and re-check access. If reading was revoked too, the message refetch 403s and the room is hidden.
+  const [writeDeniedChannel, setWriteDeniedChannel] = useState<string | null>(null);
+  const writeDenied = writeDeniedChannel === channelId;
+  const onWriteError = useCallback((error: unknown) => {
+    if (!isDenied(error)) return;
+    setWriteDeniedChannel(channelId);
+    void queryClient.invalidateQueries({ queryKey: communityKeys.mine }, { cancelRefetch: false });
+    void queryClient.invalidateQueries({ queryKey: key, exact: true }, { cancelRefetch: false });
+  }, [channelId, queryClient, key]);
 
   const query = useInfiniteQuery({
     queryKey: key,
@@ -111,24 +122,24 @@ export function useChannelChat({ channelId, channelUuid, communityUuid, enabled 
   const messages = useMemo(() => denied ? [] : flattenMessages(query.data?.pages.map((page) => page.messages)), [denied, query.data]);
 
   const send = useMutation({
-    onError: (error) => refreshDeniedAccess(error),
+    onError: (error) => onWriteError(error),
     mutationFn: (text: string) => sendChannelMessage(apiClient, channelUuid, { communityUuid, text: toRichText(text) }),
     onSuccess: (message) => upsert([message]),
   });
 
   const edit = useMutation({
-    onError: (error) => refreshDeniedAccess(error),
+    onError: (error) => onWriteError(error),
     mutationFn: ({ uuid, text }: { uuid: string; text: string }) => editChannelMessage(apiClient, uuid, toRichText(text)),
     onSuccess: (message) => upsert([message]),
   });
 
   const remove = useMutation({
-    onError: (error) => refreshDeniedAccess(error),
+    onError: (error) => onWriteError(error),
     mutationFn: (uuid: string) => deleteChannelMessage(apiClient, uuid).then(() => uuid),
     onSuccess: (uuid) => {
       queryClient.setQueryData<Pages>(key, (data) => data ? { ...data, pages: removeMessage(data.pages, uuid) } : data);
     },
   });
 
-  return { query, messages, connected, denied, send, edit, remove };
+  return { query, messages, connected, denied, writeDenied, send, edit, remove };
 }
