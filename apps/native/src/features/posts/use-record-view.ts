@@ -1,6 +1,7 @@
 import { type Post, recordPostView, type SelfResponse } from '@backspace/api-client';
 import { useQueryClient } from '@tanstack/react-query';
 import { useCallback } from 'react';
+import { cacheSession, isCacheSession } from '@/lib/api/cache-session';
 import { apiClient } from '@/lib/api/client';
 import { queryKeys } from '@/lib/api/query-keys';
 import { canReadPost, withViewCount } from './feed-core';
@@ -18,8 +19,9 @@ export function useRecordView() {
     const key = `${viewerUuid}:${post.id}`;
     if (viewed.has(key)) return;
     viewed.add(key);
+    const session = cacheSession();
     recordPostView(apiClient, post.id)
-      .then((viewCount) => updatePostInCaches(queryClient, post.id, (current) => withViewCount(current, viewCount)))
+      .then((viewCount) => isCacheSession(session) && updatePostInCaches(queryClient, post.id, (current) => withViewCount(current, viewCount)))
       // Best effort: forget it so a later view can retry.
       .catch(() => { viewed.delete(key); });
   }, [queryClient]);

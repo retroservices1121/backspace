@@ -2,17 +2,15 @@
 //   POST   /api/post/[id]/repost   -> create (idempotent via unique)
 //   DELETE /api/post/[id]/repost   -> remove
 // Response shape mirrors the like endpoint: {count, mine}.
+// Only posts the caller can see (same rule as feed + post detail) can be
+// reposted or have their counts read; removing your own repost always works.
 
 import { sendJson } from '@src/lib/sendJson';
 import prisma from '@src/api2/prisma';
+import { findEngageablePost, getCallerId, parseBigIntId } from '@src/api2/access';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
 
 const handler = createHandler();
-
-const resolveUserId = async (authId: string) => {
-  const user = await prisma.user.findUnique({ where: { authId }, select: { id: true } });
-  return user?.id;
-};
 
 const respond = async (postId: bigint, userId: bigint, res) => {
   const [count, mine] = await Promise.all([
@@ -28,10 +26,13 @@ const respond = async (postId: bigint, userId: bigint, res) => {
 handler
   .use(requireAuthMiddleware)
   .post(async (req, res) => {
-    const { id } = req.query;
-    const userId = await resolveUserId(req.authId);
+    const postId = parseBigIntId(req.query.id);
+    if (postId === null) return res.status(400).end();
+    const userId = await getCallerId(req.authId);
     if (!userId) return res.status(401).end();
-    const postId = BigInt(id as string);
+    if (!(await findEngageablePost(postId, userId, req.authId, { id: true }))) {
+      return res.status(404).end();
+    }
     try {
       await prisma.repost.create({ data: { postId, userId } });
     } catch (err: any) {
@@ -41,11 +42,15 @@ handler
     await respond(postId, userId, res);
   })
   .delete(async (req, res) => {
-    const { id } = req.query;
-    const userId = await resolveUserId(req.authId);
+    const postId = parseBigIntId(req.query.id);
+    if (postId === null) return res.status(400).end();
+    const userId = await getCallerId(req.authId);
     if (!userId) return res.status(401).end();
-    const postId = BigInt(id as string);
     await prisma.repost.deleteMany({ where: { postId, userId } });
+    // Counts are only returned for posts the caller can still see.
+    if (!(await findEngageablePost(postId, userId, req.authId, { id: true }))) {
+      return res.status(404).end();
+    }
     await respond(postId, userId, res);
   });
 

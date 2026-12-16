@@ -70,7 +70,8 @@ export function HomeFeedScreen() {
       posts={feed.posts}
       refreshing={refreshing}
       onRefresh={refresh}
-      onEndReached={() => { if (feed.hasNextPage && !feed.isFetchingNextPage) feed.fetchNextPage(); }}
+      // isFetching also covers refetches: fetchNextPage would cancel an in-flight refresh.
+      onEndReached={() => { if (feed.hasNextPage && !feed.isFetching) feed.fetchNextPage(); }}
       loadingMore={feed.isFetchingNextPage}
       empty={empty}
       bottomPadding={tabBarHeight + 16}

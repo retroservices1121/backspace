@@ -211,3 +211,14 @@ test('settings edits retain Slate and text changes require conversion confirmati
   assert.equal(postTextDraft(' @{sam} '), ' @{sam} ');
   assert.deepEqual(postTextEdit('old', ' new '), { text: 'new', losesFormatting: false });
 });
+
+test('resetCacheSession clears the cache and invalidates work started before sign-out', () => {
+  const { cacheSession, isCacheSession, resetCacheSession } = require('../dist/test-build/lib/api/cache-session.js');
+  let cleared = 0;
+  const before = cacheSession();
+  assert.equal(isCacheSession(before), true);
+  resetCacheSession({ clear: () => { cleared += 1; } });
+  assert.equal(cleared, 1);
+  assert.equal(isCacheSession(before), false);
+  assert.equal(isCacheSession(cacheSession()), true);
+});

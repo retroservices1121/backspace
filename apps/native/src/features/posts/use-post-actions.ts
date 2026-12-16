@@ -3,6 +3,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useRef } from 'react';
 import { Alert, Platform, Share } from 'react-native';
 import { useViewer } from '@/hooks/use-viewer';
+import { cacheSession, isCacheSession } from '@/lib/api/cache-session';
 import { apiClient } from '@/lib/api/client';
 import { queryKeys } from '@/lib/api/query-keys';
 import { isMine, withToggle } from './feed-core';
@@ -28,27 +29,32 @@ export function usePostActions(post: Post) {
   async function toggle(kind: Toggle) {
     if (pending.current.has(kind)) return;
     pending.current.add(kind);
+    const session = cacheSession();
+    // After sign-out the cache belongs to nobody: late answers from this request are dropped.
+    const update = (fn: (current: Post) => Post | null) => { if (isCacheSession(session)) updatePostInCaches(queryClient, post.id, fn); };
     const was = isMine(post, kind);
     const next = !was;
     const cancelled = await cancelPostFetches(queryClient, post.id);
-    updatePostInCaches(queryClient, post.id, (current) => withToggle(current, kind, next));
+    update((current) => withToggle(current, kind, next));
     try {
       if (kind === 'likes') {
         await setPostLike(apiClient, { postId: post.id, like: next });
         // Likes return no count. Reapply against any refetched rows before reconciling.
-        updatePostInCaches(queryClient, post.id, (current) => withToggle(current, kind, next));
+        if (!isCacheSession(session)) return;
+        update((current) => withToggle(current, kind, next));
         void queryClient.invalidateQueries({ queryKey: queryKeys.posts });
       } else {
         const call = kind === 'reposts' ? (next ? repostPost : unrepostPost) : (next ? bookmarkPost : unbookmarkPost);
         const result = await call(apiClient, post.id);
-        updatePostInCaches(queryClient, post.id, (current) => withToggle(current, kind, result.mine, result.count));
+        if (!isCacheSession(session)) return;
+        update((current) => withToggle(current, kind, result.mine, result.count));
         if (kind === 'bookmarks') queryClient.invalidateQueries({ queryKey: queryKeys.bookmarks });
       }
     } catch {
-      updatePostInCaches(queryClient, post.id, (current) => withToggle(current, kind, was));
+      update((current) => withToggle(current, kind, was));
     } finally {
       pending.current.delete(kind);
-      refetchCancelled(queryClient, cancelled);
+      if (isCacheSession(session)) refetchCancelled(queryClient, cancelled);
     }
   }
 
@@ -68,8 +74,10 @@ export function usePostActions(post: Post) {
         text: 'Delete',
         style: 'destructive',
         onPress: async () => {
+          const session = cacheSession();
           try {
             await deletePost(apiClient, post.id);
+            if (!isCacheSession(session)) return;
             updatePostInCaches(queryClient, post.id, () => null);
             // Refill shortened pages so a local deletion cannot signal end of feed.
             void queryClient.invalidateQueries({ queryKey: queryKeys.feeds });

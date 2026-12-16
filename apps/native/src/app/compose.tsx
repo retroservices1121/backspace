@@ -15,6 +15,7 @@ import { updatePostInCaches } from '@/features/posts/post-cache';
 import { canSubmitPost, type ChannelTarget, POST_COUNTER_THRESHOLD, POST_MAX_LENGTH, postableTargets } from '@/features/posts/post-targets-core';
 import { postTextDraft, postTextEdit } from '@/features/posts/rich-text-core';
 import { useViewer } from '@/hooks/use-viewer';
+import { cacheSession, isCacheSession } from '@/lib/api/cache-session';
 import { apiClient } from '@/lib/api/client';
 import { queryKeys } from '@/lib/api/query-keys';
 import { isPostAssetTooLarge, toPostMediaUpload } from '@/lib/media/post-media-upload';
@@ -89,15 +90,18 @@ function ComposerForm({ editing }: { editing: Post | null }) {
 
   const submit = useMutation({
     mutationFn: async (trimmed: string) => {
+      const session = cacheSession();
       if (editing) {
-        return updatePost(apiClient, { id: editing.id, text: trimmed, commentsEnabled, marketId: editing.gateMarketId ?? null });
+        return { session, post: await updatePost(apiClient, { id: editing.id, text: trimmed, commentsEnabled, marketId: editing.gateMarketId ?? null }) };
       }
       if (!viewer) throw new Error('Your profile is still loading. Try again.');
       const mediaId = asset ? await createPostMedia(apiClient, viewer.uuid, toPostMediaUpload(asset)) : undefined;
       const target: PostTarget = audience.kind === 'profile' ? { kind: 'profile' } : { kind: 'channel', communityId: audience.communityId, channelId: audience.channelId };
-      return createPost(apiClient, { text: trimmed, commentsEnabled, target, mediaId });
+      return { session, post: await createPost(apiClient, { text: trimmed, commentsEnabled, target, mediaId }) };
     },
-    onSuccess: (post) => {
+    onSuccess: ({ session, post }) => {
+      // Signed out while posting: the cache and this screen belong to the previous session.
+      if (!isCacheSession(session)) return;
       if (editing) updatePostInCaches(queryClient, post.id, () => post);
       else queryClient.invalidateQueries({ queryKey: queryKeys.feeds });
       if (!mountedRef.current) return;
@@ -156,7 +160,7 @@ function ComposerForm({ editing }: { editing: Post | null }) {
       <View style={styles.row}>
         <Avatar media={viewer?.avatar} size={42} />
         <View style={styles.main}>
-          {editing ? null : <Pressable accessibilityRole="button" accessibilityLabel={`Audience: ${audienceLabel}. Change audience`} onPress={() => setAudienceOpen(true)} style={styles.audience}>
+          {editing ? null : <Pressable accessibilityRole="button" accessibilityLabel={`Audience: ${audienceLabel}. Change audience`} accessibilityState={{ disabled: submit.isPending }} disabled={submit.isPending} onPress={() => setAudienceOpen(true)} style={styles.audience}>
             <Text numberOfLines={1} style={styles.audienceText}>{audienceLabel} ▾</Text>
           </Pressable>}
           <TextInput
@@ -165,6 +169,8 @@ function ComposerForm({ editing }: { editing: Post | null }) {
             multiline
             value={text}
             onChangeText={setText}
+            // Locked while posting: the request already carries this text, so later edits would be lost.
+            editable={!submit.isPending}
             maxLength={POST_MAX_LENGTH}
             placeholder={editing ? 'Edit your post' : 'What’s the take?'}
             placeholderTextColor={colors.ink3}
@@ -189,7 +195,7 @@ function ComposerForm({ editing }: { editing: Post | null }) {
       <View style={styles.toolbarRight}>
         {text.length > 0 && remaining < POST_COUNTER_THRESHOLD ? <Text style={[styles.counter, remaining < 0 && styles.counterOver]}>{remaining}</Text> : null}
         <Text style={styles.switchLabel}>Replies</Text>
-        <Switch accessibilityLabel="Allow replies" value={commentsEnabled} onValueChange={setCommentsEnabled} trackColor={{ true: colors.brand, false: colors.surfaceRaised }} thumbColor={colors.ink} />
+        <Switch accessibilityLabel="Allow replies" disabled={submit.isPending} value={commentsEnabled} onValueChange={setCommentsEnabled} trackColor={{ true: colors.brand, false: colors.surfaceRaised }} thumbColor={colors.ink} />
       </View>
     </View>
     <AudiencePicker visible={audienceOpen} targets={targets} value={audience} onClose={() => setAudienceOpen(false)} onChange={(next) => { setAudience(next); setAudienceOpen(false); }} />

@@ -20,6 +20,7 @@
     "src/lib/media/media-url-core.ts",
     "src/features/posts/feed-core.ts",
     "src/features/posts/rich-text-core.ts",
-    "src/features/posts/post-targets-core.ts"
+    "src/features/posts/post-targets-core.ts",
+    "src/lib/api/cache-session.ts"
   ]
 }

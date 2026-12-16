@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useSession } from '@/auth/session';
 import { useMe } from '@/hooks/use-me';
+import { resetCacheSession } from '@/lib/api/cache-session';
 import { isOnboardingComplete } from '@/lib/onboarding-core';
 
 /**
@@ -55,7 +56,7 @@ export function AuthGateProvider({ children }: { children: ReactNode }) {
     setEndError(null);
     try {
       await logout();
-      queryClient.clear();
+      resetCacheSession(queryClient);
     } catch (error) {
       setEndError(error instanceof Error ? error.message : 'Could not sign out.');
       throw error;

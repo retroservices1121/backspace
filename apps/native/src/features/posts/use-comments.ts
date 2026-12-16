@@ -1,6 +1,7 @@
 import { type Comment, createComment, deleteComment, getComments, likeComment, unlikeComment } from '@backspace/api-client';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRef } from 'react';
+import { cacheSession, isCacheSession } from '@/lib/api/cache-session';
 import { apiClient } from '@/lib/api/client';
 import { queryKeys } from '@/lib/api/query-keys';
 import { type Identified, mapPostInData, withCommentDelta, withCommentLike } from './feed-core';
@@ -24,12 +25,19 @@ function updateComment(list: Comment[] | undefined, id: string, fn: (comment: Co
 export function useCreateComment(postId: string) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (text: string) => createComment(apiClient, { postId, text }),
-    onSuccess: async (comment) => {
+    // The cache session is captured when the request starts: a reply that lands after sign-out must not
+    // repopulate the cleared cache (this callback runs even after the screen unmounts).
+    mutationFn: async (text: string) => {
+      const session = cacheSession();
+      return { session, comment: await createComment(apiClient, { postId, text }) };
+    },
+    onSuccess: async ({ session, comment }) => {
+      if (!isCacheSession(session)) return;
       const key = queryKeys.comments(postId);
       // An older in-flight GET would overwrite the appended reply when it lands; cancel it, then
       // append and refetch so the thread ends up server-authoritative either way.
       await queryClient.cancelQueries({ queryKey: key, exact: true });
+      if (!isCacheSession(session)) return;
       queryClient.setQueryData<Comment[]>(key, (old) => [...(old ?? []).filter((c) => c.id !== comment.id), comment]);
       updatePostInCaches(queryClient, postId, (post) => withCommentDelta(post, 1));
       void queryClient.invalidateQueries({ queryKey: key, exact: true });
@@ -48,25 +56,29 @@ export function useCommentActions(postId: string) {
   async function toggleLike(comment: Comment) {
     if (pending.current.has(comment.id)) return;
     pending.current.add(comment.id);
+    const session = cacheSession();
     const current = queryClient.getQueryData<Comment[]>(key)?.find((c) => c.id === comment.id) ?? comment;
     const was = current.likes.length > 0;
     // A thread refetch landing mid-request would overwrite the optimistic state; cancel and redo it.
     const wasFetching = queryClient.isFetching({ queryKey: key, exact: true }) > 0;
     await queryClient.cancelQueries({ queryKey: key, exact: true });
-    queryClient.setQueryData<Comment[]>(key, (old) => updateComment(old, comment.id, (c) => withCommentLike(c, !was)));
+    if (isCacheSession(session)) queryClient.setQueryData<Comment[]>(key, (old) => updateComment(old, comment.id, (c) => withCommentLike(c, !was)));
     try {
       const result = await (was ? unlikeComment : likeComment)(apiClient, comment.id);
+      if (!isCacheSession(session)) return;
       queryClient.setQueryData<Comment[]>(key, (old) => updateComment(old, comment.id, (c) => withCommentLike(c, result.mine, result.count)));
     } catch {
-      queryClient.setQueryData<Comment[]>(key, (old) => updateComment(old, comment.id, (c) => withCommentLike(c, was)));
+      if (isCacheSession(session)) queryClient.setQueryData<Comment[]>(key, (old) => updateComment(old, comment.id, (c) => withCommentLike(c, was)));
     } finally {
       pending.current.delete(comment.id);
-      if (wasFetching) void queryClient.invalidateQueries({ queryKey: key, exact: true });
+      if (wasFetching && isCacheSession(session)) void queryClient.invalidateQueries({ queryKey: key, exact: true });
     }
   }
 
   async function remove(comment: Comment) {
+    const session = cacheSession();
     await deleteComment(apiClient, comment.id);
+    if (!isCacheSession(session)) return;
     queryClient.setQueryData<Comment[]>(key, (old) => updateComment(old, comment.id, () => null));
     updatePostInCaches(queryClient, postId, (post) => withCommentDelta(post, -1));
   }
