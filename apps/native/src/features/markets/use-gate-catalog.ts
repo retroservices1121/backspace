@@ -31,11 +31,14 @@ export function useAnyGateMarket(id: string | null) {
   });
 }
 
-/** Recent posts about live markets (GET /markets/conversations). */
-export function useMarketConversations(enabled = true) {
+/**
+ * Recent posts about live markets (GET /markets/conversations), or about one market when `marketId` is
+ * given (server-side lookup, so attached posts show for Prediction and Event Contracts markets alike).
+ */
+export function useMarketConversations(marketId?: string, product?: GateProduct, enabled = true) {
   return useQuery({
-    queryKey: marketQueryKeys.conversations,
-    queryFn: () => getMarketConversations(apiClient),
+    queryKey: marketId ? marketQueryKeys.marketConversations(marketId, product) : marketQueryKeys.conversations,
+    queryFn: () => getMarketConversations(apiClient, marketId ? { marketId, product } : undefined),
     staleTime: 15_000,
     refetchInterval: 30_000,
     enabled,

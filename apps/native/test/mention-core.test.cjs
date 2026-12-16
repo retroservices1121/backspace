@@ -34,6 +34,13 @@ test('insertMention replaces the typed token and places the cursor after a space
   assert.deepEqual(insertMention('@joXX tail', { start: 0, query: 'jo' }, 3, 'jonas'), { text: '@jonas tail', cursor: 7 });
 });
 
+test('insertMention keeps punctuation and line breaks after the handle', () => {
+  assert.deepEqual(insertMention('@jo—thanks!', { start: 0, query: 'jo' }, 3, 'jonas'), { text: '@jonas —thanks!', cursor: 7 });
+  assert.deepEqual(insertMention('hi @jo, see you', { start: 3, query: 'jo' }, 6, 'jonas'), { text: 'hi @jonas , see you', cursor: 10 });
+  assert.deepEqual(insertMention('@jo\nnext line', { start: 0, query: 'jo' }, 3, 'jonas'), { text: '@jonas \nnext line', cursor: 7 });
+  assert.deepEqual(insertMention('@jo\n\nmore', { start: 0, query: 'jo' }, 3, 'jonas'), { text: '@jonas \n\nmore', cursor: 7 });
+});
+
 test('mentionSuggestions keeps username prefix matches, drops self and duplicates, caps the list', () => {
   const users = [
     { id: '1', username: 'Jonas' },

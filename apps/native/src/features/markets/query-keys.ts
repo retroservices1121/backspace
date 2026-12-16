@@ -8,4 +8,6 @@ export const marketQueryKeys = {
   market: (id: string, product: GateProduct) => ['gate-market', id, product] as const,
   /** GET /markets/conversations (Backspace server). */
   conversations: ['market-conversations'] as const,
+  /** GET /markets/conversations?marketId= for one market. */
+  marketConversations: (id: string, product: GateProduct | undefined) => ['market-conversations', id, product ?? 'any'] as const,
 };

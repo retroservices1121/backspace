@@ -32,10 +32,15 @@ export function mentionToken(username: string): string {
   return /^[A-Za-z0-9_]{2,}$/.test(username) ? `@${username}` : `@{${username}}`;
 }
 
-/** Replaces the active mention with the picked username plus a trailing space; returns the new text and cursor. */
+/**
+ * Replaces the active mention with the picked username plus a trailing space; returns the new text and
+ * cursor. Only the rest of the handle after the cursor is replaced (same characters `activeMention`
+ * accepts); everything else, including punctuation and line breaks, is kept. One existing space after
+ * the handle is reused instead of doubling it.
+ */
 export function insertMention(text: string, mention: ActiveMention, cursor: number, username: string): { text: string; cursor: number } {
   const token = `${mentionToken(username)} `;
-  const after = text.slice(cursor).replace(/^\S*\s?/, '');
+  const after = text.slice(cursor).replace(/^[A-Za-z0-9_.-]*/, '').replace(/^ /, '');
   const next = `${text.slice(0, mention.start)}${token}${after}`;
   return { text: next, cursor: mention.start + token.length };
 }

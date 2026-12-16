@@ -443,9 +443,12 @@ export function useStartConversation() {
     mutationFn: async (users: readonly DmUser[]): Promise<string> => {
       const session = cacheSession();
       if (users.length === 1) {
-        // Opened from a profile the list may not be loaded yet: fetch it so an existing 1:1 is reused.
-        const list = queryClient.getQueryData<Conversation[]>(conversationKeys.list)
-          ?? await queryClient.fetchQuery({ queryKey: conversationKeys.list, queryFn: () => getConversations(apiClient) }).catch(() => undefined);
+        // Always read the server's current list (staleTime 0): the cached one may be missing a
+        // conversation created since (an invalidated list is not refetched while the inbox is
+        // unmounted), and reusing it would start a duplicate 1:1. The cache is only a fallback.
+        const list = await queryClient
+          .fetchQuery({ queryKey: conversationKeys.list, queryFn: () => getConversations(apiClient), staleTime: 0 })
+          .catch(() => queryClient.getQueryData<Conversation[]>(conversationKeys.list));
         assertSession(session);
         const cached = findDirectConversation(list, meId, users[0].id);
         // The cache may be stale (someone else may have been added since): only reuse the thread if the

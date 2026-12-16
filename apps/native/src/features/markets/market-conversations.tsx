@@ -1,14 +1,16 @@
 import type { MarketConversation } from '@backspace/api-client';
 import { Image } from 'expo-image';
 import { type Href, router } from 'expo-router';
-import { useMemo } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { colors } from '@/constants/theme';
+import type { GateProduct } from '@/lib/gate';
 import { useMarketConversations } from './use-gate-catalog';
 
 type Props = {
   /** Only posts about this market (market detail); all market conversations otherwise (Markets tab). */
   marketId?: string;
+  /** Gate product of `marketId`, so the server looks it up in the right catalog. */
+  product?: GateProduct;
   /** Inset for the horizontal list so cards line up with the screen's content padding. */
   inset?: number;
 };
@@ -18,9 +20,9 @@ type Props = {
  * markets as a horizontal carousel. Each card opens the post; its footer opens the market. The empty
  * state invites a take, which opens the composer with the market attached when there is one.
  */
-export function MarketConversations({ marketId, inset = 0 }: Props) {
-  const query = useMarketConversations();
-  const posts = useMemo(() => (marketId ? (query.data ?? []).filter((post) => post.marketId === marketId) : query.data ?? []), [query.data, marketId]);
+export function MarketConversations({ marketId, product, inset = 0 }: Props) {
+  const query = useMarketConversations(marketId, product);
+  const posts = query.data ?? [];
   const compose: Href = marketId ? { pathname: '/compose', params: { market: marketId } } : '/compose';
 
   let body;
