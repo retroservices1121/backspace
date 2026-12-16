@@ -262,3 +262,10 @@ test('memberCountLabel and memberHandles', () => {
   assert.equal(core.memberHandles([ADA, { username: '' }, BOB]), '@ada @bob');
   assert.equal(core.displayName({ username: '' }), 'Backspace member');
 });
+
+test('older reconciliation resumes above deleted boundaries without skipping history', () => {
+  const ids = new Set(['101', '99', '95', '94']);
+  assert.equal(core.reconcileCursor(ids, '99'), '99');
+  assert.equal(core.reconcileCursor(ids, '96'), '99');
+  assert.equal(core.reconcileCursor(ids, '102'), undefined);
+});

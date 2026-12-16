@@ -84,10 +84,7 @@ export function useChat() {
       // The event only announces a new message (no contents); read it through the member-checked API.
       pubsub.subscribe(channel, async () => {
         try {
-          const { status, data } = await ApiClient.Conversation.getMessages(conversationId);
-          if (status === 200) {
-            dispatch(messageActions.receiveMessages({ id: conversationId, messages: data.messages }));
-          }
+          await dispatch(messageActions.refreshMessages(conversationId)).unwrap();
         } catch (error) {
           console.error('Failed to load new messages', error);
         }

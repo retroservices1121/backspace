@@ -12,7 +12,7 @@ import { sendJson } from '@src/lib/sendJson';
 import HttpStatus from 'http-status-codes';
 
 import createHandler, { requireAuthMiddleware } from 'lib/nextconnect';
-import { paginate } from 'lib/pagination';
+import { MESSAGES_PER_FETCH } from 'lib/pagination';
 import { SendMessageInput } from 'types/requests/conversation';
 import { Rest } from 'types/utilityTypes';
 
@@ -40,7 +40,10 @@ handler.get(async (req: Rest<{ id: string, lastId: string }>, res) => {
       ...publicConversationInclude,
       messages: {
         ...publicConversationInclude.messages,
-        ...paginate(lastId),
+        // A deleted boundary must still return older messages. IDs auto-increment.
+        orderBy: { id: 'desc' },
+        take: MESSAGES_PER_FETCH,
+        where: lastId ? { id: { lt: BigInt(lastId) } } : undefined,
       },
     },
   });

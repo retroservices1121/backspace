@@ -32,6 +32,7 @@ import {
   mergeRefreshWindow,
   nextCursor,
   normalizeSearchQuery,
+  reconcileCursor,
   refreshStep,
   removeFromPages,
   replaceWithWindow,
@@ -190,15 +191,16 @@ export function useConversationThread(conversationId: string) {
       const data = queryClient.getQueryData<Pages>(key);
       if (!data || data.pages.length < 2 || refreshingRef.current || queryClient.isFetching({ queryKey: key })) return;
       const index = 1 + (olderTurn.current++ % (data.pages.length - 1));
-      const cursor = data.pageParams[index];
-      if (cursor === undefined) return;
+      const boundary = data.pageParams[index];
+      if (boundary === undefined) return;
       const original = queryClient.getQueryCache().find({ queryKey: key });
       const snapshot = loadedIds(data.pages);
+      const cursor = reconcileCursor(snapshot, boundary);
       fetchPage(conversationId, cursor).then((page) => {
         if (!original || original !== queryClient.getQueryCache().find({ queryKey: key })) return;
         queryClient.setQueryData<Pages>(key, (current) => {
           // Skip if history was restarted meanwhile (the page's range may no longer be loaded).
-          if (!current || !current.pageParams.includes(cursor)) return current;
+          if (!current || current.pageParams[index] !== boundary) return current;
           return { ...current, pages: mergeRefreshWindow(current.pages, page.messages, !page.hasMore, snapshot, cursor) };
         });
       }).catch(() => undefined);

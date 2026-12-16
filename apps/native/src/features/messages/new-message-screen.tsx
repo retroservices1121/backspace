@@ -1,17 +1,19 @@
-import type { DmUser } from '@backspace/api-client';
-import { type InfiniteData, useQueryClient } from '@tanstack/react-query';
+import { getConversation, type DmUser } from '@backspace/api-client';
+import { useQuery } from '@tanstack/react-query';
 import { router } from 'expo-router';
 import { useMemo, useState } from 'react';
 import { ActivityIndicator, Alert, FlatList, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { SearchIcon } from '@/components/icons';
 import { colors } from '@/constants/theme';
+import { EmptyState, LoadingState } from '@/components/screen-state';
+import { apiClient } from '@/lib/api/client';
 import { conversationKeys } from '@/lib/api/query-keys';
 import { UserAvatar } from './avatar';
 import { CheckIcon, CloseIcon } from './icons';
-import { displayName, filterCandidates, toggleSelection } from './messages-core';
+import { conversationTitle, displayName, filterCandidates, memberHandles, toggleSelection } from './messages-core';
 import { MessagesStackHeader } from './stack-header';
-import { AddMembersError, type DmPage, useAddConversationMembers, useMyId, useStartConversation, useUserSearch } from './use-messages';
+import { AddMembersError, useAddConversationMembers, useMyId, useStartConversation, useUserSearch } from './use-messages';
 
 /**
  * Pick people by username search, then start a conversation (web `newConversation` + member adds).
@@ -19,7 +21,13 @@ import { AddMembersError, type DmPage, useAddConversationMembers, useMyId, useSt
  */
 export function NewMessageScreen({ conversationId }: { conversationId?: string }) {
   const insets = useSafeAreaInsets();
-  const queryClient = useQueryClient();
+  const target = useQuery({
+    queryKey: [...conversationKeys.thread(conversationId ?? ''), 'picker'],
+    queryFn: () => getConversation(apiClient, conversationId ?? ''),
+    enabled: !!conversationId,
+    staleTime: 0,
+    retry: false,
+  });
   const meId = useMyId();
   const [text, setText] = useState('');
   const [selected, setSelected] = useState<DmUser[]>([]);
@@ -29,13 +37,18 @@ export function NewMessageScreen({ conversationId }: { conversationId?: string }
   const add = useAddConversationMembers(conversationId ?? '');
   const busy = start.isPending || add.isPending;
 
-  const existingIds = useMemo(() => {
-    if (!conversationId) return [];
-    const thread = queryClient.getQueryData<InfiniteData<DmPage>>(conversationKeys.thread(conversationId));
-    return thread?.pages[0]?.conversation.members.map((member) => member.id) ?? [];
-  }, [conversationId, queryClient]);
+  const existingIds = useMemo(() => target.data?.members.map((member) => member.id) ?? [], [target.data]);
   const results = useMemo(() => filterCandidates(search.data, meId, existingIds), [search.data, meId, existingIds]);
   const selectedIds = useMemo(() => new Set(selected.map((user) => user.id)), [selected]);
+
+  if (conversationId && (!target.isFetchedAfterMount || !target.data || target.isError)) {
+    return <View style={[styles.screen, { paddingTop: insets.top }]}>
+      <MessagesStackHeader title="Add people" backLabel="Cancel" />
+      {target.isError
+        ? <EmptyState title="Conversation unavailable" message="Could not load the members." onRetry={() => void target.refetch()} />
+        : <LoadingState label="Loading conversation" />}
+    </View>;
+  }
 
   const toggle = (user: DmUser) => { setError(null); setSelected((current) => toggleSelection(current, user)); };
 
@@ -78,6 +91,11 @@ export function NewMessageScreen({ conversationId }: { conversationId?: string }
         {busy ? <ActivityIndicator color={colors.ink} size="small" /> : <Text style={styles.actionText}>{actionLabel}</Text>}
       </Pressable>}
     />
+    {conversationId && target.data ? <View style={styles.target}>
+      <Text style={styles.name} numberOfLines={2}>{conversationTitle(target.data, meId)}</Text>
+      <Text style={styles.handle} numberOfLines={2}>{memberHandles(target.data.members)}</Text>
+      <Text style={styles.handle}>New members can read earlier messages.</Text>
+    </View> : null}
     <View style={styles.searchRow}>
       <SearchIcon color={colors.ink3} width={18} height={18} />
       <TextInput
@@ -129,6 +147,7 @@ const styles = StyleSheet.create({
   action: { minWidth: 64, height: 34, borderRadius: 17, backgroundColor: colors.brand, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 14, marginRight: 4 },
   actionDisabled: { opacity: 0.45 },
   actionText: { color: colors.ink, fontWeight: '800', fontSize: 14 },
+  target: { paddingHorizontal: 16, paddingTop: 8 },
   searchRow: { flexDirection: 'row', alignItems: 'center', gap: 10, margin: 12, paddingHorizontal: 14, height: 44, borderRadius: 22, borderWidth: 1, borderColor: colors.lineStrong, backgroundColor: colors.surface },
   searchInput: { flex: 1, color: colors.ink, fontSize: 15, paddingVertical: 0 },
   chipBar: { flexGrow: 0 },

@@ -12,6 +12,7 @@ import axios from '@src/lib/axios';
 
 import type { MessageUnion } from 'types/legacy-aliases';
 import ApiClient from 'lib/apiClient';
+import { fetchMessageWindow } from 'lib/messageRefresh';
 import { MESSAGES_PER_FETCH } from 'lib/pagination';
 import { Conversation } from 'types/prisma';
 import { sortByCreatedAt } from 'utils/sorting';
@@ -60,6 +61,20 @@ const paginateMessages = createAsyncThunk(
   },
 );
 
+const refreshMessages = createAsyncThunk(
+  `${NAMESPACE}/refreshMessages`,
+  async (id: bigint, { dispatch, getState }) => {
+    const thread = (getState() as RootState).message.conversations[id.toString()];
+    if (!thread) return;
+    const messages = await fetchMessageWindow(thread.newestSyncedId, async (cursor) => {
+      const { data, status } = await ApiClient.Conversation.getMessages(id, cursor);
+      if (status !== 200) throw new Error('Failed to refresh messages');
+      return data.messages;
+    });
+    dispatch(messageActions.receiveMessages({ id, messages, synced: true }));
+  },
+);
+
 const sendMessage = createAsyncThunk(
   `${NAMESPACE}/sendMessage`,
   async ({ text, media }: { text: string, media?: File }, { dispatch, getState }) => {
@@ -74,7 +89,7 @@ const sendMessage = createAsyncThunk(
     });
 
     if (status === 200) {
-      dispatch(messageActions.upsertMessages({
+      dispatch(messageActions.receiveMessages({
         id: convo.id,
         messages: [data],
       }));
@@ -141,6 +156,7 @@ const removeConversation = createAsyncThunk<void, bigint>(
 );
 
 type ConversationState = Conversation & {
+  newestSyncedId?: bigint;
   lastId: bigint;
   canPaginate: boolean;
   messages: Types.DirectMessage[];
@@ -182,6 +198,7 @@ export const directMessageSlice = createSlice({
     },
     upsertMessages(state, { payload: { id, messages } }: PayloadAction<{ id: bigint; messages: DirectMessage[] }>) {
       const conversation = state.conversations[id.toString()];
+      if (conversation.newestSyncedId == null) conversation.newestSyncedId = messages[0]?.id;
       if (messages.length < MESSAGES_PER_FETCH) {
         conversation.canPaginate = false;
       }
@@ -197,10 +214,14 @@ export const directMessageSlice = createSlice({
       // If len is 0, we still want to keep track of lastId
       conversation.lastId = messages[messages.length - 1]?.id || conversation.lastId;
     },
-    // Merge the newest page fetched after a realtime notice; pagination state (lastId/canPaginate) is untouched.
-    receiveMessages(state, { payload: { id, messages } }: PayloadAction<{ id: bigint; messages: DirectMessage[] }>) {
+    // Local sends never advance the server-confirmed boundary or the older-page cursor.
+    receiveMessages(state, { payload: { id, messages, synced } }: PayloadAction<{ id: bigint; messages: DirectMessage[]; synced?: boolean }>) {
       const conversation = state.conversations[id.toString()];
       if (!conversation) return;
+      if (synced && messages.length && (conversation.newestSyncedId == null
+        || BigInt(messages[0].id) > BigInt(conversation.newestSyncedId))) {
+        conversation.newestSyncedId = messages[0].id;
+      }
       for (const msg of messages) {
         if (conversation.messages.findIndex(m => m.id === msg.id) === -1) {
           conversation.messages.push(msg);
@@ -238,6 +259,7 @@ export const messageActions = {
   changeConversation,
   newConversation,
   paginateMessages,
+  refreshMessages,
   removeConversation,
   removeUserFromConversation,
   sendMessage,

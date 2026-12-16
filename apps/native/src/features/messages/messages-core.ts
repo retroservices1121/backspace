@@ -106,6 +106,12 @@ export function minId(ids: Iterable<string>): string | undefined {
   return extremeId(ids, -1);
 }
 
+/** Resume just above a removed page boundary so the first surviving older message is included. */
+export function reconcileCursor(ids: ReadonlySet<string>, boundary: string): string | undefined {
+  if (ids.has(boundary)) return boundary;
+  return minId([...ids].filter((id) => compareIds(id, boundary) > 0));
+}
+
 /**
  * After fetching one newest-first refresh page: `complete` when the server has nothing older (the
  * fetched window spans the whole thread), `reached` when the page reaches back to the newest message
