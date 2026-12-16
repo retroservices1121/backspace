@@ -4,6 +4,7 @@
 // Author(s): See Git History
 
 
+import { sendJson } from '@src/lib/sendJson';
 import prisma from '@src/api2/prisma';
 import { readablePost } from '@src/lib/postAccess';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
@@ -21,7 +22,7 @@ handler
     const like = await prisma.postLike.findFirst({
       where: { user: { authId: req.authId }, postId: BigInt(req.query.postId as string) },
     });
-    res.json(like);
+    sendJson(res, like);
   })
   .put(async (req, res) => {
     const { authId } = req;
@@ -41,7 +42,7 @@ handler
     const like = await prisma.postLike.create({
       data: { postId, userId: me.id, postOwnerId: post.authorId },
     });
-    return res.json(like);
+    return sendJson(res, like);
   });
 
 export default handler;

@@ -6,6 +6,7 @@
 // single-responsibility comments list. Comment likes live at
 // /api/comment/[id]/like.
 
+import { sendJson } from '@src/lib/sendJson';
 import { readablePost, publicUser } from '@src/lib/postAccess';
 import prisma from '@src/api2/prisma';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
@@ -27,7 +28,7 @@ handler
       },
       orderBy: { createdAt: 'asc' },
     });
-    res.json(comments);
+    sendJson(res, comments);
   });
 
 export default handler;

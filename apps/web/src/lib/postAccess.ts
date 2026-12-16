@@ -12,7 +12,7 @@ export function readablePost(authId: string): Prisma.PostWhereInput {
       ...roles.map(readPermission => ({
         message: { channel: {
           readPermission,
-          community: { members: readPermission === Permissions.EVERYONE
+          community: { archivedAt: null, members: readPermission === Permissions.EVERYONE
             ? { none: { user, role: Permissions.BLOCKED } }
             : { some: { user, role: { in: roles.filter(role => hasPermission(role, readPermission)) } } },
           },

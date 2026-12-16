@@ -4,7 +4,7 @@ import { Image } from 'expo-image';
 import { type ImagePickerAsset, launchImageLibraryAsync } from 'expo-image-picker';
 import { router, useLocalSearchParams } from 'expo-router';
 import { type ReactNode, useMemo, useState } from 'react';
-import { ActivityIndicator, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Avatar } from '@/components/avatar';
 import { CloseIcon, ImageIcon } from '@/components/icons';
@@ -13,7 +13,7 @@ import { canReadPost } from '@/features/posts/feed-core';
 import { colors } from '@/constants/theme';
 import { updatePostInCaches } from '@/features/posts/post-cache';
 import { canSubmitPost, type ChannelTarget, POST_COUNTER_THRESHOLD, POST_MAX_LENGTH, postableTargets } from '@/features/posts/post-targets-core';
-import { richTextToPlain } from '@/features/posts/rich-text-core';
+import { postTextDraft, postTextEdit } from '@/features/posts/rich-text-core';
 import { useViewer } from '@/hooks/use-viewer';
 import { apiClient } from '@/lib/api/client';
 import { queryKeys } from '@/lib/api/query-keys';
@@ -66,7 +66,7 @@ function ComposerForm({ editing }: { editing: Post | null }) {
   const queryClient = useQueryClient();
   const viewer = useViewer();
   const targets = useMemo(() => postableTargets(viewer?.memberships ?? []), [viewer?.memberships]);
-  const [text, setText] = useState(() => (editing ? richTextToPlain(editing.text) : ''));
+  const [text, setText] = useState(() => (editing ? postTextDraft(editing.text) : ''));
   const [commentsEnabled, setCommentsEnabled] = useState(editing ? editing.enableComments !== false : true);
   const [asset, setAsset] = useState<ImagePickerAsset | null>(null);
   const [audience, setAudience] = useState<Audience>({ kind: 'profile' });
@@ -75,8 +75,7 @@ function ComposerForm({ editing }: { editing: Post | null }) {
   const [pickError, setPickError] = useState<string | null>(null);
 
   const submit = useMutation({
-    mutationFn: async () => {
-      const trimmed = text.trim();
+    mutationFn: async (trimmed: string) => {
       if (editing) {
         return updatePost(apiClient, { id: editing.id, text: trimmed, commentsEnabled, marketId: editing.gateMarketId ?? null });
       }
@@ -91,6 +90,18 @@ function ComposerForm({ editing }: { editing: Post | null }) {
       close();
     },
   });
+
+  function save() {
+    const edit = editing ? postTextEdit(editing.text, text) : null;
+    if (edit?.losesFormatting) {
+      Alert.alert('Save as plain text?', 'Changing the text removes formatting and converts embedded links and mentions to plain text.', [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Save as plain text', onPress: () => submit.mutate(edit.text) },
+      ]);
+      return;
+    }
+    submit.mutate(edit?.text ?? text.trim());
+  }
 
   async function pickImage() {
     setPickError(null); setPicking(true);
@@ -114,7 +125,7 @@ function ComposerForm({ editing }: { editing: Post | null }) {
     <View style={styles.header}>
       <Pressable accessibilityRole="button" accessibilityLabel="Cancel" hitSlop={8} disabled={submit.isPending} onPress={close}><Text style={styles.cancel}>Cancel</Text></Pressable>
       <Text accessibilityRole="header" style={styles.headerTitle}>{title}</Text>
-      <Pressable accessibilityRole="button" accessibilityLabel={editing ? 'Update post' : 'Post'} accessibilityState={{ disabled: !canSubmit }} disabled={!canSubmit} onPress={() => submit.mutate()} style={[styles.post, !canSubmit && styles.disabled]}>
+      <Pressable accessibilityRole="button" accessibilityLabel={editing ? 'Update post' : 'Post'} accessibilityState={{ disabled: !canSubmit }} disabled={!canSubmit} onPress={save} style={[styles.post, !canSubmit && styles.disabled]}>
         {submit.isPending ? <ActivityIndicator color={colors.ink} /> : <Text style={styles.postText}>{editing ? 'Update' : 'Post'}</Text>}
       </Pressable>
     </View>

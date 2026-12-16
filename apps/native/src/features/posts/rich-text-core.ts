@@ -124,24 +124,34 @@ function isSlateNode(node: unknown): boolean {
     || (Array.isArray(node.children) && node.children.length > 0 && node.children.every(isSlateNode)));
 }
 
-/**
- * Parses stored post/comment text into blocks of segments. An array of Slate nodes is read as a Slate document;
- * anything else is plain text, one block per line.
- */
+function slateNodes(value: string): unknown[] | null {
+  if (!value.trimStart().startsWith('[')) return null;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return Array.isArray(parsed) && parsed.length && parsed.every(isSlateNode) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function postTextDraft(original: string) {
+  return slateNodes(original) ? richTextToPlain(original) : original;
+}
+
+/** Keep the original serialized document for settings-only edits. */
+export function postTextEdit(original: string, draft: string) {
+  const nodes = slateNodes(original);
+  const unchanged = draft === (nodes ? richTextToPlain(original) : original);
+  return { text: unchanged ? original : draft.trim(), losesFormatting: Boolean(nodes && !unchanged) };
+}
+
 export function parseRichText(value: string | null | undefined): RichBlock[] {
   if (!value) return [];
-  const trimmed = value.trim();
-  if (trimmed.startsWith('[')) {
-    try {
-      const parsed: unknown = JSON.parse(trimmed);
-      if (Array.isArray(parsed) && parsed.length > 0 && parsed.every(isSlateNode)) {
-        const blocks: RichBlock[] = [];
-        blocksFromNodes(parsed, blocks);
-        return trimBlocks(blocks);
-      }
-    } catch {
-      // Not JSON: plain text that happens to start with "[".
-    }
+  const nodes = slateNodes(value);
+  if (nodes) {
+    const blocks: RichBlock[] = [];
+    blocksFromNodes(nodes, blocks);
+    return trimBlocks(blocks);
   }
   return trimBlocks(value.split(/\r?\n/).map((line) => ({ segments: tokenizeText(line) })));
 }

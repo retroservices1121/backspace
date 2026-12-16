@@ -4,6 +4,7 @@
 // Author(s): See Git History
 
 
+import { sendJson } from '@src/lib/sendJson';
 import { Permissions, Prisma } from '@prisma/client';
 import prisma from '@src/api2/prisma';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
@@ -127,7 +128,7 @@ handler
         return res.status(HttpStatus.BAD_REQUEST).end();
     }
 
-    res.json(posts.map(publicPost));
+    sendJson(res, posts.map(publicPost));
 
   });
 

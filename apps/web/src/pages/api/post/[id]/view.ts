@@ -3,6 +3,7 @@
 // count). Client is expected to dedupe per page-load; the server
 // just trusts and increments.
 
+import { sendJson } from '@src/lib/sendJson';
 import prisma from '@src/api2/prisma';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
 
@@ -23,14 +24,14 @@ handler
         where: { id: postId },
         select: { viewCount: true },
       });
-      return res.json({ viewCount: current?.viewCount ?? 0 });
+      return sendJson(res, { viewCount: current?.viewCount ?? 0 });
     }
     const updated = await prisma.post.update({
       where: { id: postId },
       data: { viewCount: { increment: 1 } },
       select: { viewCount: true },
     });
-    res.json({ viewCount: updated.viewCount });
+    sendJson(res, { viewCount: updated.viewCount });
   });
 
 export default handler;

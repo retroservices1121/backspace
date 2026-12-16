@@ -4,6 +4,8 @@
 // Author(s): See Git History
 
 
+import { sendJson } from '@src/lib/sendJson';
+import { ownsPostPath } from '@src/lib/postMedia';
 import prisma from '@src/api2/prisma';
 import { Mention, MentionSource, NotificationType, Prisma } from '@prisma/client';
 import { hasPermission } from '@src/lib/role';
@@ -38,7 +40,7 @@ handler
       },
       include: postInclude(authId),
     });
-    res.json(post && publicPost(post));
+    sendJson(res, post && publicPost(post));
   })
   .post(async (req, res) => {
     await ensureGatePostReference();
@@ -63,6 +65,24 @@ handler
       const role = channel?.community.members[0]?.role;
       if (!channel || !role || role === 'BLOCKED' || !hasPermission(role, channel.readPermission)
         || !hasPermission(role, channel.writePermission)) return res.status(403).end();
+    }
+
+    let attachment: Prisma.MediaWhereInput | undefined;
+    if (typedBody.mediaId != null) {
+      const id = typedBody.mediaId;
+      if (!['string', 'number', 'bigint'].includes(typeof id) || !/^[1-9]\d{0,18}$/.test(String(id))
+        || BigInt(id) > BigInt('9223372036854775807')) return res.status(400).end();
+      const [owner, media] = await Promise.all([
+        prisma.user.findUnique({ where: { authId }, select: { uuid: true } }),
+        prisma.media.findUnique({ where: { id: BigInt(id) }, select: { host: true, path: true } }),
+      ]);
+      if (!owner || !media || !ownsPostPath(owner.uuid, media.host, media.path)) return res.status(403).end();
+      attachment = {
+        id: BigInt(id), type: 'POST', host: media.host, path: media.path,
+        postId: null, messageId: null, directMessageId: null, avatarUserId: null,
+        bannerUserId: null, avatarCommunityId: null, bannerCommunityId: null,
+      };
+      if (!await prisma.media.findFirst({ where: attachment, select: { id: true } })) return res.status(403).end();
     }
 
     // Auto-attach a Token from $SYMBOL mentions in the body when the
@@ -181,11 +201,6 @@ handler
             },
           },
         } : undefined, 
-      media: typedBody.mediaId ? {
-        connect: {
-          id: BigInt(typedBody.mediaId),
-        },
-      } : undefined,
       // Store only Gate's stable market identifier. Market metadata and
       // prices are fetched live when the post is rendered.
       gateMarketId: typedBody.marketId || undefined,
@@ -202,14 +217,25 @@ handler
         },
       } : undefined,
     };
-    const post = await prisma.post.create({
-      data: newPost,
-      // Return the full Post payload (author/avatar/message/community/
-      // channel/media) so the client can drop the row into the feed
-      // without a follow-up GET.
-      include: postInclude(authId),
-    });
-    res.json(post && publicPost(post));
+    if (!attachment) {
+      const post = await prisma.post.create({ data: newPost, include: postInclude(authId) });
+      return sendJson(res, publicPost(post));
+    }
+
+    // Repeat the conditions in the write so a concurrent claim rolls back the post.
+    const conflict = new Error('Media already attached');
+    try {
+      const post = await prisma.$transaction(async tx => {
+        const created = await tx.post.create({ data: newPost, select: { id: true } });
+        const claimed = await tx.media.updateMany({ where: attachment, data: { postId: created.id } });
+        if (claimed.count !== 1) throw conflict;
+        return tx.post.findUniqueOrThrow({ where: { id: created.id }, include: postInclude(authId) });
+      });
+      sendJson(res, publicPost(post));
+    } catch (error) {
+      if (error === conflict) return res.status(409).end();
+      throw error;
+    }
   })
   .put(async (req, res) => {
     await ensureGatePostReference();
@@ -246,7 +272,7 @@ handler
       data: update,
       include: postInclude(authId),
     });
-    res.json(post && publicPost(post));
+    sendJson(res, post && publicPost(post));
   })
   .delete(async (req, res) => {
     const {

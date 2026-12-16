@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 
 const { canReadPost, mapPostInData, mergeFeedPages, nextFeedCursor, prependToData, withCommentDelta, withCommentLike, withToggle, withViewCount } = require('../dist/test-build/features/posts/feed-core.js');
-const { parseRichText, richTextToPlain, tokenizeText, isSafeLink } = require('../dist/test-build/features/posts/rich-text-core.js');
+const { postTextDraft, postTextEdit, parseRichText, richTextToPlain, tokenizeText, isSafeLink } = require('../dist/test-build/features/posts/rich-text-core.js');
 const { canSubmitPost, postableTargets, POST_MAX_LENGTH } = require('../dist/test-build/features/posts/post-targets-core.js');
 
 const ids = (list) => list.map((item) => item.id);
@@ -175,4 +175,14 @@ test('composer excludes channels above the member’s read permission', () => {
   const community = { id: '2', name: 'group', channels: [channel] };
   assert.deepEqual(postableTargets([{ role: 'MEMBER', community }]), []);
   assert.equal(postableTargets([{ role: 'ADMIN', community }]).length, 1);
+});
+
+test('settings edits retain Slate and text changes require conversion confirmation', () => {
+  const original = JSON.stringify([{ children: [{ text: 'Hi ', bold: true }, { type: 'mention', user: 'sam', children: [{ text: '' }] }] }]);
+  const draft = postTextDraft(original);
+  assert.equal(draft, 'Hi @sam');
+  assert.deepEqual(postTextEdit(original, draft), { text: original, losesFormatting: false });
+  assert.deepEqual(postTextEdit(original, ' Hi! '), { text: 'Hi!', losesFormatting: true });
+  assert.equal(postTextDraft(' @{sam} '), ' @{sam} ');
+  assert.deepEqual(postTextEdit('old', ' new '), { text: 'new', losesFormatting: false });
 });

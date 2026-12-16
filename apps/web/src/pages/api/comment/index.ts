@@ -2,6 +2,7 @@
 // DELETE /api/comment?id=<id>   - delete one of your own comments
 // PATCH  /api/comment?id=<id>   - edit your own comment text
 
+import { sendJson } from '@src/lib/sendJson';
 import { readablePost, publicUser } from '@src/lib/postAccess';
 import prisma from '@src/api2/prisma';
 import { Prisma } from '@prisma/client';
@@ -54,7 +55,7 @@ handler
         likes: { where: { user: { authId } } },
       },
     });
-    return res.json(comment);
+    return sendJson(res, comment);
   })
   .patch(async (req, res) => {
     const { authId } = req;
@@ -74,7 +75,7 @@ handler
         likes: { where: { user: { authId } } },
       },
     });
-    res.json(comment);
+    sendJson(res, comment);
   })
   .delete(async (req, res) => {
     const commentId = BigInt(req.query.id as string);

@@ -2,6 +2,7 @@
 //   POST   /api/post/[id]/bookmark
 //   DELETE /api/post/[id]/bookmark
 
+import { sendJson } from '@src/lib/sendJson';
 import prisma from '@src/api2/prisma';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
 
@@ -20,7 +21,7 @@ const respond = async (postId: bigint, userId: bigint, res) => {
       select: { id: true },
     }),
   ]);
-  res.json({ count, mine: !!mine });
+  sendJson(res, { count, mine: !!mine });
 };
 
 handler

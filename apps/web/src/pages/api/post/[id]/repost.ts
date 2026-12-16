@@ -3,6 +3,7 @@
 //   DELETE /api/post/[id]/repost   -> remove
 // Response shape mirrors the like endpoint: {count, mine}.
 
+import { sendJson } from '@src/lib/sendJson';
 import prisma from '@src/api2/prisma';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
 
@@ -21,7 +22,7 @@ const respond = async (postId: bigint, userId: bigint, res) => {
       select: { id: true },
     }),
   ]);
-  res.json({ count, mine: !!mine });
+  sendJson(res, { count, mine: !!mine });
 };
 
 handler
