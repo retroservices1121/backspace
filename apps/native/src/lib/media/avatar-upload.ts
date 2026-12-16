@@ -1,7 +1,7 @@
 import { type AvatarUpload, MAX_AVATAR_BYTES } from '@backspace/api-client';
 import type { ImagePickerAsset } from 'expo-image-picker';
 
-const MIME_BY_EXTENSION: Record<string, string> = {
+export const MIME_BY_EXTENSION: Record<string, string> = {
   jpg: 'image/jpeg',
   jpeg: 'image/jpeg',
   png: 'image/png',
@@ -11,7 +11,7 @@ const MIME_BY_EXTENSION: Record<string, string> = {
   heif: 'image/heif',
 };
 
-function extensionOf(name: string | null | undefined): string | null {
+export function extensionOf(name: string | null | undefined): string | null {
   if (!name) return null;
   const base = name.split(/[?#]/)[0]?.split('/').pop() ?? '';
   const dot = base.lastIndexOf('.');

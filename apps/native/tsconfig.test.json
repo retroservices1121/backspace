@@ -1,5 +1,6 @@
 {
-  // Test build: compiles only the pure Gate client and onboarding rules (no Expo / React Native
+  // Test build: compiles only the pure modules (Gate client, onboarding rules, formatting, media URLs, feed/post
+  // helpers) (no Expo / React Native
   // imports) to CommonJS so `node --test` runs on Node >=18 without extra
   // dependencies. Output lives under dist/ (gitignored).
   "compilerOptions": {
@@ -12,5 +13,17 @@
     "rootDir": "src",
     "outDir": "dist/test-build"
   },
-  "files": ["src/lib/gate-core.ts", "src/lib/onboarding-core.ts", "src/features/profiles/profile-core.ts", "src/features/profiles/post-engagement-core.ts"]
+  "files": [
+    "src/lib/gate-core.ts",
+    "src/lib/onboarding-core.ts",
+    "src/lib/format-core.ts",
+    "src/lib/media/media-url-core.ts",
+    "src/features/posts/feed-core.ts",
+    "src/features/posts/rich-text-core.ts",
+    "src/features/posts/post-targets-core.ts",
+    "src/lib/api/cache-session.ts",
+    "src/features/communities/community-core.ts",
+    "src/features/profiles/profile-core.ts",
+    "src/features/profiles/post-engagement-core.ts"
+  ]
 }

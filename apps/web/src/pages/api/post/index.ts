@@ -4,17 +4,21 @@
 // Author(s): See Git History
 
 
+import { sendJson } from '@src/lib/sendJson';
+import { ownsPostPath } from '@src/lib/postMedia';
 import { canViewPost, getCallerId, getChannelAccess, parseBigIntId } from '@src/api2/access';
 import prisma from '@src/api2/prisma';
 import { Mention, MentionSource, NotificationType, Prisma } from '@prisma/client';
+import { ChannelTypeProperties } from '@src/types/channel';
 import { findMentions } from '@src/lib/mention';
 import { findTokenSymbols } from '@src/lib/tokenMention';
 import { ensureGatePostReference } from '@src/lib/markets/gatePostReference';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
 import { PostFormState } from '@src/types/post';
-import { publicPostInclude, redactPostAccuracy } from '@src/api2/publicSelects';
+import { postInclude, publicPost, readablePost } from '@src/lib/postAccess';
 
 export type PostBody = PostFormState & {
+  title?: string,
   id?: bigint, //needed for updates
   mediaId?: bigint
 };
@@ -29,25 +33,23 @@ handler
       authId,
     } = req;
     if (!id && !uuid) return res.status(400).end('id or uuid is required');
-    const post = await prisma.post.findUnique({
+    const postId = id ? parseBigIntId(id) : undefined;
+    if (postId === null) return res.status(400).end('invalid id');
+    const post = await prisma.post.findFirst({
       where: {
-        id: id ? BigInt(id as string) : undefined,
+        AND: readablePost(authId),
+        id: postId,
         uuid: uuid ? uuid as string : undefined,
       },
-      include: {
-        ...publicPostInclude,
-        likes:     { where: { user: { authId } } },
-        reposts:   { where: { user: { authId } } },
-        bookmarks: { where: { user: { authId } } },
-      },
+      include: postInclude(authId),
     });
     // Same visibility rule as the feeds (api2/access.ts visiblePostWhere),
     // so anything that appears in a feed can be opened. Hidden posts look
     // like missing ones (null).
     if (post && !(await canViewPost(post.id, await getCallerId(authId)))) {
-      return res.json(null);
+      return sendJson(res, null);
     }
-    res.json(redactPostAccuracy(post));
+    sendJson(res, post && publicPost(post));
   })
   .post(async (req, res) => {
     await ensureGatePostReference();
@@ -59,7 +61,7 @@ handler
 
     // Community posts: the caller must be allowed to write in the target
     // channel, and the community is taken from the channel (the client's
-    // community id is not trusted).
+    // community id is not trusted). Archived communities are read-only.
     let target: { channelId: bigint; communityId: bigint } | null = null;
     if (!typedBody.profile) {
       const channelId = parseBigIntId(typedBody.channel?.value?.id);
@@ -68,8 +70,30 @@ handler
       if (meId === null) return res.status(403).end('forbidden');
       const access = await getChannelAccess({ id: channelId }, meId);
       if (!access) return res.status(404).end('channel not found');
-      if (!access.canWrite) return res.status(403).end('forbidden');
+      if (!access.canWrite || !ChannelTypeProperties[access.channel.type].allowPosts) return res.status(403).end('forbidden');
+      const active = await prisma.community.count({
+        where: { id: access.channel.communityId, archivedAt: null },
+      });
+      if (!active) return res.status(403).end('forbidden');
       target = { channelId: access.channel.id, communityId: access.channel.communityId };
+    }
+
+    let attachment: Prisma.MediaWhereInput | undefined;
+    if (typedBody.mediaId != null) {
+      const id = typedBody.mediaId;
+      if (!['string', 'number', 'bigint'].includes(typeof id) || !/^[1-9]\d{0,18}$/.test(String(id))
+        || BigInt(id) > BigInt('9223372036854775807')) return res.status(400).end();
+      const [owner, media] = await Promise.all([
+        prisma.user.findUnique({ where: { authId }, select: { uuid: true } }),
+        prisma.media.findUnique({ where: { id: BigInt(id) }, select: { host: true, path: true } }),
+      ]);
+      if (!owner || !media || !ownsPostPath(owner.uuid, media.host, media.path)) return res.status(403).end();
+      attachment = {
+        id: BigInt(id), type: 'POST', host: media.host, path: media.path,
+        postId: null, messageId: null, directMessageId: null, avatarUserId: null,
+        bannerUserId: null, avatarCommunityId: null, bannerCommunityId: null,
+      };
+      if (!await prisma.media.findFirst({ where: attachment, select: { id: true } })) return res.status(403).end();
     }
 
     // Auto-attach a Token from $SYMBOL mentions in the body when the
@@ -188,11 +212,6 @@ handler
             },
           },
         } : undefined, 
-      media: typedBody.mediaId ? {
-        connect: {
-          id: BigInt(typedBody.mediaId),
-        },
-      } : undefined,
       // Store only Gate's stable market identifier. Market metadata and
       // prices are fetched live when the post is rendered.
       gateMarketId: typedBody.marketId || undefined,
@@ -209,19 +228,28 @@ handler
         },
       } : undefined,
     };
-    const post = await prisma.post.create({
-      data: newPost,
+    if (!attachment) {
       // Return the full Post payload (author/avatar/message/community/
       // channel/media) so the client can drop the row into the feed
       // without a follow-up GET.
-      include: {
-        ...publicPostInclude,
-        likes:     { where: { user: { authId } } },
-        reposts:   { where: { user: { authId } } },
-        bookmarks: { where: { user: { authId } } },
-      },
-    });
-    res.json(redactPostAccuracy(post));
+      const post = await prisma.post.create({ data: newPost, include: postInclude(authId) });
+      return sendJson(res, publicPost(post));
+    }
+
+    // Repeat the conditions in the write so a concurrent claim rolls back the post.
+    const conflict = new Error('Media already attached');
+    try {
+      const post = await prisma.$transaction(async tx => {
+        const created = await tx.post.create({ data: newPost, select: { id: true } });
+        const claimed = await tx.media.updateMany({ where: attachment, data: { postId: created.id } });
+        if (claimed.count !== 1) throw conflict;
+        return tx.post.findUniqueOrThrow({ where: { id: created.id }, include: postInclude(authId) });
+      });
+      sendJson(res, publicPost(post));
+    } catch (error) {
+      if (error === conflict) return res.status(409).end();
+      throw error;
+    }
   })
   .put(async (req, res) => {
     await ensureGatePostReference();
@@ -235,8 +263,8 @@ handler
     const postId = parseBigIntId(typedBody.id);
     if (postId === null) return res.status(400).end('invalid id');
     const meId = await getCallerId(authId);
-    const existing = await prisma.post.findUnique({
-      where: { id: postId },
+    const existing = await prisma.post.findFirst({
+      where: { AND: readablePost(authId), id: postId },
       select: { authorId: true, message: { select: { channelId: true } } },
     });
     if (!existing) return res.status(404).end('post not found');
@@ -245,12 +273,14 @@ handler
     // Check the stored channel, since permissions can change after publication.
     if (existing.message) {
       const access = await getChannelAccess({ id: existing.message.channelId }, meId);
-      if (!access?.canWrite) return res.status(403).end('forbidden');
+      if (!access?.canWrite || !ChannelTypeProperties[access.channel.type].allowPosts) return res.status(403).end('forbidden');
     }
 
     const update : Prisma.PostUpdateInput & { gateMarketId?: string | null } = {
       text: typedBody.text,
       enableComments: typedBody.commentsEnabled,
+      edited: true,
+      message: existing.message ? { update: { text: typedBody.text } } : undefined,
       gateMarketId: typedBody.marketId || null,
     };
     const post = await prisma.post.update({
@@ -258,39 +288,36 @@ handler
         id: postId,
       },
       data: update,
-      include: {
-        ...publicPostInclude,
-        likes:     { where: { user: { authId } } },
-        reposts:   { where: { user: { authId } } },
-        bookmarks: { where: { user: { authId } } },
-      },
+      include: postInclude(authId),
     });
-    res.json(redactPostAccuracy(post));
+    sendJson(res, publicPost(post));
   })
   .delete(async (req, res) => {
     const {
       query: { id },
       authId,
     } = req;
-    const post = await prisma.post.findUnique({
-      where: {
-        id: BigInt(id as string),
-      },
-      include: {
-        author: true,
-      },
-    });
-    //@ts-ignore idk why authId is showing an error here
-    if (authId && post?.author?.authId  === authId) {
-      await prisma.post.delete({
-        where: {
-          id: BigInt(id as string),
-        },
+    const postId = parseBigIntId(id);
+    if (postId === null) return res.status(400).end('invalid id');
+    const meId = await getCallerId(authId);
+    if (meId === null) return res.status(403).end('forbidden');
+
+    const deleted = await prisma.$transaction(async tx => {
+      const post = await tx.post.findUnique({
+        where: { id: postId },
+        select: { authorId: true },
       });
-      res.end('Post Deleted');
-    } else {
-      throw new Error('Author does not match authId');
-    }
+      if (post?.authorId !== meId) return false;
+
+      const { messageId } = await tx.post.delete({
+        where: { id: postId },
+        select: { messageId: true },
+      });
+      if (messageId !== null) await tx.message.delete({ where: { id: messageId } });
+      return true;
+    });
+    if (!deleted) return res.status(404).end('post not found');
+    res.end('Post Deleted');
   });
 
 export default handler;
