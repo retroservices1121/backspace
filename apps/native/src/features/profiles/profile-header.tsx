@@ -7,6 +7,7 @@ import { LogoMark } from '@/components/icons';
 import { colors } from '@/constants/theme';
 import { FollowButton } from './follow-button';
 import { VerifiedBadge } from './icons';
+import { MessageButton } from './message-button';
 import { profileMediaUrl } from './media';
 import { MentionText } from './mention-text';
 import { ProfileAvatar } from './profile-avatar';
@@ -35,7 +36,7 @@ export function ProfileHeader({ profile, isSelf }: { profile: Profile; isSelf: b
         <View style={styles.actions}>
           {isSelf
             ? <Pressable accessibilityRole="button" accessibilityLabel="Edit profile" onPress={() => router.push('/settings/profile')} style={({ pressed }) => [styles.outline, pressed && styles.pressed]}><Text style={styles.outlineText}>Edit profile</Text></Pressable>
-            : <FollowButton accountId={profile.id} username={profile.username} />}
+            : <><MessageButton profile={profile} /><FollowButton accountId={profile.id} username={profile.username} /></>}
         </View>
       </View>
       <View style={styles.nameLine}>

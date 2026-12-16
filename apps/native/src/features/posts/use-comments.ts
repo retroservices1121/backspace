@@ -1,4 +1,4 @@
-import { type Comment, createComment, deleteComment, getComments, likeComment, unlikeComment } from '@backspace/api-client';
+import { type Comment, createComment, deleteComment, getComments, likeComment, unlikeComment, updateComment as patchComment } from '@backspace/api-client';
 import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRef } from 'react';
 import { profileKeys } from '@/features/profiles/query-keys';
@@ -56,7 +56,7 @@ export function useCreateComment(postId: string) {
   });
 }
 
-/** Like / unlike / delete for one reply, optimistic like web `useCommentRow`. */
+/** Like / unlike / edit / delete for one reply, optimistic like web `useCommentRow`. */
 export function useCommentActions(postId: string) {
   const queryClient = useQueryClient();
   const key = queryKeys.comments(postId);
@@ -97,5 +97,17 @@ export function useCommentActions(postId: string) {
     invalidateReplyLists(queryClient, postId);
   }
 
-  return { toggleLike, remove };
+  /** PATCH /comment?id= (web `useComment.edit`): saves new text and swaps in the server's row. */
+  async function edit(comment: Comment, text: string) {
+    const session = cacheSession();
+    const saved = await patchComment(apiClient, comment.id, text);
+    if (!isCacheSession(session)) return;
+    await queryClient.cancelQueries({ queryKey: key, exact: true });
+    if (!isCacheSession(session)) return;
+    queryClient.setQueryData<Comment[]>(key, (old) => updateComment(old, comment.id, (c) => ({ ...c, ...saved })));
+    void queryClient.invalidateQueries({ queryKey: profileKeys.replyTabs });
+    void queryClient.invalidateQueries({ queryKey: profileKeys.threadReplies(postId), exact: true });
+  }
+
+  return { toggleLike, remove, edit };
 }

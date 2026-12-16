@@ -54,6 +54,7 @@ export default function PostThreadScreen() {
     isAuthor={Boolean(viewerId && viewerId === item.author.id)}
     onToggleLike={commentActions.toggleLike}
     onDelete={commentActions.remove}
+    onEdit={commentActions.edit}
   />;
 
   if (!data) {

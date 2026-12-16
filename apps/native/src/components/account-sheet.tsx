@@ -6,6 +6,7 @@ import { useAuthGate } from '@/auth/auth-gate';
 import { Avatar } from '@/components/avatar';
 import { BagIcon, BookmarkIcon, CommunitiesIcon, HomeIcon, LogoutIcon, MarketsIcon, MessagesIcon, SettingsIcon, UserIcon } from '@/components/icons';
 import { colors } from '@/constants/theme';
+import { WalletIcon } from '@/features/settings/icons';
 import { useViewer } from '@/hooks/use-viewer';
 import { FEATURE_MARKETS } from '@/lib/flags';
 import { compactCount } from '@/lib/format-core';
@@ -21,6 +22,7 @@ const ITEMS: Item[] = [
   ] satisfies Item[] : []),
   { label: 'Communities', href: '/(tabs)/communities', icon: (c) => <CommunitiesIcon color={c} width={21} height={21} /> },
   { label: 'Messages', href: '/(tabs)/messages', icon: (c) => <MessagesIcon color={c} width={21} height={21} /> },
+  { label: 'Wallet', href: '/settings/wallet', icon: (c) => <WalletIcon color={c} width={21} height={21} /> },
   { label: 'Bookmarks', href: '/bookmarks', icon: (c) => <BookmarkIcon color={c} width={21} height={21} /> },
   { label: 'Settings', href: '/settings', icon: (c) => <SettingsIcon color={c} width={21} height={21} /> },
 ];

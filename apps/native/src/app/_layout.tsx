@@ -56,6 +56,8 @@ function RootStack() {
       <Stack.Screen name="settings/appearance" />
       <Stack.Screen name="settings/security" />
       <Stack.Screen name="settings/wallet" />
+      <Stack.Screen name="settings/account" />
+      <Stack.Screen name="settings/notifications" />
     </Stack.Protected>
   </Stack>;
 }

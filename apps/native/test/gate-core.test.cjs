@@ -109,3 +109,67 @@ test('a failed event lookup does not drop titled markets', async () => {
   assert.equal(market.question, 'Own question');
   assert.equal(market.eventTitle, null);
 });
+
+test('sortMarkets mirrors web /api/markets sorts', () => {
+  const { sortMarkets } = require('../dist/test-build/lib/gate-core.js');
+  const m = (id, volume, volume24h, closesAt) => ({ id, volume, volume24h, closesAt: closesAt ? new Date(closesAt) : null });
+  const rows = [m('a', 10, 1, '2027-03-01'), m('b', 30, 5, null), m('c', 20, 9, '2027-01-01'), m('d', 30, 5, '2027-02-01')];
+  const ids = (list) => list.map((row) => row.id).join('');
+  assert.equal(ids(sortMarkets(rows, 'trending')), 'cbda');
+  assert.equal(ids(sortMarkets(rows, 'volume')), 'bdca');
+  assert.equal(ids(sortMarkets(rows, 'volume_asc')), 'acbd');
+  assert.equal(ids(sortMarkets(rows, 'closing')), 'cdab');
+  assert.equal(ids(rows), 'abcd');
+});
+
+test('sortGroups orders events by summed volume or earliest close; leadMarket picks top 24h volume', () => {
+  const { sortGroups, leadMarket } = require('../dist/test-build/lib/gate-core.js');
+  const m = (id, volume, volume24h, closesAt) => ({ id, volume, volume24h, closesAt: closesAt ? new Date(closesAt) : null });
+  const g = (id, markets) => ({ id, title: id, category: 'x', imageUrl: null, markets, volume24h: markets.reduce((s, x) => s + x.volume24h, 0) });
+  const groups = [g('one', [m('1', 5, 1, '2027-05-01'), m('2', 5, 1, '2027-01-02')]), g('two', [m('3', 50, 3, '2027-02-01')]), g('three', [m('4', 1, 0, null)])];
+  const ids = (list) => list.map((row) => row.id).join(',');
+  assert.equal(ids(sortGroups(groups, 'trending')), 'two,one,three');
+  assert.equal(ids(sortGroups(groups, 'volume')), 'two,one,three');
+  assert.equal(ids(sortGroups(groups, 'volume_asc')), 'three,one,two');
+  assert.equal(ids(sortGroups(groups, 'closing')), 'one,two,three');
+  assert.equal(leadMarket(g('x', [m('p', 0, 1), m('q', 0, 4), m('r', 0, 4)])).id, 'q');
+});
+
+test('market search ignores short and stale input and preserves the settled query', () => {
+  const { marketSearchQuery } = require('../dist/test-build/lib/gate-core.js');
+  assert.equal(marketSearchQuery(' b ', 'b'), '');
+  assert.equal(marketSearchQuery('btc', 'bt'), '');
+  assert.equal(marketSearchQuery('', 'btc'), '');
+  assert.equal(marketSearchQuery(' AI ', 'AI'), 'AI');
+  assert.equal(marketSearchQuery('BTC & ETH', 'BTC & ETH'), 'BTC & ETH');
+});
+
+test('closingIn formats like web MarketPicker', () => {
+  const { closingIn } = require('../dist/test-build/lib/gate-core.js');
+  const now = new Date('2026-12-16T00:00:00Z');
+  assert.equal(closingIn(null, now), null);
+  assert.equal(closingIn(new Date('2026-12-15T00:00:00Z'), now), 'closed');
+  assert.equal(closingIn(new Date('2026-12-16T05:30:00Z'), now), '5h');
+  assert.equal(closingIn(new Date('2026-12-19T01:00:00Z'), now), '3d');
+});
+
+test('getMarketAnyProduct falls back to Event Contracts and reports the product', async () => {
+  const calls = [];
+  const fetchImpl = async (input) => {
+    const url = new URL(input);
+    calls.push(url.pathname);
+    if (url.pathname === '/api/v4/event_contracts/markets/ec1') {
+      return { ok: true, status: 200, json: async () => ({ ...TITLELESS, market_id: 'ec1', question: 'EC question' }) };
+    }
+    if (url.pathname.endsWith('/tokens/prices')) return { ok: true, status: 200, json: async () => ({ items: [] }) };
+    return { ok: false, status: 404, json: async () => ({}) };
+  };
+  const client = createGateClient(fetchImpl, BASES);
+  const market = await client.getMarketAnyProduct('ec1');
+  assert.equal(market.id, 'ec1');
+  assert.equal(market.product, 'event_contracts');
+  assert.ok(calls[0].startsWith('/api/v4/prediction/markets/ec1'), 'tries Prediction first');
+
+  const { client: prediction } = mockGate('prediction');
+  assert.equal((await prediction.getMarketAnyProduct('m1')).product, 'prediction');
+});

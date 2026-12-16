@@ -1,5 +1,4 @@
 import type { FeedFilter } from '@backspace/api-client';
-import { router } from 'expo-router';
 import { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -7,6 +6,8 @@ import { AppTopBar } from '@/components/app-top-bar';
 import { EmptyState, LoadingState } from '@/components/screen-state';
 import { colors } from '@/constants/theme';
 import { useTabBarHeight } from '@/hooks/use-tab-bar-height';
+import { FeedMarkets } from '@/features/markets/feed-markets';
+import { TrendingStrip } from '@/features/markets/trending-strip';
 import { FEATURE_MARKETS } from '@/lib/flags';
 import { PostList } from './post-list';
 import { useFeed } from './use-feed';
@@ -34,6 +35,8 @@ export function HomeFeedScreen() {
   const insets = useSafeAreaInsets();
   const { height: tabBarHeight } = useTabBarHeight();
   const [filter, setFilter] = useState<FeedFilter>('accuracy');
+  // The Markets tab shows Gate market cards inline (web Feed.tsx), not a post feed.
+  const [marketsTab, setMarketsTab] = useState(false);
   const feed = useFeed(filter);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -43,7 +46,8 @@ export function HomeFeedScreen() {
   }
 
   function select(tab: Tab) {
-    if (tab.key === 'markets') { router.navigate('/(tabs)/markets'); return; }
+    if (tab.key === 'markets') { setMarketsTab(true); return; }
+    setMarketsTab(false);
     setFilter(tab.key);
   }
 
@@ -58,7 +62,7 @@ export function HomeFeedScreen() {
     <View style={styles.tabsWrap}>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tabs} accessibilityRole="tablist">
         {TABS.map((tab) => {
-          const active = tab.key === filter;
+          const active = tab.key === 'markets' ? marketsTab : !marketsTab && tab.key === filter;
           return <Pressable key={tab.key} accessibilityRole="tab" accessibilityState={{ selected: active }} onPress={() => select(tab)} style={styles.tab}>
             <Text style={[styles.tabText, active && styles.tabTextActive]}>{tab.label}</Text>
             <View style={[styles.underline, active && styles.underlineActive]} />
@@ -66,7 +70,7 @@ export function HomeFeedScreen() {
         })}
       </ScrollView>
     </View>
-    <PostList
+    {FEATURE_MARKETS && marketsTab ? <FeedMarkets bottomPadding={tabBarHeight + 16} /> : <PostList
       key={filter}
       posts={feed.posts}
       refreshing={refreshing}
@@ -76,7 +80,9 @@ export function HomeFeedScreen() {
       loadingMore={feed.isFetchingNextPage}
       empty={empty}
       bottomPadding={tabBarHeight + 16}
-    />
+      // Web shows the trending-markets strip above every post feed (not on the Markets tab).
+      header={FEATURE_MARKETS ? <TrendingStrip /> : undefined}
+    />}
   </View>;
 }
 

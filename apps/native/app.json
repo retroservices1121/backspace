@@ -54,7 +54,7 @@
       [
         "expo-image-picker",
         {
-          "photosPermission": "Backspace uses your photo library so you can choose a profile photo and add images to posts.",
+          "photosPermission": "Backspace uses your photo library so you can choose a profile photo and add photos, GIFs and videos to posts.",
           "cameraPermission": false,
           "microphonePermission": false
         }

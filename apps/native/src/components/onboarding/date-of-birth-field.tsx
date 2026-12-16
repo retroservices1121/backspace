@@ -42,6 +42,8 @@ type Props = {
   error?: string | null;
   /** The date of birth is already saved on the account: show that instead of an empty field. */
   locked?: boolean;
+  /** Footer text when there is no error (defaults to "Required."). */
+  hint?: string;
 };
 
 /**
@@ -50,10 +52,10 @@ type Props = {
  * Material 3 dialog on Android). On web, where that picker has no implementation, it is a `YYYY-MM-DD`
  * text field.
  */
-export function DateOfBirthField({ value, onChange, disabled, error, locked }: Props) {
+export function DateOfBirthField({ value, onChange, disabled, error, locked, hint }: Props) {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<Date | null>(null);
-  const footer = <Text style={error ? styles.error : styles.hint} accessibilityLiveRegion="polite">{error ?? (locked ? 'Saved.' : 'Required.')}</Text>;
+  const footer = <Text style={error ? styles.error : styles.hint} accessibilityLiveRegion="polite">{error ?? (locked ? 'Saved.' : hint ?? 'Required.')}</Text>;
 
   if (locked) {
     return <View>

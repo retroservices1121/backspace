@@ -26,6 +26,9 @@
     "src/features/profiles/profile-core.ts",
     "src/features/profiles/post-engagement-core.ts",
     "src/features/settings/settings-core.ts",
-    "src/features/messages/messages-core.ts"
+    "src/features/messages/messages-core.ts",
+    "src/features/posts/mention-core.ts",
+    "src/lib/media/post-media-core.ts",
+    "src/features/settings/account-core.ts"
   ]
 }
