@@ -4,7 +4,9 @@ import type { ReactNode } from 'react';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useSession } from '@/auth/session';
 import { useMe } from '@/hooks/use-me';
+import { resetCacheSession } from '@/lib/api/cache-session';
 import { isOnboardingComplete } from '@/lib/onboarding-core';
+import { disposeAblyClient } from '@/lib/realtime/ably';
 
 /**
  * Where the signed-in state says the person belongs. The root layout turns this into
@@ -55,7 +57,8 @@ export function AuthGateProvider({ children }: { children: ReactNode }) {
     setEndError(null);
     try {
       await logout();
-      queryClient.clear();
+      disposeAblyClient();
+      resetCacheSession(queryClient);
     } catch (error) {
       setEndError(error instanceof Error ? error.message : 'Could not sign out.');
       throw error;
@@ -66,6 +69,13 @@ export function AuthGateProvider({ children }: { children: ReactNode }) {
 
   const signedIn = session.ready && Boolean(session.user);
   const unauthorized = signedIn && me.isError && isApiError(me.error) && me.error.status === 401;
+
+  // Refresh rejection can end the session without going through signOut.
+  useEffect(() => {
+    if (!session.ready || signedIn) return;
+    disposeAblyClient();
+    resetCacheSession(queryClient);
+  }, [session.ready, signedIn, queryClient]);
 
   // A 401 from /user/self means the server no longer accepts this session: clear it so the person
   // lands on sign-in instead of looping on a screen that cannot load.
@@ -93,11 +103,11 @@ export function AuthGateProvider({ children }: { children: ReactNode }) {
 }
 
 /** Path the gate sends a person to for a given status, or null when the entry screen should render its own state. */
-export function gateHome(status: GateStatus): '/sign-in' | '/onboarding' | '/(tabs)/communities' | null {
+export function gateHome(status: GateStatus): '/sign-in' | '/onboarding' | '/(tabs)/home' | null {
   switch (status) {
     case 'signed-out': return '/sign-in';
     case 'needs-onboarding': return '/onboarding';
-    case 'ready': return '/(tabs)/communities';
+    case 'ready': return '/(tabs)/home';
     default: return null;
   }
 }

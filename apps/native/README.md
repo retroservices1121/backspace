@@ -13,7 +13,8 @@ It does not wrap the existing website. Screens are built with React Native compo
 - Backspace's own sign-in (Sign in with Apple, Google, emailed 6-digit code) with tokens in `expo-secure-store`
 - Sign-in is required: every tab and screen sits behind one auth gate
 - Onboarding (profile photo, username, display name, date of birth) for people without a Backspace profile
-- Communities, Messages and Profile tabs
+- Home feed (For you / Discover / Following / Communities), post threads with replies, a composer, likes, reposts, bookmarks, views and share
+- Home, Communities, compose (+), Messages and Profile tabs, plus an account sheet from the Home avatar
 - Profile reads the Backspace user from `GET /api/user/self`
 - Shared brand tokens (`@backspace/shared`) and typed API client (`@backspace/api-client`)
 - Gate markets and portfolio, behind a feature flag (off by default)
@@ -25,9 +26,20 @@ Routes live in `src/app/` (Expo Router):
 
 | Route | What it is |
 | --- | --- |
-| `index.tsx` | Gate entry and fallback (never protected). Forwards to `/sign-in`, `/onboarding` or `/(tabs)/communities`; otherwise shows the branded loading state or a retry state |
+| `index.tsx` | Gate entry and fallback (never protected). Forwards to `/sign-in`, `/onboarding` or `/(tabs)/home`; otherwise shows the branded loading state or a retry state |
 | `sign-in.tsx` | Heading is the Backspace wordmark with "Sign in to Backspace". "Continue with Apple" (iOS), "Continue with Google" (only when configured and Apple is available on iOS), and email + 6-digit code. Android offers email only. No close/back control |
 | `onboarding.tsx` | First-run profile setup (photo, username, display name, date of birth). No tab bar, no back control |
+| `(tabs)/home/` | Home tab (own Stack): top bar (wordmark + avatar → account sheet), feed filter strip (For you · Discover · Following · Communities, plus Markets with the flag), infinite post list with pull-to-refresh |
+| `(tabs)/communities/` | Communities tab (own Stack; placeholder) |
+| `(tabs)/new-post.tsx` | Route behind the centre "+" tab; its button opens `/compose` instead (a direct link redirects to Home) |
+| `(tabs)/messages/` | Messages tab (own Stack; placeholder) |
+| `(tabs)/profile/` | Profile tab (own Stack): name, @username, sign out |
+| `post/[uuid].tsx` | Post thread: the post, replies (like; long-press your own to delete) and a docked reply box. Records a view |
+| `compose.tsx` | Composer modal: text (12,000 characters), one image, audience (timeline or a community channel you can write to), replies toggle. `?edit=<uuid>` edits your own post |
+| `bookmarks.tsx` | Your bookmarked posts |
+| `settings.tsx` | Settings placeholder (account email, sign out) |
+| `u/[username].tsx` | Profile stub for @mentions and post authors |
+| `(tabs)/markets.tsx`, `(tabs)/portfolio.tsx`, `market/[id].tsx` | Thin routes for the markets feature; redirect to `/` when the flag is off |
 | `(tabs)/communities/` | Communities tab (own Stack) |
 | `(tabs)/messages/` | Messages tab (own Stack) |
 | `(tabs)/profile/` | Profile tab (own Stack): name, @username, Settings, sign out |
@@ -39,11 +51,11 @@ Routes live in `src/app/` (Expo Router):
 | `settings/wallet.tsx` | Read-only wallet addresses (`GET /wallets` plus the CDP wallet address even when trading is inactive from `GET /native/markets/account`, ordered by `GET /users/me/primary-wallet`) with copy; Gate copy and Trading wallet/Portfolio links only when the markets flag is on |
 | `(tabs)/markets.tsx`, `(tabs)/portfolio.tsx`, `market/[id].tsx`, `market/funding.tsx` | Thin routes for the markets feature; redirect to `/` when the flag is off |
 
-The tab bar is **Communities · Messages · Profile**. With the markets flag on it is **Communities · Messages · Markets · Portfolio · Profile**. Tab bar height and padding follow the device safe-area insets. Android hardware back uses the default tab `backBehavior` (`firstRoute`; `(tabs)/_layout.tsx` does not override it):
+The tab bar mirrors the web mobile bar: **Home · Communities · + · Messages · Profile**. With the markets flag on it is **Home · Markets · + · Portfolio · Profile**, and Communities and Messages move to the account sheet. The centre **+** opens the composer modal. The Profile tab shows your avatar. Tab bar height and padding follow the device safe-area insets. Android hardware back uses the default tab `backBehavior` (`firstRoute`; `(tabs)/_layout.tsx` does not override it):
 
 - Inside a tab, back first pops that tab's own stack.
-- At the root of Messages or Profile (or Markets/Portfolio with the flag on), back switches to the Communities tab instead of exiting.
-- At the root of Communities, back exits the app.
+- At the root of any other tab, back switches to the Home tab instead of exiting.
+- At the root of Home, back exits the app.
 
 ## Settings
 
@@ -70,14 +82,17 @@ Signed-out people cannot open any tab. `AuthGateProvider` (`src/auth/auth-gate.t
 | `loading` | Session restoring, or `useMe` has not answered yet | `index` only (branded wordmark + spinner; the tabs never flash) |
 | `signed-out` | No session (including when sign-in is not configured) | `/sign-in` |
 | `needs-onboarding` | `useMe()` succeeded with JSON `null` (no User row), or with a User row missing any of avatar, username, display name or date of birth (`isOnboardingComplete()` in `src/lib/onboarding-core.ts`) | `/onboarding` |
+| `ready` | Signed in with a complete Backspace profile (avatar, username, display name and date of birth saved) | `(tabs)` (Home, Communities, Messages, Profile, and Markets/Portfolio when flagged), `post/[uuid]`, `compose`, `bookmarks`, `settings`, `u/[username]` and `market/[id]` |
 | `ready` | Signed in with a complete Backspace profile (avatar, username, display name and date of birth saved) | `(tabs)` (Communities, Messages, Profile, and Markets/Portfolio when flagged), `bookmarks`, `settings/*`, `market/[id]` and `market/funding` |
 | `error` | `useMe()` failed with anything other than 401 | `index` only, with "Try again" and "Use a different account" (never the onboarding form) |
 | `expired` | `useMe()` returned 401 and clearing the session failed | `index` only, with "Sign in again" |
 
 A 401 from `/user/self` signs the person out automatically, so they land on sign-in.
 
-The root `Stack` wraps each group of routes in `Stack.Protected` keyed on that status. `index` is listed first and is never protected. Whenever a guard denies a route (cold start, deep link, hardware/system back, or a guard flipping), Expo Router falls back to `index`, which forwards to the right place. When a guard turns false, Expo Router also drops that route's history. So after sign-out, back cannot return to the tabs, and back cannot skip onboarding. A deep link opened while signed out or mid-onboarding is not resumed afterwards: the person lands on Communities.
+The root `Stack` wraps each group of routes in `Stack.Protected` keyed on that status. `index` is listed first and is never protected. Whenever a guard denies a route (cold start, deep link, hardware/system back, or a guard flipping), Expo Router falls back to `index`, which forwards to the right place. When a guard turns false, Expo Router also drops that route's history. So after sign-out, back cannot return to the tabs, and back cannot skip onboarding. A deep link opened while signed out or mid-onboarding is not resumed afterwards: the person lands on Home.
 
+- Sign-in has no close control. After sign-in succeeds, the sign-in guard turns off and the gate sends the person to onboarding or Home. A signed-in person who opens `/sign-in` is forwarded the same way.
+- Sign out (Profile, the account sheet, Settings, or "Use a different account" on onboarding/error) calls the gate's `signOut()`, which revokes the server session (`POST /api/auth/logout`), clears the stored tokens and the query cache, then replaces to `/sign-in`.
 - Sign-in has no close control. After sign-in succeeds, the sign-in guard turns off and the gate sends the person to onboarding or Communities. A signed-in person who opens `/sign-in` is forwarded the same way.
 - Sign out (Profile, Settings, Settings → Security, or "Use a different account" on onboarding/error) calls the gate's `signOut()`, which revokes the server session (`POST /api/auth/logout`), clears the stored tokens and the query cache, then replaces to `/sign-in`.
 

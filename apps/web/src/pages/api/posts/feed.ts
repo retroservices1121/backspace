@@ -24,31 +24,24 @@
 // channels the caller can read. Gated posts never leak through any
 // filter, and every post in a feed can be opened.
 
+import { sendJson } from '@src/lib/sendJson';
 import { Prisma } from '@prisma/client';
 import { getReadableChannelsForUser, publicPostWhere, visiblePostWhere } from '@src/api2/access';
 import prisma from '@src/api2/prisma';
-import { publicPostInclude, redactPostsAccuracy } from '@src/api2/publicSelects';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
 import { FilterOptions } from '@src/store/feedSlice';
 import HttpStatus from 'http-status-codes';
+
+import { postInclude, publicPost, readablePost } from '@src/lib/postAccess';
 
 const DEFAULT_PAGE_SIZE = 20;
 const MAX_PAGE_SIZE = 50;
 const FRESH_WINDOW_DAYS = 7;
 
-function feedInclude(authId: string) {
-  return Prisma.validator<Prisma.PostInclude>()({
-    ...publicPostInclude,
-    // Scope likes/reposts/bookmarks to the requesting user so the
-    // client gets a zero/one-element array per row meaning "is
-    // this mine." Counts come from _count regardless of viewer.
-    likes:     { where: { user: { authId } } },
-    reposts:   { where: { user: { authId } } },
-    bookmarks: { where: { user: { authId } } },
-  });
-}
-
-type FeedPost = Prisma.PostGetPayload<{ include: ReturnType<typeof feedInclude> }>;
+// Public field subsets (api2/publicSelects) plus likes/reposts/bookmarks
+// scoped to the requesting user, so each row carries a zero/one-element
+// array meaning "is this mine." Counts come from _count regardless of viewer.
+type FeedPost = Prisma.PostGetPayload<{ include: ReturnType<typeof postInclude> }>;
 
 const handler = createHandler();
 
@@ -75,35 +68,37 @@ handler
       select: { id: true, following: { select: { accountId: true } } },
     });
 
-    const base = Prisma.validator<Prisma.PostFindManyArgs>()({
+    const base = {
       take,
       ...(beforeStr ? { cursor: { id: BigInt(beforeStr) }, skip: 1 } : {}),
-      include: feedInclude(authId),
+      include: postInclude(authId),
       // id tiebreak keeps the order deterministic so cursors never skip
       // or repeat rows with identical createdAt.
       orderBy: [
         { createdAt: Prisma.SortOrder.desc },
         { id: Prisma.SortOrder.desc },
       ],
-    });
+    };
 
     const userId = user?.id ?? null;
     const publicVisibility = publicPostWhere(userId);
+    // Second, independent visibility rule (lib/postAccess): also hides
+    // posts in archived communities. Every filter must pass both.
+    const visible = readablePost(authId);
 
     let posts: FeedPost[] = [];
-
     switch (filter) {
       case FilterOptions.DISCOVER:
         posts = await prisma.post.findMany({
           ...base,
-          where: { OR: publicVisibility },
+          where: { AND: [{ OR: publicVisibility }, visible] },
         });
         break;
       case FilterOptions.RECENT: {
         // Everything the caller is allowed to see, newest first.
         posts = await prisma.post.findMany({
           ...base,
-          where: await visiblePostWhere(userId),
+          where: { AND: [await visiblePostWhere(userId), visible] },
         });
         break;
       }
@@ -118,6 +113,7 @@ handler
             AND: [
               { authorId: { in: user.following.map((follow) => follow.accountId) } },
               await visiblePostWhere(user.id),
+              visible,
             ],
           },
         });
@@ -129,7 +125,7 @@ handler
         const channelIds = (await getReadableChannelsForUser(user.id)).map((ch) => ch.id);
         posts = await prisma.post.findMany({
           ...base,
-          where: { message: { channelId: { in: channelIds } } },
+          where: { AND: [{ message: { channelId: { in: channelIds } } }, visible] },
         });
         break;
       }
@@ -155,6 +151,7 @@ handler
             { id: Prisma.SortOrder.desc },
           ],
           where: {
+            AND: visible,
             createdAt: { gte: since },
             OR: publicVisibility,
           },
@@ -167,7 +164,7 @@ handler
         return;
     }
 
-    res.json(redactPostsAccuracy(posts));
+    sendJson(res, posts.map(publicPost));
   });
 
 export default handler;

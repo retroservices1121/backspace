@@ -6,6 +6,7 @@
 import { MediaUse, StorageLocation } from '@prisma/client';
 import { authorizedCommunityMediaId, communityMediaRelation } from '@src/api2/communityMedia';
 import { createMedia, upsertMedia } from '@src/api2/media';
+import { ownsPostPath } from '@src/lib/postMedia';
 import prisma from '@src/api2/prisma';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
 import { sendJson } from '@src/lib/sendJson';
@@ -43,9 +44,13 @@ async function saveMedia(req: NextApiRequest & { authId: string }, res: NextApiR
       if (communityId === null) return forbidMediaWrite(res);
       relationId = communityId;
     } else {
-      const user = await prisma.user.findUnique({ where: { authId: req.authId }, select: { id: true } });
+      const user = await prisma.user.findUnique({ where: { authId: req.authId }, select: { id: true, uuid: true } });
       if (!user || Object.keys(req.query).some((key) =>
         key !== 'relationId' || !userRelation || req.query[key] !== user.id.toString())) {
+        return forbidMediaWrite(res);
+      }
+
+      if (type === MediaUse.POST && !ownsPostPath(user.uuid, host, path)) {
         return forbidMediaWrite(res);
       }
 

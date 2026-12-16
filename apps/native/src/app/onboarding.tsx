@@ -120,7 +120,7 @@ export default function OnboardingScreen() {
    */
   function adopt(self: SelfResponse | undefined, known: PendingProfile): OnboardingFollowUp[] | null {
     const plan = planOnboardingRetry(self);
-    if (plan.action === 'done') { router.replace('/(tabs)/communities'); return null; }
+    if (plan.action === 'done') { router.replace('/(tabs)/home'); return null; }
     if (plan.action === 'write' && self) { setPending({ user: self, base: known.base, followUps: plan.steps }); return plan.steps; }
     if (plan.action === 'create') { setPending(null); setSubmitError('Your profile wasn’t found. Try again.'); return null; }
     setPending(known); setSubmitError(RELOAD_ERROR); return null;
