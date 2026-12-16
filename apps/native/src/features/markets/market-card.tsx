@@ -7,7 +7,7 @@ import { ChevronRightIcon } from '@/components/icons';
 
 export function MarketCard({ market }: { market: Market }) {
   const leader = leadingOutcome(market);
-  return <Pressable onPress={() => router.push(marketRoute(market))} style={({ pressed }) => [styles.card, pressed && styles.pressed]}>
+  return <Pressable accessibilityRole="button" accessibilityLabel={`${market.question}, ${leader.label} ${cents(leader.price)}`} onPress={() => router.push(marketRoute(market))} style={({ pressed }) => [styles.card, pressed && styles.pressed]}>
     <View style={styles.top}><MarketImage uri={market.imageUrl} /><View style={styles.copy}><Text style={styles.category}>{market.category}</Text><Text style={styles.question} numberOfLines={3}>{market.question}</Text></View></View>
     <View style={styles.outcome}><Text style={styles.outcomeName} numberOfLines={1}>{leader.label}</Text><Text style={styles.price}>{cents(leader.price)}</Text></View>
     <View style={styles.meta}><Text style={styles.metaText}>{market.volume24h ? `${money(market.volume24h)} 24h volume` : 'Live market'}</Text><View style={styles.open}><Text style={styles.openText}>Open</Text><ChevronRightIcon width={16} height={16} color={colors.brand2} /></View></View>
@@ -16,7 +16,7 @@ export function MarketCard({ market }: { market: Market }) {
 
 export function EventCard({ event }: { event: EventGroup }) {
   return <View style={styles.card}><View style={styles.top}><MarketImage uri={event.imageUrl} /><View style={styles.copy}><View style={styles.eventPills}><Text style={styles.category}>{event.category}</Text><Text style={styles.count}>{event.markets.length} MARKETS</Text></View><Text style={styles.question} numberOfLines={3}>{event.title}</Text></View></View>
-    <View style={styles.marketRows}>{event.markets.slice(0, 4).map((market) => { const leader = leadingOutcome(market); return <Pressable key={market.id} onPress={() => router.push(marketRoute(market))} style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}><Text style={styles.rowTitle} numberOfLines={2}>{market.question}</Text><View style={styles.rowPrice}><Text style={styles.price}>{cents(leader.price)}</Text><Text style={styles.rowLabel} numberOfLines={1}>{leader.label}</Text></View><ChevronRightIcon width={16} height={16} color={colors.brand2} /></Pressable>; })}</View>
+    <View style={styles.marketRows}>{event.markets.slice(0, 4).map((market) => { const leader = leadingOutcome(market); return <Pressable key={market.id} accessibilityRole="button" accessibilityLabel={market.question} onPress={() => router.push(marketRoute(market))} style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}><Text style={styles.rowTitle} numberOfLines={2}>{market.question}</Text><View style={styles.rowPrice}><Text style={styles.price}>{cents(leader.price)}</Text><Text style={styles.rowLabel} numberOfLines={1}>{leader.label}</Text></View><ChevronRightIcon width={16} height={16} color={colors.brand2} /></Pressable>; })}</View>
     <Text style={styles.eventMeta}>{event.volume24h ? `${money(event.volume24h)} 24h volume` : 'Live event'} · Select a market</Text>
   </View>;
 }

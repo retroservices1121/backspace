@@ -12,3 +12,6 @@ export { MAX_AVATAR_BYTES, MEDIA_HOST, uploadUrlResponseSchema } from './schemas
 export type { CreateAvatarMediaBody, CreateUploadUrlBody, UploadUrlResponse } from './schemas/media';
 export { createAvatarMedia, createDefaultAvatarMedia, createUploadUrl, defaultAvatarPath } from './endpoints/media';
 export { claimAccount } from './endpoints/auth';
+export { primaryWalletSchema, walletListSchema, walletSchema } from './schemas/wallet';
+export type { PrimaryWallet, Wallet } from './schemas/wallet';
+export { getPrimaryWalletAddress, getWallets } from './endpoints/wallets';

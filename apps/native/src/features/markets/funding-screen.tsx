@@ -19,7 +19,7 @@ export function FundingScreen() {
   const session = useSession();
   const insets = useSafeAreaInsets();
   // Rendered only behind the auth gate (signed in with a profile), so there is no signed-out path.
-  return <ScrollView contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 28 }]}>
+  return <ScrollView contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 28 }]} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>
     <Stack.Screen options={{ headerShown: true, title: 'Trading wallet' }} />
     {session.user ? <FundingControls key={session.user.id} authId={session.user.id} /> : <LoadingState label="Restoring your account" />}
   </ScrollView>;

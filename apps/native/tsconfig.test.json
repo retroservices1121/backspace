@@ -12,5 +12,5 @@
     "rootDir": "src",
     "outDir": "dist/test-build"
   },
-  "files": ["src/lib/gate-core.ts", "src/lib/onboarding-core.ts"]
+  "files": ["src/lib/gate-core.ts", "src/lib/onboarding-core.ts", "src/features/settings/settings-core.ts"]
 }
