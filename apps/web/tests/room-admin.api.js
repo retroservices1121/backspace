@@ -26,6 +26,7 @@ async function request(handler, body, query = {}) {
   await handler({ authId: 'caller', body, query }, res);
   return res.status.mock.calls[0]?.[0] ?? 200;
 }
+const stored = (o = {}) => ({ communityId: 4n, readPermission: 'EVERYONE', writePermission: 'MEMBER', hidden: false, ...o });
 const role = (r, ownerId = 9n) => db.community.findFirst.mockResolvedValue({ ownerId, members: r ? [{ role: r }] : [] });
 
 beforeEach(() => {
@@ -51,12 +52,12 @@ test('create: ignores client-supplied community/ids and rejects bad input', asyn
   expect(db.channel.create.mock.calls[0][0].data.community).toEqual({ connect: { id: 3n } });
   expect(db.channel.create.mock.calls[0][0].data.id).toBeUndefined();
   expect(await request(createRoom.POST, { communityId: 'x', channel: room })).toBe(400);
-  expect(await request(createRoom.POST, { communityId: '3', channel: { ...room, readPermission: 'OWNER' } })).toBe(400);
+  expect(await request(createRoom.POST, { communityId: '3', channel: { ...room, readPermission: 'BLOCKED' } })).toBe(400);
   expect(await request(createRoom.POST, { communityId: '3', channel: { ...room, type: 'NOPE' } })).toBe(400);
 });
 
 test('edit: role checked against the room\'s own community; room never moved', async () => {
-  db.channel.findUnique.mockResolvedValue({ communityId: 4n });
+  db.channel.findUnique.mockResolvedValue(stored());
   role('MODERATOR');
   expect(await request(editRoom.PUT, { communityId: '3', channel: { ...room, community: { connect: { id: 3 } } } }, { id: '5' })).toBe(200);
   expect(db.community.findFirst.mock.calls[0][0].where.id).toBe(4n);
@@ -66,4 +67,51 @@ test('edit: role checked against the room\'s own community; room never moved', a
   }
   db.channel.findUnique.mockResolvedValue(null);
   expect(await request(editRoom.PUT, { channel: room }, { id: '6' })).toBe(404);
+});
+
+test('legacy OWNER membership without matching ownerId grants nothing', async () => {
+  role('OWNER');
+  expect(await request(createRoom.POST, { communityId: '3', channel: room })).toBe(403);
+  db.channel.findUnique.mockResolvedValue(stored());
+  role('OWNER');
+  expect(await request(editRoom.PUT, { channel: room }, { id: '5' })).toBe(403);
+  expect(db.channel.create).not.toHaveBeenCalled();
+  expect(db.channel.update).not.toHaveBeenCalled();
+});
+
+test('owner-only rooms: owner may create and keep them; admins may not grant OWNER', async () => {
+  const ownerRoom = { ...room, readPermission: 'OWNER', writePermission: 'OWNER' };
+  role(null, 1n); expect(await request(createRoom.POST, { communityId: '3', channel: ownerRoom })).toBe(200);
+  role('ADMIN'); expect(await request(createRoom.POST, { communityId: '3', channel: ownerRoom })).toBe(403);
+  db.channel.findUnique.mockResolvedValue(stored({ readPermission: 'OWNER', writePermission: 'OWNER' }));
+  role(null, 1n); expect(await request(editRoom.PUT, { channel: ownerRoom }, { id: '5' })).toBe(200);
+  role('ADMIN'); expect(await request(editRoom.PUT, { channel: room }, { id: '5' })).toBe(403);
+});
+
+test('edit: moderators cannot touch admin-only or hidden rooms, or raise permissions above their role', async () => {
+  for (const o of [{ readPermission: 'ADMIN' }, { writePermission: 'ADMIN' }, { hidden: true }]) {
+    db.channel.findUnique.mockResolvedValue(stored(o));
+    role('MODERATOR');
+    expect(await request(editRoom.PUT, { channel: { ...room, readPermission: 'EVERYONE' } }, { id: '5' })).toBe(403);
+  }
+  db.channel.findUnique.mockResolvedValue(stored());
+  role('MODERATOR');
+  expect(await request(editRoom.PUT, { channel: { ...room, readPermission: 'ADMIN' } }, { id: '5' })).toBe(403);
+  expect(await request(editRoom.PUT, { channel: { ...room, hidden: true } }, { id: '5' })).toBe(403);
+  expect(db.channel.update).not.toHaveBeenCalled();
+  role('ADMIN');
+  db.channel.findUnique.mockResolvedValue(stored({ readPermission: 'ADMIN', hidden: true }));
+  expect(await request(editRoom.PUT, { channel: { ...room, hidden: false } }, { id: '5' })).toBe(200);
+});
+
+test('edit: type may be omitted (room keeps its type) but must be valid when sent', async () => {
+  db.channel.findUnique.mockResolvedValue(stored());
+  role('MODERATOR');
+  const { type, ...noType } = room;
+  expect(type).toBe('CHAT');
+  expect(await request(editRoom.PUT, { channel: noType }, { id: '5' })).toBe(200);
+  expect(db.channel.update.mock.calls[0][0].data).toEqual(noType);
+  expect(await request(editRoom.PUT, { channel: { ...noType, type: 'NOPE' } }, { id: '5' })).toBe(400);
+  role(null, 1n);
+  expect(await request(createRoom.POST, { communityId: '3', channel: noType })).toBe(400);
 });

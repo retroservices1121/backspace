@@ -98,7 +98,7 @@ function Rooms({ community, role }: { community: Community; role: string }) {
           </View>
           <ChevronRightIcon color={colors.ink3} width={20} height={20} />
         </Pressable>
-        {canEditRoom(role, room.hidden) && (
+        {canEditRoom(role, room) && (
           <Pressable accessibilityRole="button" accessibilityLabel={`Edit #${room.name}`}
             onPress={() => router.push({ pathname: '/community/[uuid]/settings', params: { uuid: community.uuid, room: room.uuid } })}>
             <Text style={styles.settings}>Edit</Text>

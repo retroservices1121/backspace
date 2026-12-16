@@ -6,7 +6,7 @@
 import { Prisma } from '@prisma/client';
 
 import prisma from '@src/api2/prisma';
-import { CREATE_ROOM_ROLES, callerCommunityRole, parseBigIntParam, parseRoomInput } from '@src/api2/roomAdmin';
+import { CREATE_ROOM_ROLES, callerCommunityRole, canAssignRoomInput, parseBigIntParam, parseRoomInput } from '@src/api2/roomAdmin';
 import createHandler, { requireAuthMiddleware } from '@src/lib/nextconnect';
 import { sendJson } from '@src/lib/sendJson';
 import HttpStatus from 'http-status-codes';
@@ -24,12 +24,13 @@ handler
     const body = (req.body ?? {}) as Partial<ChannelCreateRequest>;
     const communityId = parseBigIntParam(body.communityId);
     const input = parseRoomInput(body.channel);
-    if (communityId === null || !input) return res.status(HttpStatus.BAD_REQUEST).end();
+    if (communityId === null || !input?.type) return res.status(HttpStatus.BAD_REQUEST).end();
+    const type = input.type;
     // Role comes from the database (owner via ownerId, else membership), never from the client.
     const role = await callerCommunityRole(req.authId as string, communityId);
-    if (!role || !CREATE_ROOM_ROLES.has(role)) return res.status(HttpStatus.FORBIDDEN).end();
+    if (!role || !CREATE_ROOM_ROLES.has(role) || !canAssignRoomInput(role, input)) return res.status(HttpStatus.FORBIDDEN).end();
     const channel = await prisma.channel.create({
-      data: { ...input, community: { connect: { id: communityId } } },
+      data: { ...input, type, community: { connect: { id: communityId } } },
     });
     return sendJson(res, channel);
   });

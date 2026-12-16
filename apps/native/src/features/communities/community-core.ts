@@ -368,8 +368,21 @@ export function adminRole(community: CommunityLike, me: Identity | null) {
   return roleFor(community.members, me) === 'ADMIN' ? 'ADMIN' : null;
 }
 
-export function canEditRoom(role: string, hidden?: boolean | null): boolean {
-  return hasPermission(role, hidden ? 'ADMIN' : 'MODERATOR');
+export interface RoomLike { hidden?: boolean | null; readPermission?: string | null; writePermission?: string | null }
+
+/**
+ * Server rule (web api2/roomAdmin `canEditExistingRoom`): moderator or above, ADMIN for hidden rooms, and
+ * at least the room's current read and write permissions (a moderator cannot edit an admin-only room).
+ */
+export function canEditRoom(role: string, room: RoomLike = {}): boolean {
+  if (role === 'BLOCKED' || !hasPermission(role, room.hidden ? 'ADMIN' : 'MODERATOR')) return false;
+  return (!room.readPermission || hasPermission(role, room.readPermission))
+    && (!room.writePermission || hasPermission(role, room.writePermission));
+}
+
+/** Room permissions the caller may assign: EVERYONE up to their own role (server `canAssignRoomInput`). */
+export function assignableRoomPermissions(role: string): Permission[] {
+  return PERMISSIONS.filter(permission => permission !== 'BLOCKED' && hasPermission(role, permission));
 }
 
 export function roleOptions(community: CommunityLike, me: Identity | null, target: MemberLike): Permission[] {

@@ -9,7 +9,7 @@ import { EmptyState, LoadingState } from '@/components/screen-state';
 import { colors } from '@/constants/theme';
 import { apiClient } from '@/lib/api/client';
 import { isAssetTooLarge, toAvatarUpload } from '@/lib/media/avatar-upload';
-import { adminRole, canEditRoom, PERMISSIONS, permissionLabel, sortChannels } from './community-core';
+import { adminRole, assignableRoomPermissions, canEditRoom, permissionLabel, sortChannels } from './community-core';
 import { StackHeader } from './stack-header';
 import { useAdminWrite } from './use-admin-write';
 import { resolveMedia, useCommunity } from './use-communities';
@@ -21,14 +21,14 @@ export function CommunitySettingsScreen({ uuid, room }: { uuid: string; room?: s
   const role = community && adminRole(community, me);
   const channel = community?.channels?.find(item => item.uuid === room);
   const allowed = community && (channel
-    ? canEditRoom(state.role, channel.hidden)
+    ? canEditRoom(state.role, channel)
     : room ? room === 'new' && role === 'OWNER' : Boolean(role));
   return <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={[styles.screen, { paddingTop: insets.top }]}>
     <StackHeader title={room ? channel ? 'Edit room' : 'Add room' : 'Community settings'} />
     {state.isLoading ? <LoadingState label="Loading settings" /> : state.isError || !allowed ?
       <EmptyState title="Settings unavailable" message="Could not verify access to these settings." onRetry={() => void state.refetch()} /> :
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 30 }]}>
-        {room ? <RoomForm key={room} community={community} channel={channel} /> : <InfoForm community={community} role={state.role} />}
+        {room ? <RoomForm key={room} community={community} channel={channel} role={state.role} /> : <InfoForm community={community} role={state.role} />}
       </ScrollView>}
   </KeyboardAvoidingView>;
 }
@@ -128,7 +128,7 @@ function Choices({ title, options, value, select }: { title: string; options: re
   </>;
 }
 
-function RoomForm({ community, channel }: { community: Community; channel?: Channel }) {
+function RoomForm({ community, channel, role }: { community: Community; channel?: Channel; role: string }) {
   const [name, setName] = useState(channel?.name ?? '');
   const [description, setDescription] = useState(channel?.description ?? '');
   const [type, setType] = useState(channel?.type ?? 'CHAT');
@@ -138,14 +138,16 @@ function RoomForm({ community, channel }: { community: Community; channel?: Chan
   const navigation = useNavigation();
   function save() {
     write.mutate(() => saveCommunityRoom(apiClient, community.id, {
-      name: name.trim(), description, readPermission, writePermission, ...(!channel && { type }),
+      // Edits keep the room's type (the server leaves it unchanged when omitted).
+      name: name.trim(), description, readPermission, writePermission, ...(channel ? channel.type && { type: channel.type } : { type }),
     }, channel?.id), { onSuccess: () => { if (navigation.isFocused()) router.back(); } });
   }
+  const permissions = assignableRoomPermissions(role);
   return <>
     <Fields room {...{ name, description, setName, setDescription }} />
     {!channel && <Choices title="Room type" options={['CHAT', 'POST', 'DISCUSSION', 'LIBRARY']} value={type} select={setType} />}
-    <Choices title="Minimum role to view" options={PERMISSIONS.slice(1)} value={readPermission} select={setRead} />
-    <Choices title="Minimum role to post" options={PERMISSIONS.slice(1)} value={writePermission} select={setWrite} />
+    <Choices title="Minimum role to view" options={permissions} value={readPermission} select={setRead} />
+    <Choices title="Minimum role to post" options={permissions} value={writePermission} select={setWrite} />
     {write.isError && <Text accessibilityRole="alert" style={styles.error}>Could not save the room. Try again.</Text>}
     <Action label={write.isPending ? 'Saving…' : channel ? 'Save changes' : 'Create room'} disabled={!name.trim() || write.isPending} onPress={save} />
   </>;
