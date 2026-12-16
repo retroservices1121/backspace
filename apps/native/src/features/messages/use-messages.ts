@@ -14,7 +14,7 @@ import {
   searchDmUsers,
   sendDirectMessage,
 } from '@backspace/api-client';
-import { type InfiniteData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { hashKey, type InfiniteData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMe } from '@/hooks/use-me';
 import { cacheSession, isCacheSession } from '@/lib/api/cache-session';
@@ -118,8 +118,8 @@ export function useConversationThread(conversationId: string) {
   // move it (never local sends/edits), so a refresh after a send still reaches back past missed messages.
   // Keyed by conversation so a reused hook instance never carries another thread's boundary.
   const synced = useRef(new Map<string, string>());
-  // Set once this screen instance has fetched the newest page (and so the current members) from the
-  // server. Cached data from an earlier visit may list stale members, so composing waits for this.
+  // Set once this screen instance has committed a server fetch of the newest page (and so the current
+  // members) to the cache. Cached data from an earlier visit may list stale members, so composing waits.
   const [verifiedId, setVerifiedId] = useState<string | null>(null);
   const markSynced = useCallback((page: DmPage) => {
     const newest = maxId(loadedIds([page]));
@@ -158,13 +158,25 @@ export function useConversationThread(conversationId: string) {
     }
   }, [queryClient, key]);
 
+  // A full TanStack fetch (first load, refetch) only counts once its pages are committed to the cache:
+  // until then the screen still shows the previously cached pages (and their member list), and a
+  // later-page failure discards the whole result. Manual cache writes (setQueryData) do not count.
+  useEffect(() => {
+    const cache = queryClient.getQueryCache();
+    const hash = hashKey(key);
+    return cache.subscribe((event) => {
+      if (event.type !== 'updated' || event.query.queryHash !== hash) return;
+      const { action } = event;
+      if (action.type !== 'success' || action.manual) return;
+      const data = action.data as Pages | undefined;
+      const first = data?.pages[0];
+      if (first) markSynced(first);
+    });
+  }, [queryClient, key, markSynced]);
+
   const query = useInfiniteQuery({
     queryKey: key,
-    queryFn: async ({ pageParam }) => {
-      const page = await fetchPage(conversationId, pageParam);
-      if (pageParam === undefined) markSynced(page);
-      return page;
-    },
+    queryFn: ({ pageParam }) => fetchPage(conversationId, pageParam),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (page) => nextCursor(page),
     enabled: !lost,
@@ -243,8 +255,9 @@ export function useConversationThread(conversationId: string) {
         return;
       }
       const conversation = result.pages[0].conversation;
-      markSynced(result.pages[0]);
+      let committed = false;
       queryClient.setQueryData<Pages>(key, (data) => {
+        committed = !!data;
         if (!data) return data;
         if (!result.reached) {
           // Too many new messages to bridge: restart history from the fetched window (no gap).
@@ -256,6 +269,8 @@ export function useConversationThread(conversationId: string) {
         if (pages[0]) pages[0] = { ...pages[0], conversation };
         return toPages(pages);
       });
+      // Advance the boundary (and confirm members) only after the refreshed pages are in the cache.
+      if (committed) markSynced(result.pages[0]);
     }).catch(onBackgroundError).finally(() => setRefreshing(false));
   }, [lost, refreshing, connected, signal, query.isFetching, query.data, queryClient, key, conversationId, markSynced, onBackgroundError]);
 

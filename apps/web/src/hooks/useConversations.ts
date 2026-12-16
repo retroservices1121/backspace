@@ -18,7 +18,6 @@ import { useAppDispatch } from 'store/store';
 import { selectUserConversations } from 'store/user/selectors';
 import { usersActions } from 'store/usersSlice';
 
-import useAsyncEffect from './useAsyncHook';
 import { usePubSub } from './usePubSub';
 
 
@@ -76,22 +75,25 @@ export function useChat() {
   const pubsub = usePubSub();
 
 
-  useAsyncEffect([conversation?.id], async () => {
-    if (conversation?.id) {
-      const channel = buildSubscriptionChannel(conversation.id);
-      console.debug(`subscribing to ${channel}`);
-      const conversationId = conversation.id;
-      // The event only announces a new message (no contents); read it through the member-checked API.
-      pubsub.subscribe(channel, async () => {
-        try {
-          await dispatch(messageActions.refreshMessages(conversationId)).unwrap();
-        } catch (error) {
-          console.error('Failed to load new messages', error);
-        }
-      });
-    } 
-    
-  });
+  useEffect(() => {
+    const conversationId = conversation?.id;
+    if (!conversationId) return undefined;
+    const channel = buildSubscriptionChannel(conversationId);
+    console.debug(`subscribing to ${channel}`);
+    // The event only announces a new message (no contents); read it through the member-checked API.
+    pubsub.subscribe(channel, async () => {
+      try {
+        await dispatch(messageActions.refreshMessages(conversationId)).unwrap();
+      } catch (error) {
+        console.error('Failed to load new messages', error);
+      }
+    });
+    // Stop refreshing this thread once another conversation is opened or the screen unmounts.
+    return () => {
+      console.debug(`unsubscribing from ${channel}`);
+      pubsub.unsubscribe(channel);
+    };
+  }, [conversation?.id]);
 
   const deleteMessage = useCallback(
     async (id: bigint) => {
