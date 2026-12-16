@@ -31,10 +31,11 @@ Routes live in `src/app/` (Expo Router):
 | `(tabs)/communities/` | Communities tab (own Stack) |
 | `(tabs)/messages/` | Messages tab (own Stack) |
 | `(tabs)/profile/` | Profile tab (own Stack): name, @username, Settings, sign out |
-| `settings/index.tsx` | Settings list: Account (display name, username, email; Edit profile row arrives with the phase d `settings/profile` route), Preferences (Notifications, Appearance: dark only), Security, Wallet, Billing note, Terms/Privacy, Sign out, app version |
-| `settings/notifications.tsx` | Static copy: notification preferences are not available yet (same as web) |
+| `settings/index.tsx` | Settings list: Account (display name, username, email, Edit profile), Appearance, Security, Wallet, Billing note, Terms/Privacy, Sign out, app version |
+| `settings/profile.tsx` | Edit display name and bio (`PATCH /api/user`) |
+| `settings/appearance.tsx` | Dark (default) or Light theme; saved on the device and applied after a restart |
 | `settings/security.tsx` | Passwordless sign-in copy, sign out of this device, account removal via `mailto:support@backspacethat.com` (+ copy account id) |
-| `settings/wallet.tsx` | Read-only wallet addresses (`GET /wallets`, ordered by `GET /users/me/primary-wallet`) with copy; Gate-only copy; Trading wallet and Portfolio links when the markets flag is on |
+| `settings/wallet.tsx` | Read-only wallet addresses (`GET /wallets` plus the registered CDP trading wallet from `GET /native/markets/account`, ordered by `GET /users/me/primary-wallet`) with copy; Gate copy and Trading wallet/Portfolio links only when the markets flag is on |
 | `(tabs)/markets.tsx`, `(tabs)/portfolio.tsx`, `market/[id].tsx`, `market/funding.tsx` | Thin routes for the markets feature; redirect to `/` when the flag is off |
 
 The tab bar is **Communities · Messages · Profile**. With the markets flag on it is **Communities · Messages · Markets · Portfolio · Profile**. Tab bar height and padding follow the device safe-area insets. Android hardware back uses the default tab `backBehavior` (`firstRoute`; `(tabs)/_layout.tsx` does not override it):
@@ -47,15 +48,15 @@ The tab bar is **Communities · Messages · Profile**. With the markets flag on 
 
 Screens live in `src/features/settings/` (route files in `src/app/settings/` only import them). They follow the web settings pages (`apps/web/src/pages/settings/*`):
 
-- **Account**: display name, @username and sign-in email (read-only). "Edit profile" opens `/settings/profile`, the edit-profile screen from the profiles phase.
-- **Notifications**: web has no real settings yet (placeholder copy), so neither does the app.
-- **Appearance**: dark only for now. Web has working Dark and Light themes, but every native style uses the static dark tokens from `@backspace/shared`. Matching web needs a light token set and a theme provider across all screens, so the app shows a read-only "Dark" row and points to the web for Light.
+- **Account**: display name, @username and sign-in email (read-only). "Edit profile" opens `/settings/profile` to change the display name and bio (`PATCH /api/user`; the server identifies the user from the session). Photo and banner editing are not in this screen yet.
+- **Notifications**: omitted. Web's notifications page is a placeholder with no real settings.
+- **Appearance**: Dark (default) and Light, as on web. The choice is stored with `expo-secure-store` and read synchronously at launch by `src/constants/theme.ts`, which exports the matching palette (`src/lib/appearance-core.ts`: dark tokens from `@backspace/shared`, light tokens from the web light theme with the purple brand). Screens build their styles from `colors` at module load, so changing the theme offers "Restart now" (`expo-updates` reload). The navigation theme, status bar and system UI follow the mode. Use `colors.*` tokens only (no hard-coded colours) so both themes work.
 - **Security**: passwordless sign-in copy, "Sign out of this device" (revokes the session with `POST /api/auth/logout`). There is no "sign out everywhere" endpoint. Account deletion mirrors web: an email to `support@backspacethat.com` (subject "Account removal", account id in the body) plus a copy-account-id row. **App Store guideline 5.1.1(v) requires in-app account deletion; a server endpoint for that still needs to be built.**
-- **Wallet**: read-only list of the wallet rows on the account (chain, embedded/linked, primary), tap to copy (`expo-clipboard`). No sends, swaps or token trades. The Gate copy matches web; with the markets flag on it links to the trading wallet (`market/funding`) and Portfolio.
+- **Wallet**: read-only list of the account's addresses (chain, embedded/linked, primary), tap to copy (`expo-clipboard`): stored `Wallet` rows plus the registered Coinbase CDP embedded trading wallet (kept in `GateAccount`, read from `GET /native/markets/account`), deduplicated by address. No sends, swaps or token trades. With the markets flag on, the web Gate copy and links to the trading wallet (`market/funding`) and Portfolio are shown; with it off, no market wording appears.
 - **Billing / Creator**: Stripe subscriptions and creator payouts are not offered in the app (App Store rules). A neutral "not available in the app" note is shown, with no purchase button or external payment link.
 - **Legal**: Terms and Privacy open in the in-app browser (`expo-web-browser`), same URLs as web. The footer shows the app version and build (`expo-application`).
 
-Settings data uses `getWallets` / `getPrimaryWalletAddress` from `@backspace/api-client` with keys in `src/features/settings/query-keys.ts`. Pure helpers (mailto, address formatting, ordering, version label) are in `settings-core.ts` and covered by `test/settings-core.test.cjs`.
+Settings data uses `getWallets` / `getPrimaryWalletAddress` from `@backspace/api-client` and the Gate account endpoint, with keys in `src/features/settings/query-keys.ts`. Pure helpers (mailto, address formatting, wallet merge/ordering, profile draft validation, version label) are in `settings-core.ts` and covered by `test/settings-core.test.cjs`.
 
 ## Auth gate
 

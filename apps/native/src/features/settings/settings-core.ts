@@ -50,27 +50,63 @@ type WalletLike = { uuid: string; chain: string; address: string; custodial?: bo
  * Wallet rows for display: primary trading address first (case-insensitive match with
  * /users/me/primary-wallet, falling back to the row's isPrimary flag), then embedded, then the rest,
  * with duplicate chain+address rows removed.
+ *
+ * `tradingAddress` is the registered Gate trading account (GET /native/markets/account): the user's Coinbase
+ * CDP embedded EVM wallet, stored in GateAccount rather than Wallet. It is added as an embedded EVM row
+ * unless a stored wallet already has that address (then that row is marked embedded instead).
  */
-export function displayWallets(wallets: readonly WalletLike[], primaryAddress: string | null | undefined): DisplayWallet[] {
+export function displayWallets(wallets: readonly WalletLike[], primaryAddress: string | null | undefined, tradingAddress?: string | null): DisplayWallet[] {
   const primary = primaryAddress?.trim().toLowerCase() || null;
+  const trading = tradingAddress?.trim() || null;
   const seen = new Set<string>();
   const rows: DisplayWallet[] = [];
+  const isPrimary = (address: string, flag: boolean) => (primary ? address.toLowerCase() === primary : flag);
   for (const wallet of wallets) {
     const address = wallet.address.trim();
     if (!address) continue;
     const dedupe = `${wallet.chain.toLowerCase()}:${address.toLowerCase()}`;
     if (seen.has(dedupe)) continue;
     seen.add(dedupe);
+    const isTrading = Boolean(trading && address.toLowerCase() === trading.toLowerCase());
     rows.push({
       key: wallet.uuid,
       chain: wallet.chain,
       address,
-      embedded: Boolean(wallet.custodial),
-      primary: primary ? address.toLowerCase() === primary : Boolean(wallet.isPrimary),
+      embedded: Boolean(wallet.custodial) || isTrading,
+      primary: isPrimary(address, Boolean(wallet.isPrimary)),
     });
+  }
+  if (trading && !rows.some((row) => row.address.toLowerCase() === trading.toLowerCase())) {
+    rows.push({ key: `trading:${trading.toLowerCase()}`, chain: 'evm', address: trading, embedded: true, primary: isPrimary(trading, false) });
   }
   const rank = (row: DisplayWallet) => (row.primary ? 0 : row.embedded ? 1 : 2);
   return rows.map((row, index) => ({ row, index })).sort((a, b) => rank(a.row) - rank(b.row) || a.index - b.index).map(({ row }) => row);
+}
+
+/** Web profile limits (settings/account): display name up to 50 characters, bio up to 300. */
+export const MAX_NAME_LENGTH = 50;
+export const MAX_BIO_LENGTH = 300;
+
+export type ProfileDraft = { name: string; bio: string };
+export type ProfileDraftErrors = Partial<Record<keyof ProfileDraft, string>>;
+
+export function validateProfileDraft(draft: ProfileDraft): ProfileDraftErrors {
+  const errors: ProfileDraftErrors = {};
+  const name = draft.name.trim();
+  if (!name) errors.name = 'Enter a display name.';
+  else if (name.length > MAX_NAME_LENGTH) errors.name = `Use ${MAX_NAME_LENGTH} characters or fewer.`;
+  if (draft.bio.trim().length > MAX_BIO_LENGTH) errors.bio = `Use ${MAX_BIO_LENGTH} characters or fewer.`;
+  return errors;
+}
+
+/** Only the trimmed fields that changed, so saving an untouched form sends nothing. */
+export function profileChanges(initial: ProfileDraft, draft: ProfileDraft): Partial<ProfileDraft> {
+  const changes: Partial<ProfileDraft> = {};
+  const name = draft.name.trim();
+  const bio = draft.bio.trim();
+  if (name !== initial.name.trim()) changes.name = name;
+  if (bio !== initial.bio.trim()) changes.bio = bio;
+  return changes;
 }
 
 /** "1.0.0 (42)", "1.0.0", or "Unknown" when nothing is known. */

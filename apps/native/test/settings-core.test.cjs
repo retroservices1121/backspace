@@ -6,7 +6,8 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 
 const {
-  PRIVACY_URL, SUPPORT_EMAIL, TERMS_URL, accountDeletionMailto, chainLabel, displayWallets, shortAddress, versionLabel,
+  MAX_BIO_LENGTH, MAX_NAME_LENGTH, PRIVACY_URL, SUPPORT_EMAIL, TERMS_URL, accountDeletionMailto, chainLabel, displayWallets,
+  profileChanges, shortAddress, validateProfileDraft, versionLabel,
 } = require('../dist/test-build/features/settings/settings-core.js');
 
 test('legal links and support address match the web constants', () => {
@@ -60,4 +61,40 @@ test('versionLabel', () => {
   assert.equal(versionLabel('1.0.0', null), '1.0.0');
   assert.equal(versionLabel(null, '7'), 'Build 7');
   assert.equal(versionLabel(undefined, undefined), 'Unknown');
+});
+
+test('displayWallets adds the registered trading wallet when no stored wallet has it', () => {
+  const rows = displayWallets([], null, '0xAbC0000000000000000000000000000000000001');
+  assert.deepEqual(rows, [{ key: 'trading:0xabc0000000000000000000000000000000000001', chain: 'evm', address: '0xAbC0000000000000000000000000000000000001', embedded: true, primary: false }]);
+});
+
+test('displayWallets deduplicates the trading wallet against stored wallets (case-insensitive)', () => {
+  const rows = displayWallets(
+    [{ uuid: 'w1', chain: 'base', address: '0xabc0000000000000000000000000000000000001', custodial: false }, { uuid: 'w2', chain: 'solana', address: 'Sol111' }],
+    '0xABC0000000000000000000000000000000000001',
+    '0xABC0000000000000000000000000000000000001',
+  );
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].key, 'w1');
+  assert.equal(rows[0].embedded, true);
+  assert.equal(rows[0].primary, true);
+});
+
+test('displayWallets marks the added trading wallet primary when it matches the primary address', () => {
+  const rows = displayWallets([{ uuid: 'w2', chain: 'solana', address: 'Sol111' }], '0xdef', '0xDEF');
+  assert.equal(rows[0].address, '0xDEF');
+  assert.equal(rows[0].primary, true);
+  assert.equal(rows[1].key, 'w2');
+});
+
+test('validateProfileDraft enforces name and bio limits', () => {
+  assert.deepEqual(validateProfileDraft({ name: 'Ada', bio: '' }), {});
+  assert.ok(validateProfileDraft({ name: '   ', bio: '' }).name);
+  assert.ok(validateProfileDraft({ name: 'x'.repeat(MAX_NAME_LENGTH + 1), bio: '' }).name);
+  assert.ok(validateProfileDraft({ name: 'Ada', bio: 'x'.repeat(MAX_BIO_LENGTH + 1) }).bio);
+});
+
+test('profileChanges sends only trimmed changed fields', () => {
+  assert.deepEqual(profileChanges({ name: 'Ada', bio: 'hi' }, { name: ' Ada ', bio: 'hi' }), {});
+  assert.deepEqual(profileChanges({ name: 'Ada', bio: 'hi' }, { name: 'Ada L', bio: '' }), { name: 'Ada L', bio: '' });
 });

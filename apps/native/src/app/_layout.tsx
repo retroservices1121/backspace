@@ -1,18 +1,19 @@
-import { DarkTheme, Stack, ThemeProvider } from 'expo-router';
+import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from 'expo-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { StatusBar } from 'expo-status-bar';
 import { useState } from 'react';
-import { colors } from '@/constants/theme';
+import { appearanceMode, colors } from '@/constants/theme';
 import { AuthGateProvider, useAuthGate } from '@/auth/auth-gate';
 import { AuthProvider } from '@/auth/auth-provider';
 import { GateWalletProvider } from '@/features/markets/gate-wallet';
 import { ApiSessionBridge } from '@/lib/api/session-bridge';
 
-const theme = { ...DarkTheme, colors: { ...DarkTheme.colors, primary: colors.brand2, background: colors.canvas, card: colors.canvas, text: colors.ink, border: colors.line, notification: colors.pink } };
+const baseTheme = appearanceMode === 'light' ? DefaultTheme : DarkTheme;
+const theme = { ...baseTheme, colors: { ...baseTheme.colors, primary: colors.brand2, background: colors.canvas, card: colors.canvas, text: colors.ink, border: colors.line, notification: colors.pink } };
 
 export default function RootLayout() {
   const [queryClient] = useState(() => new QueryClient({ defaultOptions: { queries: { staleTime: 30_000, retry: 2, refetchOnReconnect: true } } }));
-  return <AuthProvider><ApiSessionBridge /><GateWalletProvider><QueryClientProvider client={queryClient}><AuthGateProvider><ThemeProvider value={theme}><RootStack /><StatusBar style="light" /></ThemeProvider></AuthGateProvider></QueryClientProvider></GateWalletProvider></AuthProvider>;
+  return <AuthProvider><ApiSessionBridge /><GateWalletProvider><QueryClientProvider client={queryClient}><AuthGateProvider><ThemeProvider value={theme}><RootStack /><StatusBar style={appearanceMode === 'light' ? 'dark' : 'light'} /></ThemeProvider></AuthGateProvider></QueryClientProvider></GateWalletProvider></AuthProvider>;
 }
 
 /**
@@ -37,7 +38,8 @@ function RootStack() {
       <Stack.Screen name="market/[id]" />
       <Stack.Screen name="market/funding" />
       <Stack.Screen name="settings/index" />
-      <Stack.Screen name="settings/notifications" />
+      <Stack.Screen name="settings/appearance" />
+      <Stack.Screen name="settings/profile" />
       <Stack.Screen name="settings/security" />
       <Stack.Screen name="settings/wallet" />
     </Stack.Protected>

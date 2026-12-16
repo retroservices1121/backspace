@@ -1,6 +1,6 @@
 import { router } from 'expo-router';
 import type { ReactNode } from 'react';
-import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { type AccessibilityRole, type AccessibilityState, ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ArrowLeftIcon, ChevronRightIcon } from '@/components/icons';
 import { colors } from '@/constants/theme';
@@ -54,9 +54,14 @@ type RowProps = {
   first?: boolean;
   /** Rows that open another screen show a chevron; actions (links, sign out) do not. */
   chevron?: boolean;
+  /** Right-hand accessory (e.g. a check mark on a selected option). */
+  trailing?: (color: string) => ReactNode;
+  /** Defaults to "button" for chevron rows and "link" for actions. */
+  accessibilityRole?: AccessibilityRole;
+  accessibilityState?: AccessibilityState;
 };
 
-export function SettingsRow({ label, detail, value, icon, onPress, accessibilityHint, destructive, busy, first, chevron }: RowProps) {
+export function SettingsRow({ label, detail, value, icon, onPress, accessibilityHint, destructive, busy, first, chevron, trailing, accessibilityRole, accessibilityState }: RowProps) {
   const tint = destructive ? colors.pink2 : colors.ink2;
   const content = <>
     {icon ? <View style={styles.rowIcon}>{busy ? <ActivityIndicator color={tint} /> : icon(tint)}</View> : null}
@@ -66,15 +71,16 @@ export function SettingsRow({ label, detail, value, icon, onPress, accessibility
     </View>
     {value ? <Text style={styles.rowValue} numberOfLines={1} selectable>{value}</Text> : null}
     {!icon && busy ? <ActivityIndicator color={tint} /> : null}
+    {trailing ? trailing(colors.brand2) : null}
     {chevron ? <ChevronRightIcon color={colors.ink3} width={18} height={18} /> : null}
   </>;
   const rowStyle = [styles.row, !first && styles.divider];
   if (!onPress) return <View style={rowStyle} accessible accessibilityLabel={value ? `${label}, ${value}` : detail ? `${label}. ${detail}` : label}>{content}</View>;
   return <Pressable
-    accessibilityRole={chevron ? 'button' : 'link'}
+    accessibilityRole={accessibilityRole ?? (chevron ? 'button' : 'link')}
     accessibilityLabel={label}
     accessibilityHint={accessibilityHint}
-    accessibilityState={{ disabled: Boolean(busy), busy: Boolean(busy) }}
+    accessibilityState={{ disabled: Boolean(busy), busy: Boolean(busy), ...accessibilityState }}
     disabled={busy}
     onPress={onPress}
     style={({ pressed }) => [...rowStyle, pressed && styles.pressed]}
@@ -93,7 +99,7 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.canvas },
   scroll: { flex: 1 },
   body: { padding: 16, gap: 22 },
-  header: { height: 54, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.line, backgroundColor: 'rgba(8,7,13,0.96)' },
+  header: { height: 54, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.line, backgroundColor: colors.canvas },
   back: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
   headerTitle: { flex: 1, color: colors.ink, fontSize: 18, fontWeight: '700' },
   section: { gap: 8 },

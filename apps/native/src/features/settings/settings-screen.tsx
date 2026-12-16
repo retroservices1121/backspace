@@ -3,8 +3,9 @@ import Constants from 'expo-constants';
 import { router } from 'expo-router';
 import { Text } from 'react-native';
 import { useSession } from '@/auth/session';
+import { appearanceMode } from '@/constants/theme';
 import { useMe } from '@/hooks/use-me';
-import { BellIcon, DocumentIcon, LogoutIcon, MoonIcon, ShieldIcon, WalletIcon } from './icons';
+import { DocumentIcon, LogoutIcon, MoonIcon, PencilIcon, ShieldIcon, SunIcon, WalletIcon } from './icons';
 import { openWebPage } from './links';
 import { SETTINGS_ROUTES } from './routes';
 import { PRIVACY_URL, TERMS_URL, versionLabel } from './settings-core';
@@ -14,10 +15,9 @@ import { useSignOut } from './use-sign-out';
 const APP_VERSION = versionLabel(Application.nativeApplicationVersion ?? Constants.expoConfig?.version, Application.nativeBuildVersion);
 
 /**
- * Settings list (web `pages/settings/index.tsx` mobile list): Account, Notifications, Security, Wallet.
- * Appearance: web offers Dark and Light themes; the app ships the dark theme only (native styles are built
- * on the static dark tokens), so the row is read-only until a native light palette exists. Edit profile
- * is added with the phase d profiles route. Billing and Creator (Stripe) are not offered in the app.
+ * Settings list (web `pages/settings/index.tsx` mobile list): Account (with Edit profile), Appearance,
+ * Security, Wallet. Notifications are omitted because web has no notification settings yet (placeholder
+ * page only). Billing and Creator (Stripe) are not offered in the app.
  */
 export function SettingsScreen() {
   const session = useSession();
@@ -30,12 +30,12 @@ export function SettingsScreen() {
       <SettingsRow first label="Display name" value={user?.name || '—'} />
       <SettingsRow label="Username" value={user ? `@${user.username}` : '—'} />
       <SettingsRow label="Email" value={session.user?.email ?? 'Not linked'} />
+      <SettingsRow label="Edit profile" detail="Display name and bio" chevron icon={(c) => <PencilIcon color={c} />} onPress={() => router.push(SETTINGS_ROUTES.editProfile)} />
     </SettingsSection>
     {me.isError && user ? <Text accessibilityRole="alert" style={settingsStyles.inlineError}>Could not refresh your account. Pull down to try again.</Text> : null}
 
     <SettingsSection title="Preferences">
-      <SettingsRow first label="Notifications" chevron icon={(c) => <BellIcon color={c} />} onPress={() => router.push(SETTINGS_ROUTES.notifications)} />
-      <SettingsRow label="Appearance" value="Dark" detail="The light theme is available on the web. The app uses the dark theme." icon={(c) => <MoonIcon color={c} />} />
+      <SettingsRow first label="Appearance" value={appearanceMode === 'light' ? 'Light' : 'Dark'} chevron icon={(c) => (appearanceMode === 'light' ? <SunIcon color={c} /> : <MoonIcon color={c} />)} onPress={() => router.push(SETTINGS_ROUTES.appearance)} />
     </SettingsSection>
 
     <SettingsSection title="Security and wallet">

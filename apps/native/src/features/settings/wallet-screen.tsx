@@ -11,9 +11,10 @@ import { useCopy } from './use-copy';
 import { useSettingsWallets } from './use-wallets';
 
 /**
- * Web `pages/settings/wallet.tsx` (Gate-only copy) plus a read-only list of the wallet addresses stored for
- * the account (GET /wallets, ordered by GET /users/me/primary-wallet). Nothing here moves funds: there are
- * no swaps, sends or token trades. Gate funding lives in `market/funding` behind the markets flag.
+ * Read-only list of the account's wallet addresses: stored wallets (GET /wallets) plus the registered
+ * Coinbase CDP embedded wallet (GET /native/markets/account), ordered by GET /users/me/primary-wallet.
+ * Nothing here moves funds: there are no swaps, sends or token trades. The web `pages/settings/wallet.tsx`
+ * Gate copy and the Trading wallet / Portfolio links only appear when the markets flag is on.
  */
 export function WalletSettingsScreen() {
   const wallets = useSettingsWallets();
@@ -30,14 +31,13 @@ export function WalletSettingsScreen() {
             : wallets.rows.map((wallet, index) => <WalletRow key={wallet.key} wallet={wallet} first={index === 0} copied={copy.copied === wallet.key} onCopy={() => { void copy.copy(wallet.key, wallet.address, 'Address copied'); }} />)}
     </SettingsSection>
 
-    <SettingsSection title="Prediction market account" description="Backspace Markets is connected exclusively to Gate DexBuilder. Wallet enrollment, deposits, withdrawals and trading will become available here when Gate activates the Backspace Builder account flow.">
-      {FEATURE_MARKETS ? <>
+    {FEATURE_MARKETS ? <>
+      <SettingsSection title="Prediction market account" description="Backspace Markets is connected exclusively to Gate DexBuilder. Wallet enrollment, deposits, withdrawals and trading will become available here when Gate activates the Backspace Builder account flow.">
         <SettingsRow first label="Trading wallet" detail="Register, deposit and withdraw with Gate" chevron icon={(c) => <WalletIcon color={c} />} onPress={() => router.push(SETTINGS_ROUTES.funding)} />
         <SettingsRow label="Portfolio" detail="Your Gate positions" chevron onPress={() => router.navigate(SETTINGS_ROUTES.portfolio)} />
-      </> : null}
-    </SettingsSection>
-
-    <SettingsSection title="Spot wallet" description="Existing Backspace spot-wallet support remains separate from prediction markets while the Gate account integration is completed." />
+      </SettingsSection>
+      <SettingsSection title="Spot wallet" description="Existing Backspace spot-wallet support remains separate from prediction markets while the Gate account integration is completed." />
+    </> : null}
   </SettingsScreenFrame>;
 }
 
