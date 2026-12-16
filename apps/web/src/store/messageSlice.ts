@@ -109,8 +109,13 @@ const changeConversation = createAsyncThunk(
     const { message: { conversations } } = getState() as RootState;
     const convo = conversations[id.toString()];
     dispatch(messageActions.setActiveConversation(convo.id));
-    // dispatch(subscribeMessages(convo.id));
-    dispatch(messageActions.paginateMessages());
+    // A thread loaded earlier was unsubscribed while another was open: fetch what arrived
+    // since its newest synced message. Paginating would only load older history.
+    if (convo.newestSyncedId != null) {
+      await dispatch(messageActions.refreshMessages(convo.id));
+    } else {
+      await dispatch(messageActions.paginateMessages());
+    }
   },
 ); 
 
