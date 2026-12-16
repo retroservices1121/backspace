@@ -62,6 +62,14 @@ export function flattenPages<M extends DmMessageLike>(pages: readonly ThreadPage
 }
 
 /**
+ * A newer copy of a cached message. The PATCH (edit) response carries no `media`, so a copy without the
+ * field keeps the cached attachments instead of dropping them until the next refresh.
+ */
+export function mergeUpdate<M extends DmMessageLike>(cached: M, update: M): M {
+  return update.media === undefined && cached.media !== undefined ? { ...update, media: cached.media } : update;
+}
+
+/**
  * Inserts or replaces messages across loaded pages. A message already on a page is replaced in place
  * (edits); new ones go to the newest page. Never touches `hasMore`, so the history cursor stays put.
  */
@@ -74,7 +82,7 @@ export function upsertIntoPages<M extends DmMessageLike, P extends ThreadPage<M>
       const update = pending.get(message.id);
       if (!update) return message;
       pending.delete(message.id);
-      return update;
+      return mergeUpdate(message, update);
     }),
   }));
   if (pending.size) next[0] = { ...next[0], messages: [...next[0].messages, ...pending.values()].sort(newestFirst) };

@@ -53,6 +53,18 @@ test('upsertIntoPages replaces edits in place and adds new messages to the newes
   assert.deepEqual(core.upsertIntoPages([], [msg('1', '2026-01-01T00:00:00Z')]), []);
 });
 
+test('upsertIntoPages keeps cached attachments when an edit response omits media', () => {
+  const media = [{ path: 'a/b', fileExtension: 'png' }];
+  const pages = [{ messages: [{ ...msg('2', '2026-01-01T00:00:02Z'), media }], hasMore: false }];
+  const edited = { ...msg('2', '2026-01-01T00:00:02Z'), text: 'edited' };
+  const next = core.upsertIntoPages(pages, [edited]);
+  assert.equal(next[0].messages[0].text, 'edited');
+  assert.deepEqual(next[0].messages[0].media, media);
+  // A copy that does carry media (e.g. a refreshed page) wins, even when empty.
+  const refreshed = core.upsertIntoPages(pages, [{ ...edited, media: [] }]);
+  assert.deepEqual(refreshed[0].messages[0].media, []);
+});
+
 const at = (id) => msg(id, `2026-01-01T00:00:${String(id).padStart(2, '0')}Z`);
 
 test('mergeRefreshWindow drops remote deletes judged against the pre-fetch snapshot', () => {
