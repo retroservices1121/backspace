@@ -2,9 +2,9 @@ import { createPost, createPostMedia, getPost, type Post, type PostTarget, updat
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Image } from 'expo-image';
 import { type ImagePickerAsset, launchImageLibraryAsync } from 'expo-image-picker';
-import { router, useLocalSearchParams } from 'expo-router';
-import { type ReactNode, useMemo, useState } from 'react';
-import { ActivityIndicator, Alert, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { router, Stack, useFocusEffect, useIsFocused, useLocalSearchParams } from 'expo-router';
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, Alert, BackHandler, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Avatar } from '@/components/avatar';
 import { CloseIcon, ImageIcon } from '@/components/icons';
@@ -74,6 +74,19 @@ function ComposerForm({ editing }: { editing: Post | null }) {
   const [audienceOpen, setAudienceOpen] = useState(false);
   const [pickError, setPickError] = useState<string | null>(null);
 
+  // The composer closes itself after a successful post, but only while it is still the screen on top:
+  // if something else was opened meanwhile (e.g. a notification deep link), it closes when it regains
+  // focus instead of dismissing whatever the user is looking at. Unmounted composers never navigate.
+  const focused = useIsFocused();
+  const focusedRef = useRef(focused);
+  useEffect(() => { focusedRef.current = focused; }, [focused]);
+  const mountedRef = useRef(true);
+  useEffect(() => () => { mountedRef.current = false; }, []);
+  const closePending = useRef(false);
+  useFocusEffect(useCallback(() => {
+    if (closePending.current) { closePending.current = false; close(); }
+  }, []));
+
   const submit = useMutation({
     mutationFn: async (trimmed: string) => {
       if (editing) {
@@ -87,9 +100,18 @@ function ComposerForm({ editing }: { editing: Post | null }) {
     onSuccess: (post) => {
       if (editing) updatePostInCaches(queryClient, post.id, () => post);
       else queryClient.invalidateQueries({ queryKey: queryKeys.feeds });
-      close();
+      if (!mountedRef.current) return;
+      if (focusedRef.current) close();
+      else closePending.current = true;
     },
   });
+
+  // No swipe-down or Android back while posting: the draft and upload stay with this screen.
+  useEffect(() => {
+    if (!submit.isPending) return undefined;
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => true);
+    return () => subscription.remove();
+  }, [submit.isPending]);
 
   function save() {
     const edit = editing ? postTextEdit(editing.text, text) : null;
@@ -122,6 +144,7 @@ function ComposerForm({ editing }: { editing: Post | null }) {
   const title = editing ? 'Edit post' : 'New post';
 
   return <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={[styles.screen, { paddingTop: Platform.OS === 'ios' ? 8 : insets.top }]}>
+    <Stack.Screen options={{ gestureEnabled: !submit.isPending }} />
     <View style={styles.header}>
       <Pressable accessibilityRole="button" accessibilityLabel="Cancel" hitSlop={8} disabled={submit.isPending} onPress={close}><Text style={styles.cancel}>Cancel</Text></Pressable>
       <Text accessibilityRole="header" style={styles.headerTitle}>{title}</Text>

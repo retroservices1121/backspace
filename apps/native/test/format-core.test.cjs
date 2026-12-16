@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 
 const { compactCount, relativeTime } = require('../dist/test-build/lib/format-core.js');
-const { isVideoMedia, mediaUrl } = require('../dist/test-build/lib/media/media-url-core.js');
+const { isVideoMedia, mediaBucket, mediaUrl, supabaseSignedUrl, supabaseSignRequest } = require('../dist/test-build/lib/media/media-url-core.js');
 
 test('relativeTime abbreviates like the web post header', () => {
   const now = new Date(2026, 11, 15, 12, 0, 0).getTime();
@@ -34,14 +34,36 @@ test('compactCount', () => {
   assert.equal(compactCount(2_000_000_000), '2B');
 });
 
-test('mediaUrl resolves R2 and URL hosts only', () => {
-  assert.equal(mediaUrl({ host: 'R2', path: '/posts/u/1.jpg' }, 'https://media.example.com/'), 'https://media.example.com/posts/u/1.jpg');
-  assert.equal(mediaUrl({ host: 'R2', path: 'a.jpg' }, ''), null, 'no origin configured');
-  assert.equal(mediaUrl({ host: 'R2', path: 'a.jpg' }, 'ftp://x'), null);
-  assert.equal(mediaUrl({ host: 'URL', path: 'https://cdn.example.com/a.png' }, undefined), 'https://cdn.example.com/a.png');
-  assert.equal(mediaUrl({ host: 'URL', path: 'javascript:alert(1)' }, undefined), null);
-  assert.equal(mediaUrl({ host: 'FIREBASE', path: 'avatars/a.png' }, 'https://m.example.com'), null);
-  assert.equal(mediaUrl(null, 'https://m.example.com'), null);
+test('mediaUrl resolves R2, URL and legacy Firebase hosts', () => {
+  const r2 = (origin) => ({ r2: origin });
+  assert.equal(mediaUrl({ host: 'R2', path: '/posts/u/1.jpg' }, r2('https://media.example.com/')), 'https://media.example.com/posts/u/1.jpg');
+  assert.equal(mediaUrl({ host: 'R2', path: 'a.jpg' }, r2('')), null, 'no origin configured');
+  assert.equal(mediaUrl({ host: 'R2', path: 'a.jpg' }, r2('ftp://x')), null);
+  assert.equal(mediaUrl({ host: 'URL', path: 'https://cdn.example.com/a.png' }, {}), 'https://cdn.example.com/a.png');
+  assert.equal(mediaUrl({ host: 'URL', path: 'javascript:alert(1)' }, {}), null);
+  assert.equal(
+    mediaUrl({ host: 'FIREBASE', path: 'avatars/u 1/a.png' }, { firebaseBucket: 'demo.appspot.com' }),
+    'https://firebasestorage.googleapis.com/v0/b/demo.appspot.com/o/avatars%2Fu%201%2Fa.png?alt=media',
+  );
+  assert.equal(mediaUrl({ host: 'FIREBASE', path: 'avatars/a.png' }, { r2: 'https://m.example.com' }), null, 'no bucket configured');
+  assert.equal(mediaUrl({ host: 'FIREBASE', path: 'a.png' }, { firebaseBucket: 'evil.com/x?' }), null);
+  assert.equal(mediaUrl({ host: 'SUPABASE', path: 'a.png' }, { r2: 'https://m.example.com' }), null, 'needs signing');
+  assert.equal(mediaUrl({ host: 'NONE', path: 'a.png' }, { r2: 'https://m.example.com' }), null);
+  assert.equal(mediaUrl(null, r2('https://m.example.com')), null);
+});
+
+test('legacy Supabase media signing', () => {
+  assert.equal(mediaBucket('COMMUNITY_AVATAR'), 'avatars');
+  assert.equal(mediaBucket('POST'), 'posts');
+  assert.equal(mediaBucket(undefined), 'errors');
+  const request = supabaseSignRequest({ host: 'SUPABASE', path: 'u1/a b.png', type: 'AVATAR' }, 'https://p.supabase.co/');
+  assert.deepEqual(request, { url: 'https://p.supabase.co/storage/v1/object/sign/avatars/u1/a%20b.png', storageBase: 'https://p.supabase.co/storage/v1' });
+  assert.equal(supabaseSignRequest({ host: 'R2', path: 'a.png' }, 'https://p.supabase.co'), null);
+  assert.equal(supabaseSignRequest({ host: 'SUPABASE', path: 'a.png' }, ''), null);
+  assert.equal(supabaseSignedUrl('https://p.supabase.co/storage/v1', { signedURL: '/object/sign/avatars/a.png?token=t' }), 'https://p.supabase.co/storage/v1/object/sign/avatars/a.png?token=t');
+  assert.equal(supabaseSignedUrl('https://p.supabase.co/storage/v1', { signedURL: 'https://cdn.example/a.png' }), 'https://cdn.example/a.png');
+  assert.equal(supabaseSignedUrl('https://p.supabase.co/storage/v1', { error: 'nope' }), null);
+  assert.equal(supabaseSignedUrl('https://p.supabase.co/storage/v1', null), null);
 });
 
 test('isVideoMedia', () => {

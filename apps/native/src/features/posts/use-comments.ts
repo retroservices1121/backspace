@@ -1,5 +1,6 @@
 import { type Comment, createComment, deleteComment, getComments, likeComment, unlikeComment } from '@backspace/api-client';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useRef } from 'react';
 import { apiClient } from '@/lib/api/client';
 import { queryKeys } from '@/lib/api/query-keys';
 import { type Identified, mapPostInData, withCommentDelta, withCommentLike } from './feed-core';
@@ -40,15 +41,27 @@ export function useCreateComment(postId: string) {
 export function useCommentActions(postId: string) {
   const queryClient = useQueryClient();
   const key = queryKeys.comments(postId);
+  // One like request per reply at a time (like post toggles): extra taps while one is in flight are
+  // ignored, so the shown state always ends at the server's answer.
+  const pending = useRef(new Set<string>());
 
   async function toggleLike(comment: Comment) {
-    const was = comment.likes.length > 0;
+    if (pending.current.has(comment.id)) return;
+    pending.current.add(comment.id);
+    const current = queryClient.getQueryData<Comment[]>(key)?.find((c) => c.id === comment.id) ?? comment;
+    const was = current.likes.length > 0;
+    // A thread refetch landing mid-request would overwrite the optimistic state; cancel and redo it.
+    const wasFetching = queryClient.isFetching({ queryKey: key, exact: true }) > 0;
+    await queryClient.cancelQueries({ queryKey: key, exact: true });
     queryClient.setQueryData<Comment[]>(key, (old) => updateComment(old, comment.id, (c) => withCommentLike(c, !was)));
     try {
       const result = await (was ? unlikeComment : likeComment)(apiClient, comment.id);
       queryClient.setQueryData<Comment[]>(key, (old) => updateComment(old, comment.id, (c) => withCommentLike(c, result.mine, result.count)));
     } catch {
       queryClient.setQueryData<Comment[]>(key, (old) => updateComment(old, comment.id, (c) => withCommentLike(c, was)));
+    } finally {
+      pending.current.delete(comment.id);
+      if (wasFetching) void queryClient.invalidateQueries({ queryKey: key, exact: true });
     }
   }
 

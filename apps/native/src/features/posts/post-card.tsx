@@ -9,7 +9,7 @@ import { canReadPost } from '@/features/posts/feed-core';
 import { colors } from '@/constants/theme';
 import { FEATURE_MARKETS } from '@/lib/flags';
 import { compactCount, relativeTime } from '@/lib/format-core';
-import { resolveMediaUrl } from '@/lib/media/media-url';
+import { canResolveMedia, useMediaUri } from '@/lib/media/media-url';
 import { isVideoMedia } from '@/lib/media/media-url-core';
 import { showOwnPostMenu } from './post-menu';
 import { RichText } from './rich-text';
@@ -37,8 +37,9 @@ export const PostCard = memo(function PostCard({ post, variant = 'feed', onDelet
   const displayName = author.name || author.username;
   const community = post.message?.community;
   const channel = post.message?.channel;
-  const images = post.media.filter((media) => !isVideoMedia(media) && resolveMediaUrl(media));
+  const images = post.media.filter((media) => !isVideoMedia(media) && canResolveMedia(media));
   const openThread = variant === 'feed' ? () => router.push(`/post/${post.uuid}`) : undefined;
+  const replyAction = onReply ?? openThread;
 
   function openMenu() {
     showOwnPostMenu({
@@ -76,7 +77,7 @@ export const PostCard = memo(function PostCard({ post, variant = 'feed', onDelet
         <MarketsIcon color={colors.brand2} width={16} height={16} /><Text style={styles.marketText}>Market</Text>
       </Pressable> : null}
       <View style={styles.actions}>
-        <Action label={`Reply, ${post._count.comments}`} count={post._count.comments} onPress={onReply ?? openThread ?? (() => undefined)} icon={<ReplyIcon color={colors.ink3} width={18} height={18} />} />
+        <Action label={replyAction ? `Reply, ${post._count.comments}` : `${post._count.comments} replies, replies are off`} count={post._count.comments} disabled={!replyAction} onPress={replyAction} icon={<ReplyIcon color={colors.ink3} width={18} height={18} />} />
         <Action label={actions.reposted ? 'Undo repost' : 'Repost'} count={post._count.reposts} active={actions.reposted} activeColor={colors.green2} onPress={actions.toggleRepost} icon={<RepostIcon color={actions.reposted ? colors.green2 : colors.ink3} width={18} height={18} />} />
         <Action label={actions.liked ? 'Unlike' : 'Like'} count={post._count.likes} active={actions.liked} activeColor={colors.pink} onPress={actions.toggleLike} icon={<HeartIcon filled={actions.liked} color={actions.liked ? colors.pink : colors.ink3} width={18} height={18} />} />
         <Action label={actions.bookmarked ? 'Remove bookmark' : 'Bookmark'} count={post._count.bookmarks} active={actions.bookmarked} activeColor={colors.brand2} onPress={actions.toggleBookmark} icon={<BookmarkIcon filled={actions.bookmarked} color={actions.bookmarked ? colors.brand2 : colors.ink3} width={18} height={18} />} />
@@ -92,8 +93,8 @@ export const PostCard = memo(function PostCard({ post, variant = 'feed', onDelet
   </Pressable>;
 });
 
-function Action({ label, count, icon, onPress, active, activeColor }: { label: string; count: number; icon: ReactNode; onPress: () => void; active?: boolean; activeColor?: string }) {
-  return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ selected: Boolean(active) }} hitSlop={8} onPress={onPress} style={styles.action}>
+function Action({ label, count, icon, onPress, active, activeColor, disabled }: { label: string; count: number; icon: ReactNode; onPress?: () => void; active?: boolean; activeColor?: string; disabled?: boolean }) {
+  return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ selected: Boolean(active), disabled: Boolean(disabled) }} disabled={disabled} hitSlop={8} onPress={onPress} style={[styles.action, disabled && styles.actionDisabled]}>
     {icon}
     <Text style={[styles.count, active && activeColor ? { color: activeColor } : null]}>{compactCount(count)}</Text>
   </Pressable>;
@@ -103,7 +104,7 @@ const MIN_RATIO = 0.6;
 const MAX_RATIO = 1.9;
 
 function PostImage({ media }: { media: Media }) {
-  const uri = resolveMediaUrl(media);
+  const uri = useMediaUri(media);
   const [ratio, setRatio] = useState(16 / 9);
   if (!uri) return null;
   return <View style={[styles.media, { aspectRatio: ratio }]}>
@@ -137,6 +138,7 @@ const styles = StyleSheet.create({
   menu: { marginLeft: 'auto', width: 28, height: 24, alignItems: 'center', justifyContent: 'center' },
   title: { color: colors.ink, fontSize: 15, fontWeight: '700', marginTop: 4 },
   detailText: { fontSize: 16, lineHeight: 23, marginTop: 2 },
+  actionDisabled: { opacity: 0.45 },
   media: { marginTop: 10, width: '100%', borderRadius: 16, overflow: 'hidden', borderWidth: 1, borderColor: colors.line, backgroundColor: colors.surface },
   market: { marginTop: 10, alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 6, borderRadius: 999, borderWidth: 1, borderColor: 'rgba(123,76,255,0.4)', paddingHorizontal: 12, paddingVertical: 6 },
   marketText: { color: colors.brand2, fontSize: 13, fontWeight: '700' },

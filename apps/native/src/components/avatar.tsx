@@ -3,14 +3,14 @@ import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { StyleSheet, View } from 'react-native';
 import { colors } from '@/constants/theme';
-import { resolveMediaUrl } from '@/lib/media/media-url';
+import { useMediaUri } from '@/lib/media/media-url';
 
 /**
  * Round avatar with web's fallback: the brand purple → orange gradient when there is no photo (or it is
- * on a legacy host native cannot read).
+ * its storage is not configured).
  */
 export function Avatar({ media, size = 42, ring = true }: { media: Media | null | undefined; size?: number; ring?: boolean }) {
-  const uri = resolveMediaUrl(media);
+  const uri = useMediaUri(media);
   const frame = { width: size, height: size, borderRadius: size / 2 };
   return <View style={[frame, styles.frame, ring && styles.ring]}>
     {uri
