@@ -17,3 +17,7 @@ export type { Comment, CreatePostInput, FeedFilter, Media, Membership, Post, Pos
 export { bookmarkPost, createComment, createPost, deleteComment, deletePost, FEED_PAGE_SIZE, getBookmarks, getComments, getFeed, getPost, likeComment, recordPostView, repostPost, setPostLike, unbookmarkPost, unlikeComment, unrepostPost, updateComment, updatePost } from './endpoints/posts';
 export type { FeedQuery, SetPostLikeInput } from './endpoints/posts';
 export { claimAccount } from './endpoints/auth';
+export { CHANNEL_MESSAGES_PAGE_SIZE, COMMUNITY_DESCRIPTION_MAX, COMMUNITY_NAME_MAX, COMMUNITY_NAME_MIN, channelMessageSchema, channelSchema, communityPreviewSchema, communitySchema, communityUserSchema, createdCommunitySchema, mediaRowSchema, memberSchema, realtimeTokenRequestSchema, trendingCommunitySchema } from './schemas/community';
+export type { Channel, ChannelMessage, ChannelWithMessages, Community, CommunityPreview, CommunityUser, CreateCommunityBody, CreatedCommunity, MediaRow, Member, RealtimeTokenRequest, TrendingCommunity } from './schemas/community';
+export { ALREADY_OWNS_COMMUNITY, createCommunity, deleteChannelMessage, editChannelMessage, getChannel, getCommunity, getChannelMessages, getMyCommunities, getRealtimeToken, getTrendingCommunities, joinCommunity, leaveCommunity, sendChannelMessage } from './endpoints/communities';
+export type { SendChannelMessageBody } from './endpoints/communities';

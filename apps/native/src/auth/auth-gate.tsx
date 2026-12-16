@@ -6,6 +6,7 @@ import { useSession } from '@/auth/session';
 import { useMe } from '@/hooks/use-me';
 import { resetCacheSession } from '@/lib/api/cache-session';
 import { isOnboardingComplete } from '@/lib/onboarding-core';
+import { disposeAblyClient } from '@/lib/realtime/ably';
 
 /**
  * Where the signed-in state says the person belongs. The root layout turns this into
@@ -56,6 +57,7 @@ export function AuthGateProvider({ children }: { children: ReactNode }) {
     setEndError(null);
     try {
       await logout();
+      disposeAblyClient();
       resetCacheSession(queryClient);
     } catch (error) {
       setEndError(error instanceof Error ? error.message : 'Could not sign out.');
@@ -67,6 +69,13 @@ export function AuthGateProvider({ children }: { children: ReactNode }) {
 
   const signedIn = session.ready && Boolean(session.user);
   const unauthorized = signedIn && me.isError && isApiError(me.error) && me.error.status === 401;
+
+  // Refresh rejection can end the session without going through signOut.
+  useEffect(() => {
+    if (!session.ready || signedIn) return;
+    disposeAblyClient();
+    resetCacheSession(queryClient);
+  }, [session.ready, signedIn, queryClient]);
 
   // A 401 from /user/self means the server no longer accepts this session: clear it so the person
   // lands on sign-in instead of looping on a screen that cannot load.
