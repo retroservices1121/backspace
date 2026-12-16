@@ -37,7 +37,7 @@ const MAX_PAGE_SIZE = 50;
 const FRESH_WINDOW_DAYS = 7;
 
 function feedInclude(authId: string) {
-  return {
+  return Prisma.validator<Prisma.PostInclude>()({
     ...publicPostInclude,
     // Scope likes/reposts/bookmarks to the requesting user so the
     // client gets a zero/one-element array per row meaning "is
@@ -45,7 +45,7 @@ function feedInclude(authId: string) {
     likes:     { where: { user: { authId } } },
     reposts:   { where: { user: { authId } } },
     bookmarks: { where: { user: { authId } } },
-  } satisfies Prisma.PostInclude;
+  });
 }
 
 type FeedPost = Prisma.PostGetPayload<{ include: ReturnType<typeof feedInclude> }>;
@@ -75,7 +75,7 @@ handler
       select: { id: true, following: { select: { accountId: true } } },
     });
 
-    const base = {
+    const base = Prisma.validator<Prisma.PostFindManyArgs>()({
       take,
       ...(beforeStr ? { cursor: { id: BigInt(beforeStr) }, skip: 1 } : {}),
       include: feedInclude(authId),
@@ -85,7 +85,7 @@ handler
         { createdAt: Prisma.SortOrder.desc },
         { id: Prisma.SortOrder.desc },
       ],
-    } satisfies Prisma.PostFindManyArgs;
+    });
 
     const userId = user?.id ?? null;
     const publicVisibility = publicPostWhere(userId);

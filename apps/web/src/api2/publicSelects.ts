@@ -8,7 +8,7 @@
 import { Prisma } from '@prisma/client';
 
 /** Public profile fields only. Never authId, legacyAuthId, wallets, email or DOB. */
-export const publicUserSelect = {
+export const publicUserSelect = Prisma.validator<Prisma.UserSelect>()({
   id: true,
   uuid: true,
   createdAt: true,
@@ -19,17 +19,17 @@ export const publicUserSelect = {
   publicAccuracy: true,
   accountType: true,
   avatar: true,
-} satisfies Prisma.UserSelect;
+});
 
 export type PublicUser = Prisma.UserGetPayload<{ select: typeof publicUserSelect }>;
 
 /** Same as Message.include with a public author. */
-export const publicMessageInclude = {
+export const publicMessageInclude = Prisma.validator<Prisma.MessageInclude>()({
   author: { select: publicUserSelect },
-} satisfies Prisma.MessageInclude;
+});
 
 /** Same as Post.include with public author / message author. */
-export const publicPostInclude = {
+export const publicPostInclude = Prisma.validator<Prisma.PostInclude>()({
   media: true,
   author: {
     select: {
@@ -65,7 +65,7 @@ export const publicPostInclude = {
   likes: false,
   reposts: false,
   bookmarks: false,
-} satisfies Prisma.PostInclude;
+});
 
 type AccuracyAuthor = { publicAccuracy: boolean; accuracy?: unknown };
 
@@ -90,14 +90,14 @@ export function redactPostsAccuracy<T extends { author?: AccuracyAuthor | null }
 }
 
 /** Same as Comment.include with a public author. */
-export const publicCommentInclude = {
+export const publicCommentInclude = Prisma.validator<Prisma.CommentInclude>()({
   author: { select: publicUserSelect },
   _count: { select: { likes: true } },
   likes: false,
-} satisfies Prisma.CommentInclude;
+});
 
 /** Same as Conversation.include with public members. */
-export const publicConversationInclude = {
+export const publicConversationInclude = Prisma.validator<Prisma.ConversationInclude>()({
   members: { select: publicUserSelect },
   messages: { include: { media: true } },
-} satisfies Prisma.ConversationInclude;
+});
